@@ -1,8 +1,11 @@
 //! Opt-in DXR path tracer: CPU layout/math/budget contracts + one four-signal dispatch.
 //!
-//! This module is **not** wired to `redstone-native`, Java config, or the shipped default. It is
-//! the smallest executable slice of the full-scene path-tracing design in
-//! `docs/PATH-TRACING-PROTOTYPE-2026-12-14.md`:
+//! Wired through `redstone-native` (`dx12RtDispatchPathTrace`) and Java only while the opt-in
+//! `rt_path_trace=1` route is active; the shipped default (`rt_path_trace=0`) never allocates or
+//! dispatches it. It remains a prototype renderer (block-average materials, proxy entities,
+//! primary-only dielectric transport, shared G-buffer guides for RR). The four-signal output
+//! follows AMD RR 1.2.1's albedo-free contract: see `docs/PATH-TRACE-RR-ALBEDO-2026-12-20.md`,
+//! the guide pack/unpack helpers below, and `rt_path_trace.hlsl`.
 //!
 //! * [`PathTracePipeline`](crate::rtpso::PathTracePipeline) owns the RTPSO/root signature/SBT and
 //!   the per-ring-set material + light buffers;
@@ -12,8 +15,8 @@
 //!
 //! The four outputs map to AMD FidelityFX Ray Regeneration 1.2.1's
 //! `FFX_DENOISER_SIGNAL_{DIRECT,INDIRECT}_{DIFFUSE,SPECULAR}` signals. Wiring the four RR
-//! dispatches, extending the G-buffer guides, and switching the client behind a new opt-in flag
-//! are deliberately next-step work; see the design document.
+//! dispatches lives in `redstone-ffx::rayregen::dispatch_path_trace`; path-owned guides are
+//! still the separate PT-01 work item.
 
 #![allow(unsafe_code)] // DXR-only COM calls; each unsafe block carries a SAFETY note.
 
@@ -33,11 +36,15 @@ use windows::Win32::Graphics::Direct3D12::{
 };
 use windows::core::Interface;
 
-use crate::accel::AccelScene;
+use crate::accel::{AccelScene, HitAttributeBinding};
 use crate::dxr::DxrError;
 use crate::rtpso::{
-    PATH_TRACE_DESCRIPTORS, PATH_TRACE_MATERIAL_STRIDE, PATH_TRACE_ROOT_SRVS, PATH_TRACE_ROOT_UAVS,
-    PATH_TRACE_ROOT_UNIFORMS, PathTracePipeline, descriptor_set, heap_slot,
+    PATH_TRACE_ATTRIBUTE_COUNT_DWORDS, PATH_TRACE_ATTRIBUTE_INSTANCE_STRIDE,
+    PATH_TRACE_ATTRIBUTE_RECORD_STRIDE, PATH_TRACE_DESCRIPTORS, PATH_TRACE_MAIN_ATTRIBUTE_DATA,
+    PATH_TRACE_MAIN_ATTRIBUTE_INSTANCES, PATH_TRACE_MATERIAL_STRIDE, PATH_TRACE_PAYLOAD_BYTES,
+    PATH_TRACE_ROOT_ATTRIBUTE_COUNTS, PATH_TRACE_ROOT_SRVS, PATH_TRACE_ROOT_UAVS,
+    PATH_TRACE_ROOT_UNIFORMS, PATH_TRACE_UAV_BASE, PATH_TRACE_WATER_ATTRIBUTE_DATA,
+    PATH_TRACE_WATER_ATTRIBUTE_INSTANCES, PathTracePipeline, descriptor_set, heap_slot,
 };
 use crate::stats::RGBA16F_ORDINAL;
 
@@ -69,6 +76,142 @@ pub const DEFAULT_MIN_P_SPEC: f32 = 0.05;
 pub const DEFAULT_MAX_P_SPEC: f32 = 0.95;
 /// Default firefly/throughput clamp.
 pub const DEFAULT_FIREFLY_CLAMP: f32 = 64.0;
+/// Number of half-float codes (the zero word plus the normal exponent 1..30, both signs) used
+/// by the primary guide side channel in the direct-signal alpha. Mirrors
+/// `RT_PATH_GUIDE_CODE_COUNT` in
+/// `rt_path_trace.hlsl` and `GUIDE_CODE_COUNT` in `Dx12PathTracePass.COMPOSITE_PS`.
+pub const PRIMARY_GUIDE_CODE_COUNT: u32 = 61_440;
+/// Codes per sign: 30 exponents x 1024 mantissas.
+pub const PRIMARY_GUIDE_HALF_CODES: u32 = 30_720;
+/// Reserved payload meaning "primary sky / uncovered" (both direct alphas are 0).
+pub const PRIMARY_GUIDE_SKY_PAYLOAD: u32 = 0;
+
+/// CPU mirror of the HLSL `PathPayload` byte layout (`rt_path_trace.hlsl`), pinned against
+/// [`PATH_TRACE_PAYLOAD_BYTES`] and the 32-byte DXR payload limit by unit tests.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct PathPayloadLayout {
+    /// `InstanceID() + 1`; zero means no hit (surface ray) or an unblocked/occluded shadow test.
+    pub instance_plus_one: u32,
+    /// DXR `PrimitiveIndex()` within the hit instance's section geometry.
+    pub primitive_index: u32,
+    /// DXR `BuiltInTriangleIntersectionAttributes.barycentrics` (`b1, b2`).
+    pub barycentrics: [f32; 2],
+    /// `RayTCurrent()`.
+    pub t: f32,
+    /// Reserved padding word, written as zero so the struct is a multiple of 8 bytes (24 B).
+    pub reserved: u32,
+}
+
+const _: () = assert!(
+    std::mem::size_of::<PathPayloadLayout>() == PATH_TRACE_PAYLOAD_BYTES as usize,
+    "PathPayloadLayout must mirror PATH_TRACE_PAYLOAD_BYTES"
+);
+
+/// The first-bounce reflectance the path shader removed from the four RR signals.
+///
+/// `diffuse_albedo = BaseColor * (1 - metalness)`; `specular_f0` is the scalar specular
+/// reflectance of the current primary BRDF (the shader's `f0.x`, including the water/glass
+/// Fresnel split `F`). Re-applying it once after RR reconstructs the full radiance.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PrimaryGuide {
+    pub diffuse_albedo: [f32; 3],
+    pub specular_f0: f32,
+}
+
+/// Map a guide code (0..`PRIMARY_GUIDE_CODE_COUNT`) to a normal IEEE binary16 bit pattern
+/// (exponent 1..30) or the zero word for code 0. Exponent 0/denormals and 31/NaN-Inf are
+/// never produced.
+#[must_use]
+pub fn guide_word_from_code(code: u32) -> u16 {
+    assert!(code < PRIMARY_GUIDE_CODE_COUNT, "guide code out of range");
+    if code == 0 {
+        return 0;
+    }
+    let c = code - 1;
+    let sign = if c >= PRIMARY_GUIDE_HALF_CODES {
+        0x8000u16
+    } else {
+        0u16
+    };
+    let r = c - if sign != 0 {
+        PRIMARY_GUIDE_HALF_CODES
+    } else {
+        0
+    };
+    let exponent = (r >> 10) + 1;
+    let mantissa = r & 1023;
+    sign | ((exponent as u16) << 10) | (mantissa as u16)
+}
+
+/// Inverse of [`guide_word_from_code`].
+#[must_use]
+pub fn guide_code_from_word(word: u16) -> u32 {
+    if word == 0 {
+        return 0;
+    }
+    let sign = word & 0x8000;
+    let exponent = u32::from((word >> 10) & 31);
+    let mantissa = u32::from(word & 1023);
+    debug_assert!(
+        (1..=30).contains(&exponent),
+        "guide half word must be normal"
+    );
+    1 + (if sign != 0 {
+        PRIMARY_GUIDE_HALF_CODES
+    } else {
+        0
+    }) + ((exponent - 1) << 10)
+        + mantissa
+}
+
+/// Pack the first-bounce guide exactly like the shader's `PrimaryGuidePayload`:
+/// `R8 | G8 << 8 | B8 << 16 | F0_7 << 24`, clamped to at least 1 (0 is the sky sentinel).
+#[must_use]
+pub fn primary_guide_payload(diffuse_albedo: [f32; 3], specular_f0: f32) -> u32 {
+    let q = |v: f32| -> u32 { (v.clamp(0.0, 1.0) * 255.0).round() as u32 };
+    let r = q(diffuse_albedo[0]);
+    let g = q(diffuse_albedo[1]);
+    let b = q(diffuse_albedo[2]);
+    let s = (specular_f0.clamp(0.0, 1.0) * 127.0).round() as u32;
+    (r | (g << 8) | (b << 16) | (s << 24)).max(1)
+}
+
+/// Split a 31-bit guide payload into the `[low, high]` binary16 bit words stored in
+/// `DirectDiffuse.a` and `DirectSpecular.a` (via `f16tof32` in the shader).
+#[must_use]
+pub fn primary_guide_words(payload: u32) -> [u16; 2] {
+    assert!(payload <= 0x7FFF_FFFF, "guide payload is 31 bits");
+    [
+        guide_word_from_code(payload % PRIMARY_GUIDE_CODE_COUNT),
+        guide_word_from_code(payload / PRIMARY_GUIDE_CODE_COUNT),
+    ]
+}
+
+/// The two half words a sky / uncovered pixel writes into the direct alphas (both zero).
+#[must_use]
+pub fn sky_guide_words() -> [u16; 2] {
+    [0, 0]
+}
+
+/// Decode the `[low, high]` half words back to the first-bounce guide; `None` is the sky /
+/// uncovered sentinel. Mirrors `DecodePrimaryGuide` in `Dx12PathTracePass.COMPOSITE_PS`.
+#[must_use]
+pub fn primary_guide_from_words(words: [u16; 2]) -> Option<PrimaryGuide> {
+    let payload =
+        guide_code_from_word(words[1]) * PRIMARY_GUIDE_CODE_COUNT + guide_code_from_word(words[0]);
+    if payload == 0 {
+        return None;
+    }
+    Some(PrimaryGuide {
+        diffuse_albedo: [
+            (payload & 255) as f32 / 255.0,
+            ((payload >> 8) & 255) as f32 / 255.0,
+            ((payload >> 16) & 255) as f32 / 255.0,
+        ],
+        specular_f0: ((payload >> 24) & 127) as f32 / 127.0,
+    })
+}
 
 static DISPATCH_COUNT: AtomicU64 = AtomicU64::new(0);
 static FIRST_LOGGED: AtomicBool = AtomicBool::new(false);
@@ -275,6 +418,7 @@ pub fn dispatch(
     context: &mut CommandContext,
     pipeline: &PathTracePipeline,
     scene: &AccelScene,
+    hit_attributes: HitAttributeBinding<'_>,
     targets: PathTraceTargets<'_>,
     uniforms: &Buffer,
     uniform_offset: u32,
@@ -320,6 +464,16 @@ pub fn dispatch(
     }
 
     let set = descriptor_set(context);
+    // Instance counts are written as root constants b1; they are also the shader's explicit
+    // absent-attributes guard (zero = keep the block-average fallback, never read the table).
+    let main_count = hit_attributes
+        .main
+        .filter(|view| view.face_count() > 0 && view.instance_count() > 0)
+        .map_or(0, |view| view.instance_count());
+    let water_count = hit_attributes
+        .water
+        .filter(|view| view.face_count() > 0 && view.instance_count() > 0)
+        .map_or(0, |view| view.instance_count());
     {
         let writer = DescriptorWriter::new(device, pipeline.heap());
         writer.write_acceleration_structure_srv(
@@ -380,10 +534,100 @@ pub fn dispatch(
             pipeline.entity_boxes(set),
             &entity_view,
         )?;
+        // Per-TLAS-slot hit-attribute snapshots: main (t7/t8) and water (t9/t10) families.
+        // Each SRV view is limited to the valid snapshot prefix (instance count / face count);
+        // a missing or empty family binds the pipeline's zeroed fallback and contributes
+        // instance_count = 0 to the root constants, so the shader never reads it.
+        let main = hit_attributes
+            .main
+            .filter(|view| view.face_count() > 0 && view.instance_count() > 0);
+        let water = hit_attributes
+            .water
+            .filter(|view| view.face_count() > 0 && view.instance_count() > 0);
+        let (main_data, main_data_bytes, main_instances, main_instance_bytes) = match main {
+            Some(view) => (
+                view.data_buffer(),
+                view.data_bytes(),
+                view.instance_buffer(),
+                view.instance_bytes(),
+            ),
+            None => (
+                pipeline.attribute_data_fallback(),
+                u64::from(PATH_TRACE_ATTRIBUTE_RECORD_STRIDE),
+                pipeline.attribute_instances_fallback(),
+                u64::from(PATH_TRACE_ATTRIBUTE_INSTANCE_STRIDE),
+            ),
+        };
+        let (water_data, water_data_bytes, water_instances, water_instance_bytes) = match water {
+            Some(view) => (
+                view.data_buffer(),
+                view.data_bytes(),
+                view.instance_buffer(),
+                view.instance_bytes(),
+            ),
+            None => (
+                pipeline.attribute_data_fallback(),
+                u64::from(PATH_TRACE_ATTRIBUTE_RECORD_STRIDE),
+                pipeline.attribute_instances_fallback(),
+                u64::from(PATH_TRACE_ATTRIBUTE_INSTANCE_STRIDE),
+            ),
+        };
+        let main_data_view = SrvViewDescription::for_structured_buffer(
+            StrideBytes::new(PATH_TRACE_ATTRIBUTE_RECORD_STRIDE)?,
+            0,
+            main_data_bytes,
+        )?;
+        writer.write_buffer_srv(
+            heap_slot(set, PATH_TRACE_MAIN_ATTRIBUTE_DATA, PATH_TRACE_DESCRIPTORS),
+            main_data,
+            &main_data_view,
+        )?;
+        let main_instance_view = SrvViewDescription::for_structured_buffer(
+            StrideBytes::new(PATH_TRACE_ATTRIBUTE_INSTANCE_STRIDE)?,
+            0,
+            main_instance_bytes,
+        )?;
+        writer.write_buffer_srv(
+            heap_slot(
+                set,
+                PATH_TRACE_MAIN_ATTRIBUTE_INSTANCES,
+                PATH_TRACE_DESCRIPTORS,
+            ),
+            main_instances,
+            &main_instance_view,
+        )?;
+        let water_data_view = SrvViewDescription::for_structured_buffer(
+            StrideBytes::new(PATH_TRACE_ATTRIBUTE_RECORD_STRIDE)?,
+            0,
+            water_data_bytes,
+        )?;
+        writer.write_buffer_srv(
+            heap_slot(set, PATH_TRACE_WATER_ATTRIBUTE_DATA, PATH_TRACE_DESCRIPTORS),
+            water_data,
+            &water_data_view,
+        )?;
+        let water_instance_view = SrvViewDescription::for_structured_buffer(
+            StrideBytes::new(PATH_TRACE_ATTRIBUTE_INSTANCE_STRIDE)?,
+            0,
+            water_instance_bytes,
+        )?;
+        writer.write_buffer_srv(
+            heap_slot(
+                set,
+                PATH_TRACE_WATER_ATTRIBUTE_INSTANCES,
+                PATH_TRACE_DESCRIPTORS,
+            ),
+            water_instances,
+            &water_instance_view,
+        )?;
         for (index, texture) in targets.all().iter().enumerate() {
             let view = UavViewDescription::for_texture(texture.description(), 0)?;
             writer.write_texture_uav(
-                heap_slot(set, 7 + index as u32, PATH_TRACE_DESCRIPTORS),
+                heap_slot(
+                    set,
+                    PATH_TRACE_UAV_BASE + index as u32,
+                    PATH_TRACE_DESCRIPTORS,
+                ),
                 texture,
                 &view,
             )?;
@@ -423,9 +667,22 @@ pub fn dispatch(
             );
             list.SetComputeRootDescriptorTable(
                 PATH_TRACE_ROOT_UAVS,
-                pipeline
-                    .heap()
-                    .gpu_handle(heap_slot(set, 7, PATH_TRACE_DESCRIPTORS))?,
+                pipeline.heap().gpu_handle(heap_slot(
+                    set,
+                    PATH_TRACE_UAV_BASE,
+                    PATH_TRACE_DESCRIPTORS,
+                ))?,
+            );
+            let attribute_counts = [main_count, water_count];
+            debug_assert_eq!(
+                attribute_counts.len() as u32,
+                PATH_TRACE_ATTRIBUTE_COUNT_DWORDS
+            );
+            list.SetComputeRoot32BitConstants(
+                PATH_TRACE_ROOT_ATTRIBUTE_COUNTS,
+                PATH_TRACE_ATTRIBUTE_COUNT_DWORDS,
+                attribute_counts.as_ptr().cast(),
+                0,
             );
             list4.SetPipelineState1(pipeline.state());
         }
@@ -443,6 +700,7 @@ pub fn dispatch(
     if !FIRST_LOGGED.swap(true, Ordering::Relaxed) {
         evidence(format!(
             "[rt-path-trace] dispatch ok: {width}x{height} tlasSlot={} waterSlot={} outputs={} \
+             attrInstances={main_count}/{water_count} \
              (direct/indirect diffuse + direct/indirect specular; RGBA16F; opt-in RR path)",
             stats.tlas_slot, stats.water_tlas_slot, PATH_TRACE_OUTPUTS
         ));
@@ -542,6 +800,298 @@ pub fn absorb_through(
         radiance[1] * (-sigma[1] * d).exp(),
         radiance[2] * (-sigma[2] * d).exp(),
     ]
+}
+
+// ---------------------------------------------------------------------------
+// Shared sky / atmosphere radiance: CPU oracle for the HLSL `SkyRadiance()` in
+// rt_path_trace.hlsl (and the shared model ported from `SKY_REPLACE_PS` in
+// Dx12RtShadowDriver.java). Keep the two implementations in step; the GPU probe
+// `path_trace_gpu.rs` compares primary sky pixels against this oracle.
+//
+// Physical model: spherical exponential atmosphere (Rg = 6360 km, Ra = 6420 km,
+// Hr = 8 km, Hm = 1.2 km), Rayleigh + Mie (Henyey-Greenstein g = 0.76) single
+// scattering with 12 view samples x 4 sun-path samples, a constant multiple-
+// scattering fill (SKY_MS) and Beer-Lambert transmittance. Art-directed, NOT
+// radiometry: Rayleigh/Mie extinction is scaled down to 0.06x / 0.05x (the noon
+// horizon stays pale without a full multiple-scattering solve), SKY_MS is a
+// constant fill fraction, and the twilight band, warm glow and hash star field
+// are look terms. The day gradient uses SkyZenith/SkyHorizon * strength.
+//
+// Radiometric anchor: AddDirect() treats `SunColor.rgb * max(SunDirection.w, 0)`
+// as the irradiance perpendicular to the rays of the sun cone with half-angle
+// acos(SunColor.w). The visible disk has radiance L = E / (pi sin^2 A), so its
+// integral over the cone reproduces that NEE irradiance. BSDF-sampled secondary
+// hits on the disk and NEE are independent estimators of the same sun integral
+// (no double count); the glow is sky radiance NEE never samples. The disk is
+// clamped to SKY_SUN_DISK_MAX so RGBA16F outputs stay finite for tiny cone angles.
+// ---------------------------------------------------------------------------
+
+/// Earth radius at the ground in metres (SKY_REPLACE_PS `RG`).
+pub const SKY_RG: f32 = 6_360_000.0;
+/// Atmosphere top radius in metres (`RA`).
+pub const SKY_RA: f32 = 6_420_000.0;
+/// Rayleigh scale height in metres (`HR`).
+pub const SKY_HR: f32 = 8_000.0;
+/// Mie scale height in metres (`HM`).
+pub const SKY_HM: f32 = 1_200.0;
+/// Rayleigh scattering coefficients, already scaled by the art-directed 0.06.
+pub const SKY_BETA_R: [f32; 3] = [5.802e-6 * 0.06, 13.558e-6 * 0.06, 33.1e-6 * 0.06];
+/// Mie scattering coefficient, already scaled by the art-directed 0.05.
+pub const SKY_BETA_M: f32 = 21e-6 * 0.05;
+/// Sun irradiance scale calibrated to the Java path-trace sun strength of 4.0.
+pub const SKY_SUN_E: f32 = 20.0;
+/// Constant multiple-scattering fill fraction (`MS`).
+pub const SKY_MULTIPLE_SCATTERING: f32 = 0.06;
+/// Mie Henyey-Greenstein anisotropy (`g`).
+pub const SKY_MIE_G: f32 = 0.76;
+/// View samples along the camera ray (`N`).
+pub const SKY_VIEW_SAMPLES: u32 = 12;
+/// Sun-path samples per view sample (`NS`).
+pub const SKY_SUN_SAMPLES: u32 = 4;
+/// Upper bound on the visible sun-disk radiance (keeps RGBA16F finite).
+pub const SKY_SUN_DISK_MAX: f32 = 60_000.0;
+/// `SunDirection.w` value at which the sky's relative sun strength is 1.
+pub const SKY_RELATIVE_SUN_STRENGTH: f32 = 4.0;
+
+fn saturate(x: f32) -> f32 {
+    x.clamp(0.0, 1.0)
+}
+
+fn lerp_scalar(a: f32, b: f32, t: f32) -> f32 {
+    a + (b - a) * t
+}
+
+fn frac(x: f32) -> f32 {
+    x - x.floor()
+}
+
+/// Solid angle of the NEE sun cone with cosine half-angle `cos_half_angle`:
+/// `2*pi*(1 - cos A)`, i.e. `pi * sin^2 A` to first order for the sub-degree sun.
+pub fn sky_sun_cone_solid_angle(cos_half_angle: f32) -> f32 {
+    let c = cos_half_angle.clamp(-1.0, 1.0);
+    2.0 * std::f32::consts::PI * (1.0 - c)
+}
+
+/// Perpendicular irradiance the NEE sun cone delivers: `SunColor.rgb * max(SunDirection.w, 0)`.
+pub fn sky_sun_irradiance(constants: &PathTraceConstants) -> [f32; 3] {
+    let strength = constants.sun_direction[3].max(0.0);
+    [
+        constants.sun_color[0] * strength,
+        constants.sun_color[1] * strength,
+        constants.sun_color[2] * strength,
+    ]
+}
+
+/// Radiance of the visible sun disk that makes the cone carry exactly
+/// [`sky_sun_irradiance`]: `E / (pi * sin^2 A)`, clamped per channel to
+/// [`SKY_SUN_DISK_MAX`]. Zero when the cone is degenerate (cosine <= 0 or sin^2 <= 1e-8).
+pub fn sky_sun_disk_radiance(constants: &PathTraceConstants) -> [f32; 3] {
+    let cos_cone = constants.sun_color[3].clamp(-1.0, 1.0);
+    let sin2_cone = saturate(1.0 - cos_cone * cos_cone);
+    if cos_cone <= 0.0 || sin2_cone <= 1e-8 {
+        return [0.0, 0.0, 0.0];
+    }
+    let denom = (std::f32::consts::PI * sin2_cone).max(1e-8);
+    let irradiance = sky_sun_irradiance(constants);
+    [
+        (irradiance[0] / denom).min(SKY_SUN_DISK_MAX),
+        (irradiance[1] / denom).min(SKY_SUN_DISK_MAX),
+        (irradiance[2] / denom).min(SKY_SUN_DISK_MAX),
+    ]
+}
+
+/// Single-scattering Rayleigh/Mie atmosphere plus the constant multiple-scattering fill.
+///
+/// `origin` is the planet-centre-relative camera position (`(0, SKY_RG + altitude, 0)`),
+/// `dir` the view direction and `sun` the unit vector toward the sun. Mirror of
+/// `SkyAtmosphere` in `rt_path_trace.hlsl`, itself a 1:1 port of `SKY_REPLACE_PS::atmosphere`.
+pub fn sky_atmosphere(origin: [f32; 3], dir: [f32; 3], sun: [f32; 3]) -> [f32; 3] {
+    let b = dot(origin, dir);
+    let c = dot(origin, origin) - SKY_RA * SKY_RA;
+    let disc = b * b - c;
+    if disc <= 0.0 {
+        return [0.0, 0.0, 0.0];
+    }
+    let mut t_max = -b + disc.sqrt();
+    let cg = dot(origin, origin) - SKY_RG * SKY_RG;
+    let dg = b * b - cg;
+    if dg > 0.0 {
+        let tg = -b - dg.sqrt();
+        if tg > 0.0 {
+            t_max = t_max.min(tg);
+        }
+    }
+    let ds = t_max / SKY_VIEW_SAMPLES as f32;
+    let mu = dot(dir, sun);
+    let pi = std::f32::consts::PI;
+    let phase_r = 3.0 / (16.0 * pi) * (1.0 + mu * mu);
+    let g = SKY_MIE_G;
+    let phase_m = 3.0 / (8.0 * pi) * ((1.0 - g * g) * (1.0 + mu * mu))
+        / (1.0 + g * g - 2.0 * g * mu).max(1e-4).powf(1.5);
+    let mut radiance = [0.0f32; 3];
+    let mut tau_r = 0.0f32;
+    let mut tau_m = 0.0f32;
+    for i in 0..SKY_VIEW_SAMPLES {
+        let t = (i as f32 + 0.5) * ds;
+        let p = [
+            origin[0] + dir[0] * t,
+            origin[1] + dir[1] * t,
+            origin[2] + dir[2] * t,
+        ];
+        let h = (p[1] - SKY_RG).max(0.0);
+        let rho_r = (-h / SKY_HR).exp();
+        let rho_m = (-h / SKY_HM).exp();
+        tau_r += rho_r * ds;
+        tau_m += rho_m * ds;
+        // Sun-path optical depth; skip samples whose sun ray is blocked by the planet.
+        let b2 = dot(p, sun);
+        let c2 = dot(p, p) - SKY_RA * SKY_RA;
+        let disc2 = b2 * b2 - c2;
+        if disc2 <= 0.0 {
+            continue;
+        }
+        let t_exit = -b2 + disc2.sqrt();
+        let c2g = dot(p, p) - SKY_RG * SKY_RG;
+        let d2g = b2 * b2 - c2g;
+        if d2g > 0.0 {
+            let tg2 = -b2 - d2g.sqrt();
+            if tg2 > 0.0 && tg2 < t_exit {
+                continue;
+            }
+        }
+        let dss = t_exit / SKY_SUN_SAMPLES as f32;
+        let mut s_r = 0.0f32;
+        let mut s_m = 0.0f32;
+        for j in 0..SKY_SUN_SAMPLES {
+            let f = (j as f32 + 0.5) * dss;
+            let q = [p[0] + sun[0] * f, p[1] + sun[1] * f, p[2] + sun[2] * f];
+            let hh = (q[1] - SKY_RG).max(0.0);
+            s_r += (-hh / SKY_HR).exp() * dss;
+            s_m += (-hh / SKY_HM).exp() * dss;
+        }
+        for channel in 0..3 {
+            let tsun = (-(SKY_BETA_R[channel] * s_r + SKY_BETA_M * s_m)).exp();
+            let scattering = SKY_BETA_R[channel] * rho_r * (phase_r + SKY_MULTIPLE_SCATTERING)
+                + SKY_BETA_M * rho_m * (phase_m + SKY_MULTIPLE_SCATTERING);
+            radiance[channel] += scattering * tsun * SKY_SUN_E * ds;
+        }
+    }
+    for channel in 0..3 {
+        radiance[channel] *= (-(SKY_BETA_R[channel] * tau_r + SKY_BETA_M * tau_m)).exp();
+    }
+    radiance
+}
+
+/// CPU mirror of the HLSL `SkyHash13`.
+fn sky_hash13(p: [f32; 3]) -> f32 {
+    let mut q = [
+        frac(p[0] * 0.1031),
+        frac(p[1] * 0.1031),
+        frac(p[2] * 0.1031),
+    ];
+    let d = dot(q, [q[1] + 33.33, q[2] + 33.33, q[0] + 33.33]);
+    q = [q[0] + d, q[1] + d, q[2] + d];
+    frac((q[0] + q[1]) * q[2])
+}
+
+/// CPU oracle for the shared linear-HDR sky radiance: one field used by primary sky misses,
+/// indirect diffuse/specular escape rays and dielectric reflection/transmission misses.
+///
+/// Mirror of `SkyRadiance` in `rt_path_trace.hlsl`; see the block comment above for the
+/// physical model, art-directed assumptions and the NEE sun-disk energy anchor.
+pub fn sky_radiance(constants: &PathTraceConstants, direction: [f32; 3]) -> [f32; 3] {
+    let dir_len = dot(direction, direction).max(1e-12).sqrt();
+    let d = [
+        direction[0] / dir_len,
+        direction[1] / dir_len,
+        direction[2] / dir_len,
+    ];
+    let sun = normalize([
+        constants.sun_direction[0],
+        constants.sun_direction[1],
+        constants.sun_direction[2],
+    ]);
+    let sun_y = sun[1];
+    let relative_sun = saturate(constants.sun_direction[3] * (1.0 / SKY_RELATIVE_SUN_STRENGTH));
+    let altitude = constants.camera_pos[1].max(0.0);
+    let origin = [0.0, SKY_RG + altitude, 0.0];
+
+    // Physical single scattering + MS fill (ported from SKY_REPLACE_PS::atmosphere).
+    let atmosphere = sky_atmosphere(origin, d, sun);
+    let mut radiance = [
+        atmosphere[0] * relative_sun,
+        atmosphere[1] * relative_sun,
+        atmosphere[2] * relative_sun,
+    ];
+
+    // Art-directed day gradient in the cbuffer sky colours; fades out as the sun sets.
+    let day = saturate(sun_y * 3.0 + 0.20) * relative_sun;
+    let zenith = [
+        constants.sky_zenith[0] * constants.sky_zenith[3],
+        constants.sky_zenith[1] * constants.sky_zenith[3],
+        constants.sky_zenith[2] * constants.sky_zenith[3],
+    ];
+    let horizon = [
+        constants.sky_horizon[0] * constants.sky_horizon[3],
+        constants.sky_horizon[1] * constants.sky_horizon[3],
+        constants.sky_horizon[2] * constants.sky_horizon[3],
+    ];
+    let up_mix = saturate(d[1]);
+    let shape = 0.55 + 0.45 * d[1] * d[1];
+    for channel in 0..3 {
+        radiance[channel] += lerp_scalar(horizon[channel], zenith[channel], up_mix) * shape * day;
+    }
+
+    // Sun disk: radiometrically tied to the NEE cone; hard edge so the visible solid angle
+    // equals 2*pi*(1 - cosCone). Fades at the horizon like SKY_REPLACE_PS.
+    let cos_cone = constants.sun_color[3].clamp(-1.0, 1.0);
+    let mu = dot(d, sun);
+    let disk = if cos_cone > 0.0 && mu >= cos_cone {
+        1.0
+    } else {
+        0.0
+    };
+    let disk_scale = disk * saturate(sun_y * 20.0 + 0.5);
+    let disk_radiance = sky_sun_disk_radiance(constants);
+    for channel in 0..3 {
+        radiance[channel] += disk_radiance[channel] * disk_scale;
+    }
+
+    // Forward glow around the sun (art-directed, ported from SKY_REPLACE_PS).
+    let glow = saturate(mu).powf(400.0) * 0.8 * saturate(sun_y * 5.0 + 0.2) * relative_sun;
+    let glow_tint = [1.0, 0.55, 0.25];
+    for channel in 0..3 {
+        radiance[channel] += glow_tint[channel] * glow;
+    }
+
+    // Warm twilight band hugging the horizon on the sun's side.
+    let flat_dir = normalize([d[0] + 1e-5, 0.0, d[2] + 1e-5]);
+    let flat_sun = normalize([sun[0] + 1e-5, 0.0, sun[2] + 1e-5]);
+    let toward_sun = saturate(0.5 + 0.5 * dot(flat_dir, flat_sun));
+    let twilight = saturate(1.0 - sun_y.abs() * 6.0) * toward_sun;
+    let twilight_scale = twilight * (-(d[1].max(0.0)) * 6.0).exp() * 0.30 * relative_sun;
+    let twilight_tint = [1.0, 0.35, 0.10];
+    for channel in 0..3 {
+        radiance[channel] += twilight_tint[channel] * twilight_scale;
+    }
+
+    // Night: fade to a dark blue sky with a sparse procedural star field.
+    let night = saturate((-sun_y - 0.06) / 0.10);
+    let night_base = 0.6 + 0.4 * saturate(d[1]);
+    let star = sky_hash13([
+        (d[0] * 420.0).floor(),
+        (d[1] * 420.0).floor(),
+        (d[2] * 420.0).floor(),
+    ])
+    .powf(90.0)
+        * 1.2;
+    let night_tint = [0.004, 0.008, 0.018];
+    for channel in 0..3 {
+        let night_sky = night_tint[channel] * night_base + star;
+        radiance[channel] = lerp_scalar(radiance[channel], night_sky, night);
+        radiance[channel] = radiance[channel].max(0.0);
+    }
+    radiance
 }
 
 /// CPU mirror of the shader's scoped dynamic entity proxy AABB slab intersection.
@@ -882,14 +1432,45 @@ mod tests {
         }
         assert!(source.contains("[shader(\"raygeneration\")]\nvoid PathTraceRayGen()"));
         assert!(source.contains("instance = InstanceID() + 1u"));
-        assert!(source.contains("payload.t = -1.0"));
+        assert!(source.contains("payload.t = RayTCurrent()"));
+        assert!(source.contains("payload.t = -1.0;"));
         assert!(source.contains("bounce < maxBounces"));
         assert!(source.contains("LookupLabPbrAlbedo(P, blockAlbedo, blockFlags)"));
         assert!(source.contains("flagsOffset = MaterialData[8]"));
         assert!(source.contains("roughnessCode = (blockFlags >> 8u)"));
         assert!(source.contains("metalCode = (blockFlags >> 16u)"));
         assert!(source.contains("emissiveCode = (blockFlags >> 20u)"));
-        assert!(source.contains("directDiffuse += emission"));
+        // RR 1.2.1 albedo-free contract: primary emission is additive and must not enter a
+        // signal that is multiplied by the first-bounce guide after denoising.
+        assert!(
+            !source.contains("directDiffuse += emission"),
+            "primary emission must not be baked into an RR signal that re-applies the guide"
+        );
+        for token in [
+            "void AddDirectPrimary(",
+            "dDiffuse += (1.0 / RT_PATH_PI) * sunIrradiance * ndl;",
+            "dSpecular += sunIrradiance * ndl * DirectSpecularWithoutF0(N, V, L, roughness);",
+            "float DirectSpecularWithoutF0(",
+            "if (bounce > 0) weight *= FresnelSchlick(f0.x, vdoth);",
+            "if (bounce > 0) throughput *= albedo / max(1.0 - pSpec, 1e-4);",
+            "AddDirectPrimary(P, N, -primary, roughness, true, rng,",
+            "primaryDiffuseAlbedo = albedo;",
+            "primarySpecularF0 = f0.x;",
+            "EncodePrimaryGuide(primaryDiffuseAlbedo, primarySpecularF0, guideLow, guideHigh);",
+            "float firstContinuationDistance = 0.0;",
+            "firstContinuationDistance = (next.instance != 0u) ? next.t : 0.0;",
+            "OutDirectDiffuse[pix] = float4(directDiffuse, guideLow);",
+            "OutIndirectDiffuse[pix] = float4(indirectDiffuse, firstContinuationDistance);",
+            "OutDirectSpecular[pix] = float4(directSpecular, guideHigh);",
+            "OutIndirectSpecular[pix] = float4(indirectSpecular, firstContinuationDistance);",
+            "uint PrimaryGuidePayload(float3 diffuseAlbedo, float specularF0)",
+            "float GuideHalfValue(uint code)",
+        ] {
+            assert!(
+                source.contains(token),
+                "shader missing RR albedo-free contract token: {token}"
+            );
+        }
         // Sun NEE must evaluate cosine and BRDF at the sampled cone direction, not at the
         // cone centre with a visibility-only scalar (the legacy mask shortcut).
         assert!(source.contains("float3 SampleSunDirection("));
@@ -902,9 +1483,13 @@ mod tests {
             "bool RefractDirection(",
             "float3 AbsorbThrough(",
             "const bool isGlass = hasBlock && ((blockFlags & 4u) != 0u);",
-            "directDiffuse += (1.0 - F) * radiance;",
-            "directSpecular += F * radiance;",
-            "PathPayload exitHit;",
+            // Water/glass first-interface Fresnel is the first-bounce guide now: the reflection
+            // and transmission radiance are demodulated by F and (1-F) and re-applied after RR.
+            "primaryDiffuseAlbedo = float3(1.0 - F, 1.0 - F, 1.0 - F);",
+            "primarySpecularF0 = F;",
+            "directSpecular += radiance;",
+            "directDiffuse += radiance;",
+            "PathPayload exitHit = MakePayload();",
             "exitOrigin = Pe - Ne * RT_PATH_BIAS;",
             "exitOrigin = Pe + Ne * RT_PATH_BIAS;",
             "exitDistance += exitHit.t;",
@@ -914,6 +1499,387 @@ mod tests {
             assert!(
                 source.contains(token),
                 "shader missing dielectric transport token: {token}"
+            );
+        }
+    }
+
+    #[test]
+    fn primary_guide_side_channel_is_a_normal_half_roundtrip() {
+        // Every guide code maps to a normal binary16 pattern (exponent 1..30, never a denormal
+        // or NaN/Inf) and back; storing f16tof32(word) into RGBA16F and reading f32tof16(value)
+        // therefore recovers the word exactly, which is what the shader <-> Java contract needs.
+        fn f16_to_f32(bits: u16) -> f32 {
+            let sign = u32::from(bits & 0x8000) << 16;
+            let exponent = u32::from((bits >> 10) & 31);
+            let mantissa = u32::from(bits & 1023);
+            assert!(
+                (1..=30).contains(&exponent),
+                "test helper expects normal half"
+            );
+            f32::from_bits(sign | ((exponent + 112) << 23) | (mantissa << 13))
+        }
+        fn f32_to_f16_bits(value: f32) -> u16 {
+            let bits = value.to_bits();
+            let sign = ((bits >> 16) & 0x8000) as u16;
+            let exponent = ((bits >> 23) & 0xFF) as u32;
+            let mantissa = ((bits & 0x7F_FFFF) >> 13) as u16;
+            assert!(
+                (113..=142).contains(&exponent),
+                "test helper expects normal half"
+            );
+            sign | (((exponent - 112) as u16) << 10) | mantissa
+        }
+        for code in 0..PRIMARY_GUIDE_CODE_COUNT {
+            let word = guide_word_from_code(code);
+            if code == 0 {
+                assert_eq!(word, 0, "code 0 must be the zero alpha word (sky payload)");
+            } else {
+                let exponent = (word >> 10) & 31;
+                assert!(
+                    (1..=30).contains(&exponent),
+                    "code {code} produced exponent {exponent}"
+                );
+                assert_eq!(f32_to_f16_bits(f16_to_f32(word)), word);
+            }
+            assert_eq!(guide_code_from_word(word), code);
+        }
+
+        // Sky is the reserved sentinel and is never produced by a surface guide.
+        assert_eq!(primary_guide_from_words(sky_guide_words()), None);
+        assert_eq!(sky_guide_words(), [0, 0]);
+        let white = primary_guide_payload([1.0, 1.0, 1.0], 1.0);
+        assert_eq!(white, 0x7FFF_FFFF);
+        let white_decoded = primary_guide_from_words(primary_guide_words(white)).unwrap();
+        assert!(white_decoded.diffuse_albedo.iter().all(|v| *v > 0.99));
+        assert!(white_decoded.specular_f0 > 0.98);
+
+        let guide = primary_guide_from_words(primary_guide_words(primary_guide_payload(
+            [0.72, 0.66, 0.55],
+            0.04,
+        )))
+        .expect("a surface guide must not collide with the sky sentinel");
+        for (got, want) in guide.diffuse_albedo.iter().zip([0.72, 0.66, 0.55]) {
+            assert!((got - want).abs() <= 0.5 / 255.0 + 1e-6, "{got} vs {want}");
+        }
+        assert!((guide.specular_f0 - 0.04).abs() <= 0.5 / 127.0 + 1e-6);
+    }
+
+    #[test]
+    fn albedo_free_primary_signals_reconstruct_full_radiance_after_guide_reapply() {
+        // CPU pin for denoising.md 5.1.1: the raw direct signal is independent of the
+        // first-bounce albedo/F0, and signal * decoded guide equals the full albedo-modulated
+        // reference. This is the exact algebra the shader + Java composite implement.
+        const PI: f32 = std::f32::consts::PI;
+        let irradiance = 3.2f32;
+        let ndl = 0.7f32;
+        let dd_signal = irradiance * ndl / PI;
+        let lobe = 0.12f32;
+        let ds_signal = irradiance * ndl * lobe;
+        let first_albedos = [[0.8, 0.8, 0.8], [0.2, 0.5, 0.9]];
+        let mut seen_dd = Vec::new();
+        let mut seen_ds = Vec::new();
+        for (albedo, f0) in [(first_albedos[0], 0.04f32), (first_albedos[1], 0.5f32)] {
+            // The shader's direct signal has no first-bounce factor.
+            let dd_raw = [dd_signal; 3];
+            let ds_raw = ds_signal;
+            let guide =
+                primary_guide_from_words(primary_guide_words(primary_guide_payload(albedo, f0)))
+                    .unwrap();
+            for channel in 0..3 {
+                let raw = dd_raw[channel];
+                let full = albedo[channel];
+                let reference = full * irradiance * ndl / PI;
+                let reapply = raw * guide.diffuse_albedo[channel];
+                assert!(
+                    (raw - dd_signal).abs() < 1e-7,
+                    "raw direct diffuse must not depend on first-bounce albedo"
+                );
+                assert!(
+                    (reapply - reference).abs() <= dd_signal / 255.0 + 1e-6,
+                    "re-applied diffuse {reapply} vs full reference {reference}"
+                );
+            }
+            let reference = f0 * ds_signal;
+            let reapply = ds_raw * guide.specular_f0;
+            assert!((reapply - reference).abs() <= ds_signal / 127.0 + 1e-6);
+            seen_dd.push(dd_raw);
+            seen_ds.push(ds_raw);
+        }
+        assert_eq!(
+            seen_dd[0], seen_dd[1],
+            "different albedos must share one raw DD signal"
+        );
+        assert_eq!(
+            seen_ds[0], seen_ds[1],
+            "different F0 must share one raw DS signal"
+        );
+
+        // Subsequent-bounce albedo stays in the indirect signal: bounce 0 throughput has no
+        // first-bounce albedo, bounce 1 multiplies the bounce-vertex albedo. The guide is
+        // re-applied once afterwards, reconstructing first * bounce * L.
+        let bounce_albedo = [0.3f32, 0.6, 0.2];
+        let bounce_radiance = [1.5f32, 1.2, 0.9];
+        let mut raw_indirect = Vec::new();
+        for first in first_albedos {
+            let throughput_bounce0 = [1.0f32; 3];
+            let throughput_bounce1 = [
+                throughput_bounce0[0] * bounce_albedo[0],
+                throughput_bounce0[1] * bounce_albedo[1],
+                throughput_bounce0[2] * bounce_albedo[2],
+            ];
+            let signal: [f32; 3] = [
+                throughput_bounce1[0] * bounce_radiance[0],
+                throughput_bounce1[1] * bounce_radiance[1],
+                throughput_bounce1[2] * bounce_radiance[2],
+            ];
+            let guide =
+                primary_guide_from_words(primary_guide_words(primary_guide_payload(first, 0.04)))
+                    .unwrap();
+            for channel in 0..3 {
+                let reapply = signal[channel] * guide.diffuse_albedo[channel];
+                let reference = first[channel] * bounce_albedo[channel] * bounce_radiance[channel];
+                assert!(
+                    (reapply - reference).abs() <= signal[channel] / 255.0 + 1e-6,
+                    "re-applied indirect {reapply} vs reference {reference}"
+                );
+            }
+            raw_indirect.push(signal);
+        }
+        assert_eq!(
+            raw_indirect[0], raw_indirect[1],
+            "first-bounce albedo must be absent from the raw indirect signal"
+        );
+    }
+
+    #[test]
+    fn guide_side_channel_source_contract_is_pinned_across_shader_and_java() {
+        let shader =
+            redstone_shaders::source(redstone_shaders::ShaderId::RtPathTrace).replace("\r\n", "\n");
+        for token in [
+            "#define RT_PATH_GUIDE_CODE_COUNT 61440u",
+            "#define RT_PATH_GUIDE_HALF_CODES 30720u",
+            "if (code == 0u) return 0u; // zero alpha = sky/uncovered",
+            "return f16tof32(GuideWordFromCode(code));",
+            "max(r | (g << 8u) | (b << 16u) | (s << 24u), 1u)",
+            "lowAlpha = GuideHalfValue(payload % RT_PATH_GUIDE_CODE_COUNT);",
+            "highAlpha = GuideHalfValue(payload / RT_PATH_GUIDE_CODE_COUNT);",
+        ] {
+            assert!(
+                shader.contains(token),
+                "shader missing guide token: {token}"
+            );
+        }
+        let java_pass = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../java-mod/src/main/java/com/xgdt/dx12/dx12/Dx12PathTracePass.java"
+        ))
+        .expect("read Dx12PathTracePass.java");
+        for token in [
+            "static const uint GUIDE_CODE_COUNT = 61440u;",
+            "static const uint GUIDE_HALF_CODES = 30720u;",
+            "if (word == 0u) return 0u;",
+            "uint GuideCodeFromValue(float v)",
+            "return GuideCodeFromWord(f32tof16(v) & 0xFFFFu);",
+            "bool DecodePrimaryGuide(float lowValue, float highValue,",
+            "bool covered = DecodePrimaryGuide(dd.a, ds.a, diffuseAlbedo, specularF0);",
+            "float3 diffuse = NonNeg(dd.rgb + id.rgb) * diffuseAlbedo;",
+            "float3 specular = NonNeg(ds.rgb + is.rgb) * specularF0;",
+        ] {
+            assert!(
+                java_pass.contains(token),
+                "Java composite missing guide token: {token}"
+            );
+        }
+        // The guide layout must be identical on both sides of the alpha side channel.
+        let cpu_sample = [0.72f32, 0.66, 0.55];
+        let payload = primary_guide_payload(cpu_sample, 0.04);
+        assert_eq!(
+            payload & 255,
+            u32::from((cpu_sample[0] * 255.0f32).round() as u8)
+        );
+        assert_eq!(
+            (payload >> 8) & 255,
+            u32::from((cpu_sample[1] * 255.0f32).round() as u8)
+        );
+        assert_eq!(
+            (payload >> 16) & 255,
+            u32::from((cpu_sample[2] * 255.0f32).round() as u8)
+        );
+        assert_eq!((payload >> 24) & 127, 5);
+    }
+
+    #[test]
+    fn path_payload_layout_is_24_bytes_within_dxr_limits() {
+        assert_eq!(PATH_TRACE_PAYLOAD_BYTES, 24);
+        assert!(
+            PATH_TRACE_PAYLOAD_BYTES <= 32,
+            "DXR payload limit is 32 bytes"
+        );
+        assert_eq!(std::mem::size_of::<PathPayloadLayout>(), 24);
+        assert_eq!(std::mem::align_of::<PathPayloadLayout>(), 4);
+        assert_eq!(
+            std::mem::offset_of!(PathPayloadLayout, instance_plus_one),
+            0
+        );
+        assert_eq!(std::mem::offset_of!(PathPayloadLayout, primitive_index), 4);
+        assert_eq!(std::mem::offset_of!(PathPayloadLayout, barycentrics), 8);
+        assert_eq!(std::mem::offset_of!(PathPayloadLayout, t), 16);
+        assert_eq!(std::mem::offset_of!(PathPayloadLayout, reserved), 20);
+
+        let payload = PathPayloadLayout {
+            instance_plus_one: 7,
+            primitive_index: 11,
+            barycentrics: [0.25, 0.5],
+            t: 3.5,
+            reserved: 0,
+        };
+        // SAFETY: `payload` is a live, plain-old-data value and the slice covers exactly its bytes.
+        let bytes = unsafe {
+            std::slice::from_raw_parts(
+                (&payload as *const PathPayloadLayout).cast::<u8>(),
+                std::mem::size_of::<PathPayloadLayout>(),
+            )
+        };
+        assert_eq!(&bytes[0..4], &7u32.to_le_bytes());
+        assert_eq!(&bytes[4..8], &11u32.to_le_bytes());
+        assert_eq!(&bytes[8..12], &0.25f32.to_le_bytes());
+        assert_eq!(&bytes[12..16], &0.5f32.to_le_bytes());
+        assert_eq!(&bytes[16..20], &3.5f32.to_le_bytes());
+        assert_eq!(&bytes[20..24], &0u32.to_le_bytes());
+
+        let shader =
+            redstone_shaders::source(redstone_shaders::ShaderId::RtPathTrace).replace("\r\n", "\n");
+        for token in [
+            "struct PathPayload",
+            "uint instance;",
+            "uint primitive_index;",
+            "float2 barycentrics;",
+            "float t;",
+            "uint reserved;",
+            "PathPayload MakePayload()",
+            "payload.instance = InstanceID() + 1u;",
+            "payload.primitive_index = PrimitiveIndex();",
+            "payload.barycentrics = attr.barycentrics;",
+            "payload.t = RayTCurrent();",
+            "payload.reserved = 0u;",
+        ] {
+            assert!(
+                shader.contains(token),
+                "shader missing expanded PathPayload token: {token}"
+            );
+        }
+    }
+
+    #[test]
+    fn hit_attribute_srv_and_shading_contract_is_pinned() {
+        use crate::rtpso::{
+            PATH_TRACE_ATTRIBUTE_INSTANCE_STRIDE, PATH_TRACE_ATTRIBUTE_RECORD_STRIDE,
+            PATH_TRACE_DESCRIPTORS, PATH_TRACE_MAIN_ATTRIBUTE_DATA,
+            PATH_TRACE_MAIN_ATTRIBUTE_INSTANCES, PATH_TRACE_ROOT_ATTRIBUTE_COUNTS,
+            PATH_TRACE_SRV_COUNT, PATH_TRACE_UAV_BASE, PATH_TRACE_WATER_ATTRIBUTE_DATA,
+            PATH_TRACE_WATER_ATTRIBUTE_INSTANCES,
+        };
+        assert_eq!(PATH_TRACE_SRV_COUNT, 11);
+        assert_eq!(PATH_TRACE_MAIN_ATTRIBUTE_DATA, 7);
+        assert_eq!(PATH_TRACE_MAIN_ATTRIBUTE_INSTANCES, 8);
+        assert_eq!(PATH_TRACE_WATER_ATTRIBUTE_DATA, 9);
+        assert_eq!(PATH_TRACE_WATER_ATTRIBUTE_INSTANCES, 10);
+        assert_eq!(PATH_TRACE_UAV_BASE, 11);
+        assert_eq!(PATH_TRACE_DESCRIPTORS, 15);
+        assert_eq!(PATH_TRACE_ROOT_ATTRIBUTE_COUNTS, 3);
+        assert_eq!(PATH_TRACE_ATTRIBUTE_RECORD_STRIDE, 112);
+        assert_eq!(PATH_TRACE_ATTRIBUTE_INSTANCE_STRIDE, 16);
+
+        let shader =
+            redstone_shaders::source(redstone_shaders::ShaderId::RtPathTrace).replace("\r\n", "\n");
+        for token in [
+            "cbuffer PathTraceHitAttributeCounts : register(b1)",
+            "uint2 HitAttributeInstanceCounts;",
+            "struct HitAttributeRecord",
+            "float4 uv01;",
+            "float4 uv23;",
+            "float4 lightmap01;",
+            "float4 lightmap23;",
+            "float4 brightness;",
+            "float4 rgb;",
+            "float4 normal;",
+            "struct HitAttributeInstance",
+            "uint first_face;",
+            "uint face_count;",
+            "StructuredBuffer<HitAttributeRecord> HitAttributes : register(t7);",
+            "StructuredBuffer<HitAttributeInstance> HitAttributeInstances : register(t8);",
+            "StructuredBuffer<HitAttributeRecord> WaterHitAttributes : register(t9);",
+            "StructuredBuffer<HitAttributeInstance> WaterHitAttributeInstances : register(t10);",
+            "HitAttributesSample SampleHitAttributes(uint instancePlusOne, uint primitiveIndex,",
+            "if (instancePlusOne == 0u || instancePlusOne > instanceCount) return result;",
+            "const uint face = primitiveIndex >> 1u;",
+            "if (face >= inst.face_count) return result;",
+            "const uint recordIndex = inst.first_face + face;",
+            "const float3 w = float3(1.0 - barycentrics.x - barycentrics.y,",
+            "if ((primitiveIndex & 1u) != 0u)",
+            "result.uv = uv2 * w.x + uv3 * w.y + uv0 * w.z;",
+            "result.uv = uv0 * w.x + uv1 * w.y + uv2 * w.z;",
+            "result.lightmap = lm2 * w.x + lm3 * w.y + lm0 * w.z;",
+            "result.brightness = rec.brightness.z * w.x + rec.brightness.w * w.y",
+            "result.rgb = rec.rgb.rgb;",
+            "result.normal = rec.normal.xyz;",
+            "float3 ResolveHitNormal(HitAttributesSample attributes, float3 P, float3 D, float3 fallback)",
+            "if (attributes.valid)",
+            "const float n2 = dot(attributes.normal, attributes.normal);",
+            "float HitAttributeAttenuation(HitAttributesSample attributes)",
+            "if (!attributes.valid) return 1.0;",
+            "return saturate(attributes.brightness) * light;",
+            // Primary shading uses the per-face tint, geometric normal and baked attenuation,
+            // while the block-average material lookup and BlockFaceNormal stay the fallback.
+            "const HitAttributesSample primaryAttributes = SampleHitAttributes(",
+            "N = ResolveHitNormal(primaryAttributes, P, primary, BlockFaceNormal(P, primary));",
+            "albedo = saturate(albedo * saturate(primaryAttributes.rgb));",
+            "primaryAttenuation = HitAttributeAttenuation(primaryAttributes);",
+            "directDiffuse *= primaryAttenuation;",
+            "directSpecular *= primaryAttenuation;",
+            // Water/glass primary uses the geometric face normal instead of the hardcoded +Y.
+            "const HitAttributesSample waterAttributes = SampleHitAttributes(",
+            "N = ResolveHitNormal(waterAttributes, P, primary, waterFallback);",
+            "LoadMaterial(P, primaryInstance, albedo, roughness, f0, emission);",
+        ] {
+            assert!(
+                shader.contains(token),
+                "shader missing hit-attribute binding/shading token: {token}"
+            );
+        }
+        // Fallback paths are explicit: absent counts/faces return before any table read, and the
+        // global normal/attenuation are only overridden for a valid attribute sample.
+        assert!(shader.contains("if (!attributes.valid) return 1.0;"));
+        assert!(shader.contains("if (primaryAttributes.valid)"));
+
+        // Native dispatch must pass the hit-attribute binding borrowed from the active TLAS slot.
+        let native_state = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../native/src/state.rs"
+        ))
+        .expect("read the Rust native state");
+        for token in [
+            "let hit_attributes = rt.hit_attribute_binding();",
+            "hit_attributes,",
+        ] {
+            assert!(
+                native_state.contains(token),
+                "native state missing hit-attribute dispatch token: {token}"
+            );
+        }
+        let dispatch_source = include_str!("path_trace.rs");
+        for token in [
+            "SrvViewDescription::for_structured_buffer(",
+            "PATH_TRACE_ATTRIBUTE_RECORD_STRIDE",
+            "PATH_TRACE_ATTRIBUTE_INSTANCE_STRIDE",
+            "SetComputeRoot32BitConstants(",
+            "PATH_TRACE_ROOT_ATTRIBUTE_COUNTS",
+            "pipeline.attribute_data_fallback()",
+            "pipeline.attribute_instances_fallback()",
+        ] {
+            assert!(
+                dispatch_source.contains(token),
+                "path_trace dispatch missing attribute binding token: {token}"
             );
         }
     }
@@ -936,6 +1902,307 @@ mod tests {
         assert!(native_state.contains("ensure_path_trace_pipeline"));
         assert!(native_state.contains("rt_dispatch_path_trace"));
         assert!(pipeline_source.contains("pub fn upload_material_snapshot"));
+    }
+
+    fn sky_day_constants() -> PathTraceConstants {
+        let mut constants = PathTraceConstants::default();
+        let sun = normalize([0.3, 0.8, 0.2]);
+        constants.camera_pos = [8.0, 64.0, 8.0, 1.0];
+        constants.sun_direction = [sun[0], sun[1], sun[2], SKY_RELATIVE_SUN_STRENGTH];
+        constants.sun_color = [1.0, 0.96, 0.92, 0.267_f32.to_radians().cos()];
+        constants.sky_zenith = [0.45, 0.55, 0.72, 0.60];
+        constants.sky_horizon = [0.5375, 0.625, 0.7544, 0.45];
+        constants
+    }
+
+    /// Midpoint solid-angle quadrature of `L * cos(theta)` over the upper hemisphere.
+    /// Binning in `cos(theta)` makes `d(omega) = d(cos theta) d(phi)` exact.
+    fn sky_hemisphere_irradiance(constants: &PathTraceConstants) -> [f32; 3] {
+        const N_COS: u32 = 24;
+        const N_PHI: u32 = 48;
+        let mut sum = [0.0f32; 3];
+        let d_cos = 1.0 / N_COS as f32;
+        let d_phi = 2.0 * std::f32::consts::PI / N_PHI as f32;
+        for iz in 0..N_COS {
+            let cos_theta = (iz as f32 + 0.5) * d_cos;
+            let sin_theta = (1.0 - cos_theta * cos_theta).max(0.0).sqrt();
+            for ip in 0..N_PHI {
+                let phi = (ip as f32 + 0.5) * d_phi;
+                let dir = [sin_theta * phi.cos(), cos_theta, sin_theta * phi.sin()];
+                let radiance = sky_radiance(constants, dir);
+                for channel in 0..3 {
+                    sum[channel] += radiance[channel] * cos_theta * d_cos * d_phi;
+                }
+            }
+        }
+        sum
+    }
+
+    #[test]
+    fn sky_model_source_contract_is_shared_by_primary_and_every_secondary_lookup() {
+        let source =
+            redstone_shaders::source(redstone_shaders::ShaderId::RtPathTrace).replace("\r\n", "\n");
+        for token in [
+            "float3 SkyAtmosphere(float3 o, float3 d, float3 s)",
+            "float3 SkyRadiance(float3 dir)",
+            "float SkyHash13(float3 p)",
+            "float3 SunIrradiance()",
+            "float3 SkySunDiskRadiance()",
+            "static const float SKY_RG = 6360000.0;",
+            "static const float SKY_RA = 6420000.0;",
+            "static const float SKY_HR = 8000.0;",
+            "static const float SKY_HM = 1200.0;",
+            "static const float3 SKY_BETA_R = float3(5.802e-6, 13.558e-6, 33.1e-6) * 0.06;",
+            "static const float SKY_BETA_M = 21e-6 * 0.05;",
+            "static const float SKY_SUN_E = 20.0;",
+            "static const float SKY_MS = 0.06;",
+            "static const float SKY_MIE_G = 0.76;",
+            "static const float SKY_SUN_DISK_MAX = 60000.0;",
+            "static const int SKY_VIEW_SAMPLES = 12;",
+            "static const int SKY_SUN_SAMPLES = 4;",
+            "SkyAtmosphere(origin, d, S) * relativeSun",
+            "L += SkySunDiskRadiance() * disk * saturate(sunY * 20.0 + 0.5);",
+            "nightSky += pow(h, 90.0) * 1.2;",
+            "const float3 sunIrradiance = SunIrradiance();",
+            // Primary sky miss (same function, alpha 0 background slot).
+            "const float3 sky = min(max(SkyRadiance(primary), 0.0), float3(firefly, firefly, firefly));",
+            "OutDirectDiffuse[pix] = float4(sky, 0.0);",
+            "OutDirectSpecular[pix] = zero;",
+            // Secondary sky lookups: dielectric reflection, dielectric transmission, indirect.
+            "float3 radiance = SkyRadiance(R);",
+            "radiance = SkyRadiance(exitDirection);",
+            "const float3 radiance = throughput * SkyRadiance(L);",
+        ] {
+            assert!(
+                source.contains(token),
+                "shader missing sky-model token: {token}"
+            );
+        }
+        assert!(
+            !source.contains("lerp(SkyHorizon.rgb * SkyHorizon.w, SkyZenith.rgb * SkyZenith.w, w)"),
+            "the placeholder two-colour SkyRadiance must stay removed"
+        );
+        // Only the definition and the four explicit miss sites may call SkyRadiance.
+        // Comments are excluded by counting the call form `SkyRadiance(` in code lines that
+        // do not start with a comment marker.
+        let calls = source
+            .lines()
+            .filter(|line| !line.trim_start().starts_with("//"))
+            .filter(|line| line.contains("SkyRadiance("))
+            .filter(|line| !line.contains("float3 SkyRadiance(float3 dir)"))
+            .count();
+        assert_eq!(
+            calls, 4,
+            "expected exactly primary + reflection + transmission + indirect SkyRadiance calls"
+        );
+    }
+
+    #[test]
+    fn sky_day_zenith_and_horizon_are_finite_positive_and_daylight_blue() {
+        let constants = sky_day_constants();
+        for dir in [
+            [0.0, 1.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [-1.0, 0.0, 0.0],
+            normalize([0.4, 0.5, 0.7]),
+            normalize([0.0, 0.05, 1.0]),
+        ] {
+            let sky = sky_radiance(&constants, dir);
+            assert!(
+                sky.iter().all(|value| value.is_finite() && *value > 0.0),
+                "day sky at {dir:?} must be finite positive, got {sky:?}"
+            );
+        }
+        let zenith = sky_radiance(&constants, [0.0, 1.0, 0.0]);
+        let horizon = sky_radiance(&constants, [1.0, 0.0, 0.0]);
+        assert!(
+            zenith[2] > zenith[0],
+            "Rayleigh + zenith gradient should make the day zenith blue-dominant: {zenith:?}"
+        );
+        assert!(
+            zenith.iter().sum::<f32>() > 0.5,
+            "day zenith must not be dark: {zenith:?}"
+        );
+        assert!(
+            horizon.iter().all(|value| *value > 0.01),
+            "day horizon must be lit: {horizon:?}"
+        );
+        // Camera altitude is part of the model (origin sits on the atmosphere shell), but a
+        // few hundred blocks of Minecraft altitude must not visibly change the sky.
+        let mut high = constants;
+        high.camera_pos[1] = 384.0;
+        let high_zenith = sky_radiance(&high, [0.0, 1.0, 0.0]);
+        for channel in 0..3 {
+            assert!(
+                (high_zenith[channel] - zenith[channel]).abs() < 0.05 * zenith[channel] + 1e-4,
+                "altitude changed zenith channel {channel}: {zenith:?} -> {high_zenith:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn sky_sun_disk_matches_the_nee_cone_energy_and_stays_bounded() {
+        // Use a unit-strength sun so the disk stays below the RGBA16F-safety clamp and the
+        // analytic energy identity can be checked exactly.
+        let mut constants = sky_day_constants();
+        constants.sun_direction[3] = 1.0;
+        let cos_half = 0.267_f32.to_radians().cos();
+        constants.sun_color[3] = cos_half;
+        let irradiance = sky_sun_irradiance(&constants);
+        let disk = sky_sun_disk_radiance(&constants);
+        let sin2 = 1.0 - cos_half * cos_half;
+        // Integral of cos(theta) over the sun cone: pi * sin^2(A).
+        let projected_solid_angle = std::f32::consts::PI * sin2;
+        let solid_angle = sky_sun_cone_solid_angle(cos_half);
+        assert!(solid_angle > 0.0 && solid_angle.is_finite());
+        assert!(
+            (solid_angle - projected_solid_angle).abs() < 1e-4 * projected_solid_angle,
+            "cone solid angle {solid_angle} disagrees with pi*sin^2 A {projected_solid_angle}"
+        );
+        for channel in 0..3 {
+            assert!(disk[channel] > 0.0 && disk[channel] < SKY_SUN_DISK_MAX);
+            let integrated = disk[channel] * projected_solid_angle;
+            assert!(
+                (integrated - irradiance[channel]).abs() <= 1e-4 * irradiance[channel],
+                "disk channel {channel} carries {integrated}, NEE irradiance is {}",
+                irradiance[channel]
+            );
+        }
+
+        // The disk is visible exactly inside the cone and adds its radiance there.
+        let sun = normalize([
+            constants.sun_direction[0],
+            constants.sun_direction[1],
+            constants.sun_direction[2],
+        ]);
+        let on_sun = sky_radiance(&constants, sun);
+        // 2 degrees off the sun is far outside the 0.267-degree cone.
+        let off_sun = normalize([sun[0], sun[1] - 0.03, sun[2]]);
+        let away = sky_radiance(&constants, off_sun);
+        assert!(on_sun.iter().all(|value| value.is_finite()));
+        for channel in 0..3 {
+            let added = on_sun[channel] - away[channel];
+            assert!(
+                added >= 0.9 * disk[channel] && added <= 1.1 * disk[channel] + 1.0,
+                "sun-direction radiance must add the disk (channel {channel}: +{added}, disk {})",
+                disk[channel]
+            );
+        }
+
+        // Default shipped strength (4.0) at the 0.267-degree cone lands just under the clamp;
+        // degenerate / ultra-tiny / huge cones must stay finite, non-negative and bounded.
+        let hot = sky_day_constants();
+        let hot_disk = sky_sun_disk_radiance(&hot);
+        assert!(hot_disk.iter().all(|value| *value <= SKY_SUN_DISK_MAX));
+        assert!(hot_disk[0] > 50_000.0, "default disk {hot_disk:?}");
+        for cos_cone in [-1.0f32, 0.0, 1e-9, 0.5, 0.999999, 1.0] {
+            let mut extreme = sky_day_constants();
+            extreme.sun_color[3] = cos_cone;
+            let extreme_disk = sky_sun_disk_radiance(&extreme);
+            assert!(
+                extreme_disk
+                    .iter()
+                    .all(|value| value.is_finite() && *value >= 0.0 && *value <= SKY_SUN_DISK_MAX),
+                "extreme cosCone {cos_cone} produced {extreme_disk:?}"
+            );
+            for dir in [
+                sun,
+                [0.0, 1.0, 0.0],
+                [1.0, 0.0, 0.0],
+                normalize([-0.4, -0.2, 0.9]),
+            ] {
+                let sky = sky_radiance(&extreme, dir);
+                assert!(
+                    sky.iter().all(|value| value.is_finite()
+                        && *value >= 0.0
+                        && *value <= SKY_SUN_DISK_MAX + 10.0),
+                    "extreme cosCone {cos_cone} sky at {dir:?} = {sky:?}"
+                );
+            }
+        }
+        // Zero sun strength removes the disk and every daylight term.
+        let mut dark_sun = sky_day_constants();
+        dark_sun.sun_direction[3] = 0.0;
+        assert_eq!(sky_sun_disk_radiance(&dark_sun), [0.0, 0.0, 0.0]);
+        let no_sun = sky_radiance(&dark_sun, [0.0, 1.0, 0.0]);
+        assert!(
+            no_sun
+                .iter()
+                .all(|value| value.is_finite() && *value <= 1e-6),
+            "zero sun strength must not leave a day sky: {no_sun:?}"
+        );
+    }
+
+    #[test]
+    fn sky_night_is_dark_with_bounded_star_peaks() {
+        let day_constants = sky_day_constants();
+        let mut night_constants = sky_day_constants();
+        let night_sun = normalize([0.2, -0.8, 0.1]);
+        night_constants.sun_direction = [night_sun[0], night_sun[1], night_sun[2], 4.0];
+        night_constants.sun_color[3] = 0.267_f32.to_radians().cos();
+
+        let day_irradiance = sky_hemisphere_irradiance(&day_constants);
+        let night_irradiance = sky_hemisphere_irradiance(&night_constants);
+        assert!(
+            day_irradiance
+                .iter()
+                .all(|value| value.is_finite() && *value > 0.05),
+            "day sky hemisphere energy must be positive and substantial: {day_irradiance:?}"
+        );
+        assert!(
+            day_irradiance.iter().all(|value| *value < 20.0),
+            "day sky hemisphere energy must be bounded: {day_irradiance:?}"
+        );
+        assert!(
+            night_irradiance
+                .iter()
+                .all(|value| value.is_finite() && *value >= 0.0),
+            "night irradiance must be finite non-negative: {night_irradiance:?}"
+        );
+        let day_luma =
+            0.2126 * day_irradiance[0] + 0.7152 * day_irradiance[1] + 0.0722 * day_irradiance[2];
+        let night_luma = 0.2126 * night_irradiance[0]
+            + 0.7152 * night_irradiance[1]
+            + 0.0722 * night_irradiance[2];
+        assert!(
+            night_luma * 10.0 < day_luma,
+            "night sky irradiance {night_luma} must be far below day {day_luma}"
+        );
+        assert!(
+            night_luma < 0.1,
+            "night sky irradiance {night_luma} is not dark"
+        );
+
+        // Mean radiance is dominated by the dark night base; sparse stars are bounded peaks.
+        let mut sum = 0.0f32;
+        let mut count = 0u32;
+        let mut peak = 0.0f32;
+        for iz in 0..48u32 {
+            let cos_theta = (iz as f32 + 0.5) / 48.0;
+            let sin_theta = (1.0 - cos_theta * cos_theta).max(0.0).sqrt();
+            for ip in 0..96u32 {
+                let phi = (ip as f32 + 0.5) * 2.0 * std::f32::consts::PI / 96.0;
+                let dir = [sin_theta * phi.cos(), cos_theta, sin_theta * phi.sin()];
+                let sky = sky_radiance(&night_constants, dir);
+                assert!(sky.iter().all(|value| value.is_finite() && *value >= 0.0));
+                let luma = 0.2126 * sky[0] + 0.7152 * sky[1] + 0.0722 * sky[2];
+                sum += luma;
+                count += 1;
+                peak = peak.max(sky[0]).max(sky[1]).max(sky[2]);
+            }
+        }
+        let mean = sum / count as f32;
+        assert!(mean < 0.05, "night sky mean luminance {mean} is too bright");
+        assert!(
+            peak <= 1.3,
+            "night star peak radiance {peak} exceeds the hash star bound"
+        );
+        // Below-the-horizon directions (bottom void of the world) stay finite and dark too.
+        for dir in [[0.0, -1.0, 0.0], normalize([0.3, -0.4, 0.2])] {
+            let below = sky_radiance(&night_constants, dir);
+            assert!(below.iter().all(|value| value.is_finite() && *value >= 0.0));
+            assert!(below.iter().all(|value| *value <= 1.3));
+        }
     }
 
     #[test]

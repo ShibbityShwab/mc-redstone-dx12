@@ -9,6 +9,9 @@ import org.slf4j.LoggerFactory;
 
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.util.List;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -68,12 +71,60 @@ public final class Dx12RtScene {
     /** Water scene (TRANSLUCENT geometry for rtx_reflections); set by the RT driver. */
     private static volatile boolean waterSceneEnabled;
 
+    /**
+     * Sections accepted by native and still loaded, plus the subset whose LabPBR material grid
+     * has been uploaded. Tracking them lets a path-trace-only session (or a later flag toggle)
+     * backfill grids for sections compiled while the material gate was off.
+     */
+    private static final Set<Long> materialGridsActive = ConcurrentHashMap.newKeySet();
+    private static final Set<Long> materialGridsUploaded = ConcurrentHashMap.newKeySet();
+    private static final Set<Long> materialGridsInFlight = ConcurrentHashMap.newKeySet();
+    private static volatile boolean lastMaterialGridGate;
+
     public static void setWaterSceneEnabled(boolean enabled) {
         waterSceneEnabled = enabled;
+        var config = com.xgdt.dx12.config.Dx12Config.getInstance();
+        final boolean gridGate = materialGridWanted(config.getRtxLights(),
+            config.getRtLighting(), config.getRtPathTrace());
+        if (gridGate && !lastMaterialGridGate) {
+            // The gate just turned on (e.g. rt_path_trace=1 without rt_lighting/rtx_lights):
+            // sections uploaded earlier had no grid, so backfill them now. Called from the
+            // driver's per-frame execute on the render thread, before the TLAS build.
+            refreshPendingMaterialGrids();
+        }
+        lastMaterialGridGate = gridGate;
     }
 
     public static boolean isWaterSceneEnabled() {
         return waterSceneEnabled;
+    }
+
+    /**
+     * True when the per-section LabPBR material grid is consumed by an enabled feature:
+     * rt_lighting, rtx_lights, or the opt-in path tracer (which uses the grid for its
+     * glass/water classification and material lookup).
+     */
+    public static boolean materialGridWanted(int rtxLights, int rtLighting, int rtPathTrace) {
+        return rtLighting == 1 || rtxLights == 1 || rtPathTrace == 1;
+    }
+
+    /**
+     * Upload grids for every tracked loaded section that does not have one yet. Safe to call
+     * repeatedly; returns the number of newly uploaded grids. No-op while the gate is off.
+     */
+    public static int refreshPendingMaterialGrids() {
+        var config = com.xgdt.dx12.config.Dx12Config.getInstance();
+        if (!materialGridWanted(config.getRtxLights(), config.getRtLighting(),
+            config.getRtPathTrace())) {
+            return 0;
+        }
+        final int before = materialGridsUploaded.size();
+        for (Long node : List.copyOf(materialGridsActive)) {
+            if (!materialGridsUploaded.contains(node)) {
+                uploadMaterialGrid(node);
+            }
+        }
+        return materialGridsUploaded.size() - before;
     }
 
     /** One-shot latch for the first accepted water section. */
@@ -118,9 +169,9 @@ public final class Dx12RtScene {
                 vertexBuffer, recordBytes, vertexBytes / recordBytes,
                 indexBuffer, indexCount, index32);
             if (ok) {
- 
+                materialGridsActive.add(node);
                 uploadMaterialGrid(node);
-               uploadAttempts.incrementAndGet();
+                uploadAttempts.incrementAndGet();
                 if (logWaterGlass.compareAndSet(false, true)) {
                     // One-shot census: does the TRANSLUCENT (water-scene) layer contain glass?
                     // That decides whether the water pass can feed a glass mask.
@@ -288,6 +339,7 @@ public final class Dx12RtScene {
                 vertexBuffer, faceRecordBytes, packedBytes / faceRecordBytes,
                 PLACEHOLDER_INDICES, PLACEHOLDER_INDEX_COUNT, PLACEHOLDER_INDEX32);
             if (ok) {
+                materialGridsActive.add(node);
                 uploadMaterialGrid(node);
                 uploadAccepted.incrementAndGet();
                 if (loggedFirstAccepted.compareAndSet(false, true)) {
@@ -332,6 +384,8 @@ public final class Dx12RtScene {
 
     /** section 被回收/重绑定时移除其几何。 */
     public static void removeSection(long node) {
+        materialGridsActive.remove(node);
+        materialGridsUploaded.remove(node);
         if (!enabled || !Dx12Native.isLoaded()) {
             return;
         }
@@ -341,6 +395,9 @@ public final class Dx12RtScene {
 
     /** 清空整个场景（换维度/退出世界/切换光影包）。 */
     public static void clear() {
+        materialGridsActive.clear();
+        materialGridsUploaded.clear();
+        materialGridsInFlight.clear();
         if (!Dx12Native.isLoaded()) {
             return;
         }
@@ -353,7 +410,9 @@ public final class Dx12RtScene {
             + " nativeFalse=" + uploadRejected.get() + " bytes=" + uploadBytes.get()
             + " placeholderIdx=" + placeholderIndexUploads.get()
             + " skip(layer=" + skipLayer.get() + " miss=" + skipMissing.get()
-            + " small=" + skipSmall.get() + ") removed=" + removedSections.get() + "]";
+            + " small=" + skipSmall.get() + ") removed=" + removedSections.get()
+            + " materialGrids[active=" + materialGridsActive.size()
+            + " done=" + materialGridsUploaded.size() + "]]";
     }
 
     private static volatile boolean reportedUploadError = false;
@@ -366,47 +425,62 @@ public final class Dx12RtScene {
         }
         try {
             var config = com.xgdt.dx12.config.Dx12Config.getInstance();
-            if (config.getRtxLights() != 1 && config.getRtLighting() != 1) {
+            if (!materialGridWanted(config.getRtxLights(), config.getRtLighting(),
+                config.getRtPathTrace())) {
                 return;
             }
-            var level = net.minecraft.client.Minecraft.getInstance().level;
-            if (level == null) {
+            if (materialGridsUploaded.contains(node)) {
                 return;
             }
-            final int baseX = SectionPos.x(node) << 4;
-            final int baseY = SectionPos.y(node) << 4;
-            final int baseZ = SectionPos.z(node) << 4;
-            final int[] ids = new int[4096];
-            int filled = 0;
-            final java.util.HashMap<net.minecraft.world.level.block.Block, Integer> cache =
-                new java.util.HashMap<>();
-            for (int ly = 0; ly < 16; ++ly) {
-                for (int lz = 0; lz < 16; ++lz) {
-                    for (int lx = 0; lx < 16; ++lx) {
-                        var state = level.getBlockState(new net.minecraft.core.BlockPos(
-                            baseX + lx, baseY + ly, baseZ + lz));
-                        if (state.isAir()) {
-                            continue;
+            if (!materialGridsInFlight.add(node)) {
+                return;
+            }
+            try {
+                var level = net.minecraft.client.Minecraft.getInstance().level;
+                if (level == null) {
+                    return;
+                }
+                final int baseX = SectionPos.x(node) << 4;
+                final int baseY = SectionPos.y(node) << 4;
+                final int baseZ = SectionPos.z(node) << 4;
+                final int[] ids = new int[4096];
+                int filled = 0;
+                final java.util.HashMap<net.minecraft.world.level.block.Block, Integer> cache =
+                    new java.util.HashMap<>();
+                for (int ly = 0; ly < 16; ++ly) {
+                    for (int lz = 0; lz < 16; ++lz) {
+                        for (int lx = 0; lx < 16; ++lx) {
+                            var state = level.getBlockState(new net.minecraft.core.BlockPos(
+                                baseX + lx, baseY + ly, baseZ + lz));
+                            if (state.isAir()) {
+                                continue;
+                            }
+                            Integer id = cache.get(state.getBlock());
+                            if (id == null) {
+                                var key = net.minecraft.core.registries.BuiltInRegistries.BLOCK
+                                    .getKey(state.getBlock());
+                                id = key == null ? state.getBlock().hashCode()
+                                    : key.toString().hashCode();
+                                cache.put(state.getBlock(), id);
+                            }
+                            ids[(ly * 16 + lz) * 16 + lx] = id;
+                            ++filled;
                         }
-                        Integer id = cache.get(state.getBlock());
-                        if (id == null) {
-                            var key = net.minecraft.core.registries.BuiltInRegistries.BLOCK
-                                .getKey(state.getBlock());
-                            id = key == null ? state.getBlock().hashCode()
-                                : key.toString().hashCode();
-                            cache.put(state.getBlock(), id);
-                        }
-                        ids[(ly * 16 + lz) * 16 + lx] = id;
-                        ++filled;
                     }
                 }
-            }
-            Dx12Native.dx12RtSectionMaterials(node, ids);
-            if (materialGridsLogged.compareAndSet(false, true)) {
-                final int roundTrip = Dx12Native.dx12RtMaterialAt(baseX + 8, baseY + 8, baseZ + 8);
-                LOGGER.info("[shaderpack] RT material grid uploaded: node={} sections={} filled={}"
-                    + " roundTrip=({}, {}, {})= {}", node, Dx12Native.dx12RtMaterialSections(),
-                    filled, baseX + 8, baseY + 8, baseZ + 8, roundTrip);
+                Dx12Native.dx12RtSectionMaterials(node, ids);
+                if (materialGridsActive.contains(node)) {
+                    materialGridsUploaded.add(node);
+                }
+                if (materialGridsLogged.compareAndSet(false, true)) {
+                    final int roundTrip = Dx12Native.dx12RtMaterialAt(
+                        baseX + 8, baseY + 8, baseZ + 8);
+                    LOGGER.info("[shaderpack] RT material grid uploaded: node={} sections={} filled={}"
+                        + " roundTrip=({}, {}, {})= {}", node, Dx12Native.dx12RtMaterialSections(),
+                        filled, baseX + 8, baseY + 8, baseZ + 8, roundTrip);
+                }
+            } finally {
+                materialGridsInFlight.remove(node);
             }
         } catch (Throwable ignored) {
             // material capture must never affect terrain meshing

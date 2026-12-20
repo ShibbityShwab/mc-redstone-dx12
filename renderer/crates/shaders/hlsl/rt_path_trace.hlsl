@@ -14,7 +14,34 @@
 //   * output is split into the four signals AMD Ray Regeneration 1.2.1 accepts:
 //       u0 DirectDiffuse, u1 IndirectDiffuse, u2 DirectSpecular, u3 IndirectSpecular
 //     so RR can denoise a path-traced image instead of denoising a shadow mask
-//     or a direct-only radiance ratio. Sky pixels are zero/alpha=0 in all four.
+//     or a direct-only radiance ratio.
+//
+// RR 1.2.1 albedo-free contract (denoising.md 5.1.1 / PT-02):
+//   * The FIRST-bounce diffuse albedo and specular F0 reflectance are removed from all four
+//     signal RGB values: direct diffuse carries irradiance/pi only, direct specular carries the
+//     GGX lobe without F0, indirect diffuse/specular remove the bounce-0 throughput factor but
+//     keep every later-bounce albedo/F0.
+//   * The removed first-bounce guide is carried IN BAND to the Java preview composite, which
+//     multiplies every denoised signal by it after RR and before combining:
+//       DirectDiffuse.a  = low 16-bit half word of the packed guide payload
+//       DirectSpecular.a = high 16-bit half word of the packed guide payload
+//     RR's contract says the direct alpha inputs are undefined and the outputs preserve them.
+//     The payload is 31 bits: diffuse R8 | G8 | B8 | specular F0 scalar (7 bits). Payload 0
+//     marks primary sky/uncovered; a covered surface payload is clamped to >= 1. Half words only
+//     use normal codes (exponent 1..30, see `RT_PATH_GUIDE_CODE_COUNT`) or the zero word, so
+//     they round-trip through RGBA16F and RR without denormals or NaN. `path_trace.rs`
+//     (`primary_guide_payload` / `primary_guide_words` / `primary_guide_from_words`) is the
+//     CPU mirror and the Java composite decodes the same layout in
+//     `Dx12PathTracePass.COMPOSITE_PS`.
+//   * IndirectDiffuse.a / IndirectSpecular.a = first-continuation ray hit distance, 0 when the
+//     first continuation missed (sky) or no continuation ran (water/glass primary, maxBounces=0).
+//   * Primary emission is additive and cannot be re-modulated by the first-bounce guide, so it
+//     is NOT added to any RR signal; until the separate additive linear-HDR buffer exists the
+//     carrier supplies emissive appearance. Emission at later bounce vertices stays in the
+//     indirect signals (it is subsequent-bounce radiance).
+//   * Primary sky keeps the physical `SkyRadiance()` in DirectDiffuse.rgb (with the sky guide
+//     sentinel in the direct alphas: both direct alphas are 0), so uncovered pixels are not
+//     re-modulated and keep the carrier sky.
 //
 // This file is a research prototype, not the final renderer:
 //   * normals are inferred from block-grid faces (wrong for arbitrary meshes);
@@ -23,7 +50,9 @@
 //   * the water TLAS only seeds a primary Fresnel-reflecting surface. Water
 //     refraction/transmission and secondary water are not modelled;
 //   * the sun/block lights are direct NEE at every path vertex. Environment is
-//     a two-colour sky gradient (no clouds, sun disc or textures);
+//     the shared single-scattering Rayleigh/Mie atmosphere (SkyRadiance: sun
+//     disk + glow + night stars, no clouds or textures) used by primary sky
+//     misses and by every secondary sky lookup;
 //   * temporal accumulation is expected to be RR plus a future path-history
 //     texture; this pass is one path per pixel.
 //
@@ -37,6 +66,12 @@
 //   t5 MaterialData: StructuredBuffer<uint>, packed LabPBR block-albedo lookup
 //      (12-word header + table/table-hash/flags/grids/section-hash words; uploaded from the
 //      material store's current snapshot by the native bridge)
+//   t6 EntityBoxes: StructuredBuffer<float4>, scoped dynamic entity/particle proxies
+//   t7 HitAttributes: StructuredBuffer<HitAttributeRecord>, main-TLAS 112 B per-face records
+//   t8 HitAttributeInstances: StructuredBuffer<HitAttributeInstance>, main-TLAS 16 B per instance
+//   t9 WaterHitAttributes: water-TLAS face records
+//   t10 WaterHitAttributeInstances: water-TLAS instance table
+//   b1 PathTraceHitAttributeCounts: uint2(main instance count, water instance count) root constants
 //   u0..u3 the four RGBA16F signal targets
 // ===========================================================================
 
@@ -48,6 +83,9 @@
 #define RT_PATH_TMAX_DEFAULT 128.0
 #define RT_PATH_BIAS 0.002
 #define RT_PATH_SHADOW_BIAS 0.01
+// Half-float codes with exponent 1..30 only: 30 exponents x 1024 mantissas x 2 signs.
+#define RT_PATH_GUIDE_CODE_COUNT 61440u
+#define RT_PATH_GUIDE_HALF_CODES 30720u
 
 cbuffer PathTraceConstants : register(b0)
 {
@@ -68,6 +106,13 @@ cbuffer PathTraceConstants : register(b0)
     float4x4 CameraInvViewProj; // jittered/bobbed clip -> world; matches capture MVs + RR jitter
 };
 
+// Root constants b1 (`SetComputeRoot32BitConstants`, two DWORDs). A zero count means the family
+// has no attribute snapshot (or no faces) and keeps the explicit block-average material fallback.
+cbuffer PathTraceHitAttributeCounts : register(b1)
+{
+    uint2 HitAttributeInstanceCounts; // x = main family, y = water family
+};
+
 RaytracingAccelerationStructure Scene : register(t0);
 RaytracingAccelerationStructure WaterScene : register(t1);
 StructuredBuffer<float4> Materials : register(t2);
@@ -78,14 +123,41 @@ StructuredBuffer<uint> MaterialData : register(t5);
 // 4 float4 per box: (min.xyz, kind), (max.xyz,0), (rgb, emission), reserved. Analytic AABB
 // intersection only (no TLAS mesh / no skinning); zero count when nothing was uploaded.
 StructuredBuffer<float4> EntityBoxes : register(t6);
+// Per-face hit attributes (P-020b), owned and uploaded by redstone-rt::accel per TLAS slot.
+// 112 B record = seven float4 rows (uv01, uv23, lightmap01, lightmap23, brightness, rgb, normal);
+// 16 B instance entry = u32 first_face, u32 face_count, two reserved u32 words. Buffer layout and
+// the PrimitiveIndex() -> (face, triangle corners) mapping are pinned by
+// renderer/crates/rt/src/hit_attributes.rs and documented in renderer/docs/HIT-ATTRIBUTES.md.
+struct HitAttributeRecord
+{
+    float4 uv01;       // u0, v0, u1, v1
+    float4 uv23;       // u2, v2, u3, v3
+    float4 lightmap01; // x0, y0, x1, y1 (normalized)
+    float4 lightmap23; // x2, y2, x3, y3 (normalized)
+    float4 brightness; // b0, b1, b2, b3 (normalized)
+    float4 rgb;        // per-face RGB tint (normalized), w reserved
+    float4 normal;     // per-face geometric normal, w reserved
+};
+struct HitAttributeInstance
+{
+    uint first_face;
+    uint face_count;
+    uint reserved0;
+    uint reserved1;
+};
+StructuredBuffer<HitAttributeRecord> HitAttributes : register(t7);
+StructuredBuffer<HitAttributeInstance> HitAttributeInstances : register(t8);
+StructuredBuffer<HitAttributeRecord> WaterHitAttributes : register(t9);
+StructuredBuffer<HitAttributeInstance> WaterHitAttributeInstances : register(t10);
 RWTexture2D<float4> OutDirectDiffuse : register(u0);
 RWTexture2D<float4> OutIndirectDiffuse : register(u1);
 RWTexture2D<float4> OutDirectSpecular : register(u2);
 RWTexture2D<float4> OutIndirectSpecular : register(u3);
 
-// Payload convention shared by surface and shadow rays:
-//   ClosestHit: instance = InstanceID() + 1, t = RayTCurrent()
-//   Miss:       instance = 0, t = 0
+// Payload convention shared by surface and shadow rays (24 B, inside DXR's 32 B limit):
+//   ClosestHit: instance = InstanceID() + 1, primitive_index = PrimitiveIndex(),
+//               barycentrics = attr.barycentrics, t = RayTCurrent()
+//   Miss:       instance = 0, other fields 0, t = 0
 // A shadow ray starts at t = -1 and SKIP_CLOSEST_HIT_SHADER:
 //   unblocked -> Miss sets t = 0 (visible)
 //   blocked   -> neither export runs, t stays -1 (occluded)
@@ -93,9 +165,25 @@ RWTexture2D<float4> OutIndirectSpecular : register(u3);
 // be mistaken for a surface hit.
 struct PathPayload
 {
-    uint instance;
-    float t;
+    uint instance;          // byte 0: InstanceID() + 1 (0 = no hit / unresolved shadow test)
+    uint primitive_index;   // byte 4
+    float2 barycentrics;    // byte 8 (DXR b1, b2)
+    float t;                // byte 16
+    uint reserved;          // byte 20 (sizeof = 24)
 };
+
+// Fresh payload for a surface/shadow trace: instance/primitive/barycentrics zero, t = -1 so a
+// blocked shadow ray (no hit/miss export) keeps t < 0 while a Miss writes t = 0.
+PathPayload MakePayload()
+{
+    PathPayload payload;
+    payload.instance = 0u;
+    payload.primitive_index = 0u;
+    payload.barycentrics = float2(0.0, 0.0);
+    payload.t = -1.0;
+    payload.reserved = 0u;
+    return payload;
+}
 
 // ---------------------------------------------------------------------------
 // Random numbers: PCG hash, faithful to the CPU mirror in path_trace.rs.
@@ -110,6 +198,60 @@ uint PcgNext(inout uint state)
 float Rand(inout uint state)
 {
     return (float)(PcgNext(state) >> 8u) * (1.0 / 16777216.0);
+}
+
+// ---------------------------------------------------------------------------
+// First-bounce guide side channel (AMD RR 1.2.1 albedo-free contract)
+//
+// The denoiser never sees this payload: direct signal alpha is "Undefined" on input and
+// "Preserved" on output in ffx_denoiser.h. It is a 31-bit packed guide written to the
+// DirectDiffuse (low word) and DirectSpecular (high word) alphas so that the Java preview
+// composite can decode the exact first-bounce reflectance after RR has denoised the RGB
+// signals. `path_trace.rs` packs/unpacks the same layout on the CPU; keep the two in step.
+// ---------------------------------------------------------------------------
+uint GuideWordFromCode(uint code)
+{
+    if (code == 0u) return 0u; // zero alpha = sky/uncovered, and the zero word is not normal
+    const uint c = code - 1u;
+    const uint sign = (c >= RT_PATH_GUIDE_HALF_CODES) ? 0x8000u : 0u;
+    const uint r = c - ((sign != 0u) ? RT_PATH_GUIDE_HALF_CODES : 0u);
+    // Exponent 1..30 (never 0/denormal and never 31/NaN-Inf), mantissa r & 1023.
+    return sign | (((r >> 10u) + 1u) << 10u) | (r & 1023u);
+}
+
+uint GuideCodeFromWord(uint word)
+{
+    if (word == 0u) return 0u;
+    const uint sign = word & 0x8000u;
+    const uint exponent = (word >> 10u) & 31u;
+    const uint mantissa = word & 1023u;
+    return 1u + ((sign != 0u) ? RT_PATH_GUIDE_HALF_CODES : 0u)
+        + ((exponent - 1u) << 10u) + mantissa;
+}
+
+// Store a 16-bit half word as the RGBA16F alpha value whose f32tof16 bits equal `word`.
+float GuideHalfValue(uint code)
+{
+    return f16tof32(GuideWordFromCode(code));
+}
+
+// payload = R8 | G8<<8 | B8<<16 | F0_7<<24; payload 0 is reserved for sky/uncovered.
+uint PrimaryGuidePayload(float3 diffuseAlbedo, float specularF0)
+{
+    const float3 a = saturate(diffuseAlbedo);
+    const uint r = (uint)round(a.r * 255.0);
+    const uint g = (uint)round(a.g * 255.0);
+    const uint b = (uint)round(a.b * 255.0);
+    const uint s = (uint)round(saturate(specularF0) * 127.0);
+    return max(r | (g << 8u) | (b << 16u) | (s << 24u), 1u);
+}
+
+// Low/high alpha values for a covered primary hit.
+void EncodePrimaryGuide(float3 diffuseAlbedo, float specularF0, out float lowAlpha, out float highAlpha)
+{
+    const uint payload = PrimaryGuidePayload(diffuseAlbedo, specularF0);
+    lowAlpha = GuideHalfValue(payload % RT_PATH_GUIDE_CODE_COUNT);
+    highAlpha = GuideHalfValue(payload / RT_PATH_GUIDE_CODE_COUNT);
 }
 
 // ---------------------------------------------------------------------------
@@ -134,6 +276,109 @@ float3 BlockFaceNormal(float3 P, float3 D)
         N.z = (q.z < 0.5) ? -1.0 : 1.0;
     if (dot(N, D) > 0.0) N = -N;
     return N;
+}
+
+// Interpolated per-face hit attributes for one DXR hit. `instancePlusOne` is the payload's
+// InstanceID()+1, `primitiveIndex` its PrimitiveIndex() and `barycentrics` DXR's (b1, b2).
+// The family's instance count (root constants b1) makes the absent-attributes path explicit and
+// keeps every table read in bounds: no binding / no faces -> valid == false; the caller then keeps
+// the block-average material lookup and BlockFaceNormal fallback and applies no tint/attenuation.
+struct HitAttributesSample
+{
+    float2 uv;
+    float2 lightmap;
+    float brightness;
+    float3 rgb;
+    float3 normal;
+    bool valid;
+};
+
+HitAttributesSample SampleHitAttributes(uint instancePlusOne, uint primitiveIndex,
+                                        float2 barycentrics, bool waterFamily)
+{
+    HitAttributesSample result;
+    result.uv = float2(0.0, 0.0);
+    result.lightmap = float2(0.0, 0.0);
+    result.brightness = 0.0;
+    result.rgb = float3(1.0, 1.0, 1.0);
+    result.normal = float3(0.0, 0.0, 0.0);
+    result.valid = false;
+
+    const uint instanceCount = waterFamily ? HitAttributeInstanceCounts.y
+                                           : HitAttributeInstanceCounts.x;
+    if (instancePlusOne == 0u || instancePlusOne > instanceCount) return result;
+    const uint instanceIndex = instancePlusOne - 1u;
+    HitAttributeInstance inst;
+    if (waterFamily)
+        inst = WaterHitAttributeInstances[instanceIndex];
+    else
+        inst = HitAttributeInstances[instanceIndex];
+    const uint face = primitiveIndex >> 1u;
+    if (face >= inst.face_count) return result;
+    const uint recordIndex = inst.first_face + face;
+    HitAttributeRecord rec;
+    if (waterFamily)
+        rec = WaterHitAttributes[recordIndex];
+    else
+        rec = HitAttributes[recordIndex];
+
+    // DXR barycentrics (b1, b2) weight the ordered triangle corners
+    // (1 - b1 - b2, b1, b2). QUAD_INDICES expands a face to (0,1,2) and (2,3,0), so the even
+    // primitive uses corners [0,1,2] and the odd primitive corners [2,3,0].
+    const float3 w = float3(1.0 - barycentrics.x - barycentrics.y,
+                            barycentrics.x, barycentrics.y);
+    const float2 uv0 = rec.uv01.xy;
+    const float2 uv1 = rec.uv01.zw;
+    const float2 uv2 = rec.uv23.xy;
+    const float2 uv3 = rec.uv23.zw;
+    const float2 lm0 = rec.lightmap01.xy;
+    const float2 lm1 = rec.lightmap01.zw;
+    const float2 lm2 = rec.lightmap23.xy;
+    const float2 lm3 = rec.lightmap23.zw;
+    if ((primitiveIndex & 1u) != 0u)
+    {
+        result.uv = uv2 * w.x + uv3 * w.y + uv0 * w.z;
+        result.lightmap = lm2 * w.x + lm3 * w.y + lm0 * w.z;
+        result.brightness = rec.brightness.z * w.x + rec.brightness.w * w.y
+                          + rec.brightness.x * w.z;
+    }
+    else
+    {
+        result.uv = uv0 * w.x + uv1 * w.y + uv2 * w.z;
+        result.lightmap = lm0 * w.x + lm1 * w.y + lm2 * w.z;
+        result.brightness = rec.brightness.x * w.x + rec.brightness.y * w.y
+                          + rec.brightness.z * w.z;
+    }
+    // RGB and the geometric face normal are per-face constants.
+    result.rgb = rec.rgb.rgb;
+    result.normal = rec.normal.xyz;
+    result.valid = true;
+    return result;
+}
+
+// Face the hit normal against the incoming ray and fall back to the block-grid normal when the
+// attributes are absent or the Newell normal is degenerate ([0,0,0]) / non-finite.
+float3 ResolveHitNormal(HitAttributesSample attributes, float3 P, float3 D, float3 fallback)
+{
+    float3 N = fallback;
+    if (attributes.valid)
+    {
+        const float n2 = dot(attributes.normal, attributes.normal);
+        if (n2 > 1e-8 && isfinite(n2))
+            N = attributes.normal * rsqrt(n2);
+    }
+    if (dot(N, D) > 0.0) N = -N;
+    return N;
+}
+
+// Per-face shaded attenuation from Minecraft's baked brightness and light-map coordinates.
+// Without the light-map texture (P-020c) the two normalized coordinates collapse to their larger
+// component; 1.0 is unattenuated and 0.0 (synthetic/zeroed attributes) would be pitch black.
+float HitAttributeAttenuation(HitAttributesSample attributes)
+{
+    if (!attributes.valid) return 1.0;
+    const float light = saturate(max(attributes.lightmap.x, attributes.lightmap.y));
+    return saturate(attributes.brightness) * light;
 }
 
 uint4 MaterialWord4(uint wordOffset, uint index)
@@ -274,11 +519,188 @@ void LoadMaterial(float3 P, uint instancePlusOne, out float3 albedo, out float r
     roughness = clamp(roughness, max(SurfaceParams.y, 0.0), 1.0);
 }
 
+// ---------------------------------------------------------------------------
+// Shared sky / atmosphere radiance (linear HDR, one field everywhere).
+//
+// Ported from SKY_REPLACE_PS (Dx12RtShadowDriver.java) into one function used by
+// primary sky misses, indirect diffuse/specular escape rays and the dielectric
+// reflection/transmission misses. renderer/crates/rt/src/path_trace.rs holds the
+// CPU oracle (sky_radiance) and its unit tests; keep the two in step.
+//
+// Physical model: spherical exponential atmosphere (Rg=6360 km, Ra=6420 km,
+// Hr=8 km, Hm=1.2 km), Rayleigh + Mie (Henyey-Greenstein g=0.76) single
+// scattering integrated with 12 view samples x 4 sun-path samples, a constant
+// multiple-scattering fill and Beer-Lambert transmittance. No clouds, ozone or
+// ground bounce; twilight and the night sky are explicitly art-directed.
+//
+// Art-directed, NOT radiometry (inherited from SKY_REPLACE_PS):
+//   * extinction is scaled down to 0.06x Rayleigh and 0.05x Mie so the noon
+//     horizon stays pale without a full multiple-scattering solve;
+//   * SKY_MS = 0.06 is a constant fill fraction, not second-order transport;
+//   * the twilight band, the warm glow and the hash star field are look terms;
+//   * the blue sky gradient uses the cbuffer SkyZenith/SkyHorizon * strength.
+//
+// Radiometric anchor for the sun: AddDirect() treats SunColor.rgb *
+// max(SunDirection.w, 0) as the irradiance perpendicular to the rays of its
+// cone with half-angle acos(SunColor.w). The disk here therefore has radiance
+// L = E / (pi sin^2 A), so integrating it over that cone reproduces exactly
+// the NEE irradiance. Secondary BSDF hits on the disk and NEE are two
+// independent estimators of the same sun integral (no double count; the
+// firefly clamp bounds both). The glow is pure sky radiance that NEE never
+// samples. SunDirection.w is the relative sun strength (Java passes 4.0);
+// SKY_SUN_E = 20.0 is calibrated to that value, and the disk is clamped to
+// SKY_SUN_DISK_MAX so RGBA16F outputs stay finite even for tiny user sun angles.
+// ---------------------------------------------------------------------------
+static const float SKY_PI = 3.14159265358979323846;
+static const float SKY_RG = 6360000.0;
+static const float SKY_RA = 6420000.0;
+static const float SKY_HR = 8000.0;
+static const float SKY_HM = 1200.0;
+static const float3 SKY_BETA_R = float3(5.802e-6, 13.558e-6, 33.1e-6) * 0.06;
+static const float SKY_BETA_M = 21e-6 * 0.05;
+static const float SKY_SUN_E = 20.0;
+static const float SKY_MS = 0.06;
+static const float SKY_MIE_G = 0.76;
+static const float SKY_SUN_DISK_MAX = 60000.0;
+static const int SKY_VIEW_SAMPLES = 12;
+static const int SKY_SUN_SAMPLES = 4;
+
+// Irradiance perpendicular to the sun rays delivered by the NEE cone (also the
+// radiometric normalisation of the visible sun disk).
+float3 SunIrradiance()
+{
+    return SunColor.rgb * max(SunDirection.w, 0.0);
+}
+
+// Visible sun-disk radiance that makes the cone carry exactly SunIrradiance().
+float3 SkySunDiskRadiance()
+{
+    const float cosCone = clamp(SunColor.w, -1.0, 1.0);
+    const float sin2Cone = saturate(1.0 - cosCone * cosCone);
+    if (cosCone <= 0.0 || sin2Cone <= 1e-8) return float3(0.0, 0.0, 0.0);
+    const float denom = max(SKY_PI * sin2Cone, 1e-8);
+    return min(SunIrradiance() / denom,
+               float3(SKY_SUN_DISK_MAX, SKY_SUN_DISK_MAX, SKY_SUN_DISK_MAX));
+}
+
+// Single-scattering Rayleigh/Mie atmosphere plus the constant MS fill, ported 1:1 from
+// SKY_REPLACE_PS::atmosphere (see the assumptions above). `o` is the planet-centre-relative
+// camera position, `d` the view direction, `s` the unit vector toward the sun.
+float3 SkyAtmosphere(float3 o, float3 d, float3 s)
+{
+    const float b = dot(o, d);
+    const float c = dot(o, o) - SKY_RA * SKY_RA;
+    const float disc = b * b - c;
+    if (disc <= 0.0) return float3(0.0, 0.0, 0.0);
+    float tMax = -b + sqrt(disc);
+    const float cg = dot(o, o) - SKY_RG * SKY_RG;
+    const float dg = b * b - cg;
+    if (dg > 0.0)
+    {
+        const float tg = -b - sqrt(dg);
+        if (tg > 0.0) tMax = min(tMax, tg);
+    }
+    const float ds = tMax / (float)SKY_VIEW_SAMPLES;
+    const float mu = dot(d, s);
+    const float phR = 3.0 / (16.0 * SKY_PI) * (1.0 + mu * mu);
+    const float phM = 3.0 / (8.0 * SKY_PI) * ((1.0 - SKY_MIE_G * SKY_MIE_G) * (1.0 + mu * mu))
+        / pow(max(1.0 + SKY_MIE_G * SKY_MIE_G - 2.0 * SKY_MIE_G * mu, 1e-4), 1.5);
+    float3 L = float3(0.0, 0.0, 0.0);
+    float tauR = 0.0;
+    float tauM = 0.0;
+    [loop] for (int i = 0; i < SKY_VIEW_SAMPLES; ++i)
+    {
+        const float t = ((float)i + 0.5) * ds;
+        const float3 p = o + d * t;
+        const float h = max(p.y - SKY_RG, 0.0);
+        const float rhoR = exp(-h / SKY_HR);
+        const float rhoM = exp(-h / SKY_HM);
+        tauR += rhoR * ds;
+        tauM += rhoM * ds;
+        // Sun-path optical depth; skip samples whose sun ray is blocked by the planet.
+        const float b2 = dot(p, s);
+        const float c2 = dot(p, p) - SKY_RA * SKY_RA;
+        const float disc2 = b2 * b2 - c2;
+        if (disc2 <= 0.0) continue;
+        const float tExit = -b2 + sqrt(disc2);
+        const float c2g = dot(p, p) - SKY_RG * SKY_RG;
+        const float d2g = b2 * b2 - c2g;
+        if (d2g > 0.0)
+        {
+            const float tg2 = -b2 - sqrt(d2g);
+            if (tg2 > 0.0 && tg2 < tExit) continue;
+        }
+        const float dss = tExit / (float)SKY_SUN_SAMPLES;
+        float sR = 0.0;
+        float sM = 0.0;
+        [loop] for (int j = 0; j < SKY_SUN_SAMPLES; ++j)
+        {
+            const float3 q = p + s * dss * ((float)j + 0.5);
+            const float hh = max(q.y - SKY_RG, 0.0);
+            sR += exp(-hh / SKY_HR) * dss;
+            sM += exp(-hh / SKY_HM) * dss;
+        }
+        const float3 Tsun = exp(-(SKY_BETA_R * sR + SKY_BETA_M * sM));
+        L += (SKY_BETA_R * rhoR * (phR + SKY_MS) + SKY_BETA_M * rhoM * (phM + SKY_MS))
+            * Tsun * SKY_SUN_E * ds;
+    }
+    return L * exp(-(SKY_BETA_R * tauR + SKY_BETA_M * tauM));
+}
+
+float SkyHash13(float3 p)
+{
+    p = frac(p * 0.1031);
+    p += dot(p, p.yzx + 33.33);
+    return frac((p.x + p.y) * p.z);
+}
+
+// One linear-HDR sky radiance field for every miss: primary background, indirect
+// diffuse/specular escape rays and dielectric reflection/transmission misses.
 float3 SkyRadiance(float3 dir)
 {
-    const float up = saturate(dir.y * 0.5 + 0.5);
-    const float w = up * up;
-    return lerp(SkyHorizon.rgb * SkyHorizon.w, SkyZenith.rgb * SkyZenith.w, w);
+    const float3 d = dir * rsqrt(max(dot(dir, dir), 1e-12));
+    const float3 S = normalize(SunDirection.xyz);
+    const float sunY = S.y;
+    // Java passes 4.0 for the shipped path-trace sun; weaker suns scale the sky day terms.
+    const float relativeSun = saturate(SunDirection.w * 0.25);
+    const float altitude = max(CameraPos.y, 0.0);
+    const float3 origin = float3(0.0, SKY_RG + altitude, 0.0);
+
+    // Physical single scattering + MS fill (ported from SKY_REPLACE_PS::atmosphere).
+    float3 L = SkyAtmosphere(origin, d, S) * relativeSun;
+
+    // Art-directed day gradient in the cbuffer sky colours; replaces the old two-colour
+    // lerp and fades out as the sun sets. SkyZenith/SkyHorizon .w are the strengths.
+    const float day = saturate(sunY * 3.0 + 0.20) * relativeSun;
+    const float3 zenith = SkyZenith.rgb * SkyZenith.w;
+    const float3 horizon = SkyHorizon.rgb * SkyHorizon.w;
+    L += lerp(horizon, zenith, saturate(d.y)) * (0.55 + 0.45 * d.y * d.y) * day;
+
+    // Sun disk: radiometrically tied to the NEE cone above; a hard edge keeps its solid
+    // angle equal to 2*pi*(1 - cosCone). Fades at the horizon like SKY_REPLACE_PS.
+    const float cosCone = clamp(SunColor.w, -1.0, 1.0);
+    const float mu = dot(d, S);
+    const float disk = (cosCone > 0.0 && mu >= cosCone) ? 1.0 : 0.0;
+    L += SkySunDiskRadiance() * disk * saturate(sunY * 20.0 + 0.5);
+
+    // Forward glow around the sun (art-directed, ported from SKY_REPLACE_PS).
+    L += float3(1.0, 0.55, 0.25) * pow(saturate(mu), 400.0) * 0.8
+        * saturate(sunY * 5.0 + 0.2) * relativeSun;
+
+    // Warm twilight band hugging the horizon on the sun's side.
+    const float3 flatDir = normalize(float3(d.x, 0.0, d.z) + 1e-5);
+    const float3 flatSun = normalize(float3(S.x, 0.0, S.z) + 1e-5);
+    const float towardSun = saturate(0.5 + 0.5 * dot(flatDir, flatSun));
+    const float twilight = saturate(1.0 - abs(sunY) * 6.0) * towardSun;
+    L += float3(1.0, 0.35, 0.10) * twilight * exp(-max(d.y, 0.0) * 6.0) * 0.30 * relativeSun;
+
+    // Night: fade to a dark blue sky with a sparse procedural star field.
+    const float night = saturate((-sunY - 0.06) / 0.10);
+    float3 nightSky = float3(0.004, 0.008, 0.018) * (0.6 + 0.4 * saturate(d.y));
+    const float h = SkyHash13(floor(d * 420.0));
+    nightSky += pow(h, 90.0) * 1.2;
+    L = lerp(L, nightSky, night);
+    return max(L, float3(0.0, 0.0, 0.0));
 }
 
 // ---------------------------------------------------------------------------
@@ -407,6 +829,22 @@ float DirectSpecular(float3 N, float3 V, float3 L, float roughness, float f0)
     return D * F * G / max(4.0 * ndotv * ndotl, 1e-6);
 }
 
+// Direct GGX lobe with the first-bounce Fresnel/F0 term removed. The primary specular signal
+// emits this, and the Java composite multiplies the denoised specular bucket by the F0 guide.
+// Secondary vertices keep `DirectSpecular` (their F0 belongs to the subsequent-bounce radiance).
+float DirectSpecularWithoutF0(float3 N, float3 V, float3 L, float roughness)
+{
+    const float ndotl = saturate(dot(N, L));
+    const float ndotv = saturate(dot(N, V));
+    if (ndotl <= 0.0 || ndotv <= 0.0) return 0.0;
+    const float3 H = normalize(V + L);
+    const float ndoth = saturate(dot(N, H));
+    const float alpha = max(roughness * roughness, 1e-4);
+    const float D = DistributionGgx(ndoth, alpha);
+    const float G = SmithG2(ndotv, ndotl, alpha);
+    return D * G / max(4.0 * ndotv * ndotl, 1e-6);
+}
+
 float3 SampleCosineHemisphere(float3 N, float u1, float u2)
 {
     const float r = sqrt(saturate(u1));
@@ -439,9 +877,7 @@ bool SampleGgxHalfVector(float3 N, float roughness, float u1, float u2, out floa
 // ---------------------------------------------------------------------------
 bool TraceShadow(float3 origin, float3 direction, float tmax)
 {
-    PathPayload payload;
-    payload.instance = 0u;
-    payload.t = -1.0;
+    PathPayload payload = MakePayload();
     RayDesc ray;
     ray.Origin = origin;
     ray.Direction = direction;
@@ -520,12 +956,14 @@ void AddDirect(float3 P, float3 N, float3 V, float3 albedo, float roughness,
     dDiffuse = float3(0.0, 0.0, 0.0);
     dSpecular = float3(0.0, 0.0, 0.0);
     const float3 S = normalize(SunDirection.xyz);
-    // SunColor.rgb * SunDirection.w is the irradiance the angular sun delivers
-    // perpendicular to its rays (the existing directional-light energy unit).
-    // Sampling L over the cone turns the old "fraction of a point sun"
-    // approximation into a proper single-sample NEE estimator integrated over
-    // that cone; the PDF normalisation is folded into the irradiance unit.
-    const float3 sunIrradiance = SunColor.rgb * max(SunDirection.w, 0.0);
+    // SunIrradiance() is the irradiance the angular sun delivers perpendicular to
+    // its rays (the existing directional-light energy unit). Sampling L over the
+    // cone turns the old "fraction of a point sun" approximation into a proper
+    // single-sample NEE estimator integrated over that cone; the PDF normalisation
+    // is folded into the irradiance unit. SkyRadiance()'s visible sun disk is
+    // defined as exactly this irradiance divided by the cone's projected solid
+    // angle, so BSDF hits on the disk and this NEE term share one sun energy.
+    const float3 sunIrradiance = SunIrradiance();
     const float cosMax = clamp(SunColor.w, -1.0, 1.0);
     // Consume RNG in an explicit order; HLSL does not guarantee argument
     // evaluation order.
@@ -548,6 +986,39 @@ void AddDirect(float3 P, float3 N, float3 V, float3 albedo, float roughness,
     {
         const float3 local = LocalBlockLight(P, N, rng);
         dDiffuse += albedo * (1.0 / RT_PATH_PI) * local;
+    }
+}
+
+// Albedo-free primary NEE (AMD RR 1.2.1 denoising.md 5.1.1).
+// Direct diffuse = irradiance/pi (no diffuse albedo). Direct specular = GGX lobe without F0.
+// The first-bounce guide removed here (albedo, f0.x) is packed into the direct alpha side
+// channel by EncodePrimaryGuide and re-applied after RR in Dx12PathTracePass.COMPOSITE_PS.
+void AddDirectPrimary(float3 P, float3 N, float3 V, float roughness, bool includeLocal,
+                      inout uint rng, out float3 dDiffuse, out float3 dSpecular)
+{
+    dDiffuse = float3(0.0, 0.0, 0.0);
+    dSpecular = float3(0.0, 0.0, 0.0);
+    const float3 S = normalize(SunDirection.xyz);
+    const float3 sunIrradiance = SunIrradiance();
+    const float cosMax = clamp(SunColor.w, -1.0, 1.0);
+    const float sunU1 = Rand(rng);
+    const float sunU2 = Rand(rng);
+    const float3 L = SampleSunDirection(S, cosMax, sunU1, sunU2);
+    const float ndl = saturate(dot(N, L));
+    if (ndl > 0.0)
+    {
+        const float3 shadowOrigin = P + N * RT_PATH_SHADOW_BIAS;
+        if (TraceShadow(shadowOrigin, L,
+                        max(PathParams.y, RT_PATH_TMAX_DEFAULT)))
+        {
+            dDiffuse += (1.0 / RT_PATH_PI) * sunIrradiance * ndl;
+            dSpecular += sunIrradiance * ndl * DirectSpecularWithoutF0(N, V, L, roughness);
+        }
+    }
+    if (includeLocal)
+    {
+        const float3 local = LocalBlockLight(P, N, rng);
+        dDiffuse += (1.0 / RT_PATH_PI) * local;
     }
 }
 
@@ -579,9 +1050,7 @@ void PathTraceRayGen()
 
     // Trace the opaque and translucent TLASes independently and keep the nearer
     // surface. The main TLAS excludes layer-2, so this is also the water mask.
-    PathPayload opaque;
-    opaque.instance = 0u;
-    opaque.t = -1.0;
+    PathPayload opaque = MakePayload();
     RayDesc ray;
     ray.Origin = rayOrigin;
     ray.Direction = primary;
@@ -590,9 +1059,7 @@ void PathTraceRayGen()
     TraceRay(Scene, RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH,
              0xFF, 0, 0, 0, ray, opaque);
 
-    PathPayload wet;
-    wet.instance = 0u;
-    wet.t = -1.0;
+    PathPayload wet = MakePayload();
     TraceRay(WaterScene, RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH,
              0xFF, 0, 0, 0, ray, wet);
 
@@ -606,8 +1073,15 @@ void PathTraceRayGen()
                                                 entityT, entityColor, entityEmission, entityNormal);
     if (!opaqueHit && !waterHit && !entityHit)
     {
+        // Primary sky: the same SkyRadiance() the secondary lookups use, in the
+        // diffuse-background slot. DirectDiffuse.rgb carries the sky and the direct alphas
+        // stay 0 (payload 0 = sky/uncovered), so the preview composite keeps the carrier for
+        // this pixel and a linear-HDR background consumer can add .rgb directly, without an
+        // albedo reapply. The firefly clamp bounds the sun disk just like every surface signal.
+        const float firefly = max(PathParams.z, 1.0);
+        const float3 sky = min(max(SkyRadiance(primary), 0.0), float3(firefly, firefly, firefly));
         const float4 zero = float4(0.0, 0.0, 0.0, 0.0);
-        OutDirectDiffuse[pix] = zero;
+        OutDirectDiffuse[pix] = float4(sky, 0.0);
         OutIndirectDiffuse[pix] = zero;
         OutDirectSpecular[pix] = zero;
         OutIndirectSpecular[pix] = zero;
@@ -618,7 +1092,8 @@ void PathTraceRayGen()
     const bool useEntity = entityHit && (!opaqueHit || entityT < opaque.t)
         && (!waterHit || entityT < wet.t);
     const float primaryT = useWater ? wet.t : (useEntity ? entityT : opaque.t);
-    const uint primaryInstance = useWater ? wet.instance : (useEntity ? 0u : opaque.instance);
+    const uint primaryInstance = useWater ? wet.instance
+                                         : (useEntity ? 0u : opaque.instance);
     float3 P = rayOrigin + primary * primaryT;
     float3 N;
     float3 albedo;
@@ -627,6 +1102,13 @@ void PathTraceRayGen()
     float3 emission;
     float3 directDiffuse = float3(0.0, 0.0, 0.0);
     float3 directSpecular = float3(0.0, 0.0, 0.0);
+    // Primary baked brightness/light-map attenuation (1.0 when attributes are absent).
+    float primaryAttenuation = 1.0;
+    // First-bounce reflectance removed from the four signals and packed into the direct alphas.
+    float3 primaryDiffuseAlbedo = float3(0.0, 0.0, 0.0);
+    float primarySpecularF0 = 0.0;
+    // First-continuation ray hit distance for the indirect signal alphas (0 = miss / no ray).
+    float firstContinuationDistance = 0.0;
     if (useWater)
     {
         // Stage-C water/glass transport: dielectric Fresnel split between an outward reflection
@@ -641,18 +1123,24 @@ void PathTraceRayGen()
         const float ior = isGlass ? GLASS_IOR : WATER_IOR;
         const float3 sigma = isGlass ? GLASS_ABSORPTION : WATER_ABSORPTION;
         const float maxThickness = isGlass ? GLASS_MAX_THICKNESS : WATER_MAX_THICKNESS;
-        N = isGlass ? BlockFaceNormal(P, primary) : float3(0.0, 1.0, 0.0);
-        if (dot(N, primary) > 0.0) N = -N;
+        const HitAttributesSample waterAttributes = SampleHitAttributes(
+            wet.instance, wet.primitive_index, wet.barycentrics, true);
+        const float3 waterFallback = isGlass ? BlockFaceNormal(P, primary)
+                                             : float3(0.0, 1.0, 0.0);
+        N = ResolveHitNormal(waterAttributes, P, primary, waterFallback);
         const float dielectricF0 = DielectricF0(ior);
         const float cosI = saturate(dot(N, -primary));
         const float F = clamp(FresnelSchlick(dielectricF0, cosI), 0.0, 1.0);
+        // First-interface reflectance is the first-bounce guide: the reflection signal carries
+        // the reflected radiance without F, the transmission signal the transmitted radiance
+        // without (1-F). Re-applying (F, 1-F) after RR reproduces the Fresnel split exactly.
+        primaryDiffuseAlbedo = float3(1.0 - F, 1.0 - F, 1.0 - F);
+        primarySpecularF0 = F;
 
         // Reflection ray into the opaque scene / sky.
         {
             const float3 R = reflect(primary, N);
-            PathPayload rp;
-            rp.instance = 0u;
-            rp.t = -1.0;
+            PathPayload rp = MakePayload();
             RayDesc rr;
             rr.Origin = P + N * RT_PATH_BIAS;
             rr.Direction = R;
@@ -664,15 +1152,20 @@ void PathTraceRayGen()
             if (rp.instance != 0u)
             {
                 const float3 Pr = rr.Origin + R * rp.t;
-                const float3 Nr = BlockFaceNormal(Pr, R);
+                const HitAttributesSample reflectionAttributes = SampleHitAttributes(
+                    rp.instance, rp.primitive_index, rp.barycentrics, false);
+                const float3 Nr = ResolveHitNormal(
+                    reflectionAttributes, Pr, R, BlockFaceNormal(Pr, R));
                 float3 albR, f0R, emR;
                 float roughR;
                 LoadMaterial(Pr, rp.instance, albR, roughR, f0R, emR);
+                if (reflectionAttributes.valid)
+                    albR = saturate(albR * saturate(reflectionAttributes.rgb));
                 float3 ddR, dsR;
                 AddDirect(Pr, Nr, -R, albR, roughR, f0R, true, rng, ddR, dsR);
                 radiance = ddR + dsR + emR;
             }
-            directSpecular += F * radiance;
+            directSpecular += radiance;
         }
 
         // Refracted ray from just inside the medium. First find the medium's exit interface in
@@ -691,9 +1184,7 @@ void PathTraceRayGen()
             // caustics), but avoids immediately treating a TIR reflection as an exterior ray.
             [loop] for (int internalBounce = 0; internalBounce < 2; ++internalBounce)
             {
-                PathPayload exitHit;
-                exitHit.instance = 0u;
-                exitHit.t = -1.0;
+                PathPayload exitHit = MakePayload();
                 RayDesc er;
                 er.Origin = exitOrigin;
                 er.Direction = exitDirection;
@@ -705,7 +1196,11 @@ void PathTraceRayGen()
                     break;
                 const float3 Pe = exitOrigin + exitDirection * exitHit.t;
                 exitDistance += exitHit.t;
-                const float3 Ne = BlockFaceNormal(Pe, exitDirection); // faces against the inside ray
+                const HitAttributesSample exitAttributes = SampleHitAttributes(
+                    exitHit.instance, exitHit.primitive_index, exitHit.barycentrics, true);
+                // Faces against the inside ray, matching BlockFaceNormal's convention.
+                const float3 Ne = ResolveHitNormal(
+                    exitAttributes, Pe, exitDirection, BlockFaceNormal(Pe, exitDirection));
                 float3 T2;
                 if (RefractDirection(exitDirection, Ne, ior, T2))
                 {
@@ -726,9 +1221,7 @@ void PathTraceRayGen()
             if (!exited && exitDistance <= 0.0)
                 exitDistance = maxThickness;
 
-            PathPayload tp;
-            tp.instance = 0u;
-            tp.t = -1.0;
+            PathPayload tp = MakePayload();
             RayDesc tr;
             tr.Origin = exitOrigin;
             tr.Direction = exitDirection;
@@ -740,10 +1233,15 @@ void PathTraceRayGen()
             if (tp.instance != 0u)
             {
                 const float3 Pt = tr.Origin + exitDirection * tp.t;
-                const float3 Nt = BlockFaceNormal(Pt, exitDirection);
+                const HitAttributesSample transmissionAttributes = SampleHitAttributes(
+                    tp.instance, tp.primitive_index, tp.barycentrics, false);
+                const float3 Nt = ResolveHitNormal(
+                    transmissionAttributes, Pt, exitDirection, BlockFaceNormal(Pt, exitDirection));
                 float3 albT, f0T, emT;
                 float roughT;
                 LoadMaterial(Pt, tp.instance, albT, roughT, f0T, emT);
+                if (transmissionAttributes.valid)
+                    albT = saturate(albT * saturate(transmissionAttributes.rgb));
                 float3 ddT, dsT;
                 AddDirect(Pt, Nt, -exitDirection, albT, roughT, f0T, true, rng, ddT, dsT);
                 radiance = ddT + dsT + emT;
@@ -753,11 +1251,14 @@ void PathTraceRayGen()
                 radiance = SkyRadiance(exitDirection);
             }
             radiance = AbsorbThrough(radiance, exitDistance, sigma, maxThickness);
-            directDiffuse += (1.0 - F) * radiance;
+            directDiffuse += radiance;
         }
 
-        OutDirectDiffuse[pix] = float4(min(max(directDiffuse, 0.0), float3(64.0, 64.0, 64.0)), 1.0);
-        OutDirectSpecular[pix] = float4(min(max(directSpecular, 0.0), float3(64.0, 64.0, 64.0)), 1.0);
+        float waterGuideLow;
+        float waterGuideHigh;
+        EncodePrimaryGuide(primaryDiffuseAlbedo, primarySpecularF0, waterGuideLow, waterGuideHigh);
+        OutDirectDiffuse[pix] = float4(min(max(directDiffuse, 0.0), float3(64.0, 64.0, 64.0)), waterGuideLow);
+        OutDirectSpecular[pix] = float4(min(max(directSpecular, 0.0), float3(64.0, 64.0, 64.0)), waterGuideHigh);
         OutIndirectDiffuse[pix] = float4(0.0, 0.0, 0.0, 0.0);
         OutIndirectSpecular[pix] = float4(0.0, 0.0, 0.0, 0.0);
         return;
@@ -771,16 +1272,27 @@ void PathTraceRayGen()
         albedo = saturate(entityColor);
         roughness = 0.62;
         f0 = float3(0.04, 0.04, 0.04);
-        emission = albedo * entityEmission;
     }
     else
     {
-        N = BlockFaceNormal(P, primary);
+        const HitAttributesSample primaryAttributes = SampleHitAttributes(
+            primaryInstance, opaque.primitive_index, opaque.barycentrics, false);
+        N = ResolveHitNormal(primaryAttributes, P, primary, BlockFaceNormal(P, primary));
         LoadMaterial(P, primaryInstance, albedo, roughness, f0, emission);
+        if (primaryAttributes.valid)
+            albedo = saturate(albedo * saturate(primaryAttributes.rgb));
+        primaryAttenuation = HitAttributeAttenuation(primaryAttributes);
     }
-    AddDirect(P, N, -primary, albedo, roughness, f0, true, rng,
-              directDiffuse, directSpecular);
-    directDiffuse += emission;
+    primaryDiffuseAlbedo = albedo;
+    // The current primary BRDF is scalar-F0 (AddDirectPrimary removes f0.x); keep the guide
+    // scalar in step with the reflectance actually factored out of the signal.
+    primarySpecularF0 = f0.x;
+    // Primary emission is additive and must not be multiplied by the first-bounce guide after
+    // RR, so it is intentionally not added to any RR signal (see the header comment).
+    AddDirectPrimary(P, N, -primary, roughness, true, rng,
+                     directDiffuse, directSpecular);
+    directDiffuse *= primaryAttenuation;
+    directSpecular *= primaryAttenuation;
 
     float3 indirectDiffuse = float3(0.0, 0.0, 0.0);
     float3 indirectSpecular = float3(0.0, 0.0, 0.0);
@@ -821,9 +1333,11 @@ void PathTraceRayGen()
                 break;
             const float alpha = max(roughness * roughness, 1e-4);
             const float G = SmithG2(ndotv, ndotl, alpha);
-            const float F = FresnelSchlick(f0.x, vdoth);
-            // NDF-sampled GGX weight, after dividing by the lobe probability.
-            const float weight = F * G * vdoth / max(ndotv * ndoth, 1e-6);
+            // NDF-sampled GGX weight, after dividing by the lobe probability. Bounce 0 removes
+            // the first-bounce F0/Fresnel factor (re-applied by the Java composite through the
+            // specular guide); later bounces keep their own F0 in the subsequent-bounce radiance.
+            float weight = G * vdoth / max(ndotv * ndoth, 1e-6);
+            if (bounce > 0) weight *= FresnelSchlick(f0.x, vdoth);
             throughput *= float3(weight, weight, weight) / pSpec;
         }
         else
@@ -831,7 +1345,9 @@ void PathTraceRayGen()
             const float du1 = Rand(rng);
             const float du2 = Rand(rng);
             L = SampleCosineHemisphere(N, du1, du2);
-            throughput *= albedo / max(1.0 - pSpec, 1e-4);
+            // Bounce 0 removes the first-bounce diffuse albedo (re-applied by the Java
+            // composite through the diffuse guide). Later bounces keep their own albedo.
+            if (bounce > 0) throughput *= albedo / max(1.0 - pSpec, 1e-4);
         }
         const float firefly = max(PathParams.z, 1.0);
         throughput = min(throughput, float3(firefly, firefly, firefly));
@@ -839,9 +1355,7 @@ void PathTraceRayGen()
 
         // Offset the secondary origin along the geometric normal.
         const float3 nextOrigin = P + N * RT_PATH_BIAS;
-        PathPayload next;
-        next.instance = 0u;
-        next.t = -1.0;
+        PathPayload next = MakePayload();
         RayDesc nextRay;
         nextRay.Origin = nextOrigin;
         nextRay.Direction = L;
@@ -849,6 +1363,8 @@ void PathTraceRayGen()
         nextRay.TMax = tmax;
         TraceRay(Scene, RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH,
                  0xFF, 0, 0, 0, nextRay, next);
+        if (bounce == 0)
+            firstContinuationDistance = (next.instance != 0u) ? next.t : 0.0;
 
         if (next.instance == 0u)
         {
@@ -861,9 +1377,13 @@ void PathTraceRayGen()
         }
 
         P = nextOrigin + L * next.t;
-        N = BlockFaceNormal(P, L);
+        const HitAttributesSample bounceAttributes = SampleHitAttributes(
+            next.instance, next.primitive_index, next.barycentrics, false);
+        N = ResolveHitNormal(bounceAttributes, P, L, BlockFaceNormal(P, L));
         float3 bounceEmission;
         LoadMaterial(P, next.instance, albedo, roughness, f0, bounceEmission);
+        if (bounceAttributes.valid)
+            albedo = saturate(albedo * saturate(bounceAttributes.rgb));
         specularOnly = false;
         float3 dd, ds;
         AddDirect(P, N, V, albedo, roughness, f0, true, rng, dd, ds);
@@ -877,22 +1397,31 @@ void PathTraceRayGen()
     indirectDiffuse = min(max(indirectDiffuse, 0.0), float3(firefly, firefly, firefly));
     directSpecular = min(max(directSpecular, 0.0), float3(firefly, firefly, firefly));
     indirectSpecular = min(max(indirectSpecular, 0.0), float3(firefly, firefly, firefly));
-    OutDirectDiffuse[pix] = float4(directDiffuse, 1.0);
-    OutIndirectDiffuse[pix] = float4(indirectDiffuse, 1.0);
-    OutDirectSpecular[pix] = float4(directSpecular, 1.0);
-    OutIndirectSpecular[pix] = float4(indirectSpecular, 1.0);
+    float guideLow;
+    float guideHigh;
+    EncodePrimaryGuide(primaryDiffuseAlbedo, primarySpecularF0, guideLow, guideHigh);
+    OutDirectDiffuse[pix] = float4(directDiffuse, guideLow);
+    OutIndirectDiffuse[pix] = float4(indirectDiffuse, firstContinuationDistance);
+    OutDirectSpecular[pix] = float4(directSpecular, guideHigh);
+    OutIndirectSpecular[pix] = float4(indirectSpecular, firstContinuationDistance);
 }
 
 [shader("closesthit")]
 void ClosestHit(inout PathPayload payload, in BuiltInTriangleIntersectionAttributes attr)
 {
     payload.instance = InstanceID() + 1u;
+    payload.primitive_index = PrimitiveIndex();
+    payload.barycentrics = attr.barycentrics;
     payload.t = RayTCurrent();
+    payload.reserved = 0u;
 }
 
 [shader("miss")]
 void Miss(inout PathPayload payload)
 {
     payload.instance = 0u;
+    payload.primitive_index = 0u;
+    payload.barycentrics = float2(0.0, 0.0);
     payload.t = 0.0;
+    payload.reserved = 0u;
 }

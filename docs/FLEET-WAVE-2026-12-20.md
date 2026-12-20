@@ -1,0 +1,83 @@
+# Fleet wave — Redstone/path-trace backlog implementation (2026-12-20, later)
+
+Nine focused fleet agents plus lead integration turned the audit backlog into working, tested code.
+This is the honest status: what is live, what is verified at runtime, and what is still open.
+Baseline before this wave: `3cc0603` (max-quality all-on, gate 32, DLL `fb063f…`). Live client is
+left running on the final build, max-quality all-on profile.
+
+## Landed and verified at runtime
+
+| Item | What landed | Evidence / tests |
+|---|---|---|
+| **PT-05 path-trace sky** | `rt_path_trace.hlsl` replaces the two-colour gradient with a shared physical single-scattering atmosphere (Rayleigh/Mie 12×4 quadrature, multiple-scattering fill, sun disk/glow energy-anchored to NEE, twilight, night stars) for primary sky and every secondary lookup. CPU oracle + tests in `path_trace.rs`; `renderer/docs/SKY-ATMOSPHERE-PT-05.md`. | `redstone-rt` 162 passed; shader compiles via DXC; final max-quality capture/live screen clean with vanilla cloud geometry; sky still carrier-supplied where alpha=0. Cost not isolated (new fps range below). |
+| **R-002 / F-011-A RR 1.2.1 albedo-free contract** | Four signals now emit demodulated direct/indirect diffuse and specular without first-bounce albedo/F0; scalar F0/diffuse guide packed into preserved direct-signal alpha bits and re-applied in `Dx12PathTracePass.COMPOSITE_PS` after RR/raw; indirect alpha carries first-continuation hit distance (0 = miss/no continuation); primary emission excluded (carrier fallback); primary sky preserved. `docs/PATH-TRACE-RR-ALBEDO-2026-12-20.md`. | `redstone-ffx` 133 passed, `redstone-rt` 162 passed, shader catalog pass, Java gradle pass; runtime max-quality path trace 57.5 fps with RR four-signal and clean capture; final build with attributes also clean. Remaining: RR still consumes raster-derived shared G-buffer guides; specular guide scalar F0; no coloured-metal vec3 F0 yet; no separate linear-HDR emission buffer. |
+| **P-020b typed hit attributes** | Per-face sidecar built from decoded packed faces: 112 B/face (UV01/23, normalized lightmaps, brightness, RGB tint, geometric normal) + 16 B/instance first-face/count; uploaded per TLAS slot with same retire gate (`hit_attributes.rs`, `scene.rs`, `accel.rs`). Path-trace payload expanded 8→24 B (`instance+1`, primitive, barycentrics, t); 15 descriptor-set slots (t7–t10 attributes) + root constants counts; shader interpolates UV/brightness/lightmap/RGB/normal with parity corner map, uses geometric normal, RGB tint on diffuse albedo before RR guide packing, brightness/lightmap attenuation on primary direct terms; block-average lookup remains explicit fallback. | CPU tests for layout/barycentric parity/goldens/lifetime + descriptor/SRV/payload/shader contracts: `redstone-rt` 162, `redstone-shaders` 27+12+8. Runtime diag `[rt-hit-attr] uploaded: family=main instances=21 faces=7358 bytes=824096 recordStride=112 instanceStride=16`; final max-quality capture and live screen render clean with new pipeline. **Not yet: real atlas/LabPBR texture sampling (P-020c), alpha-cutout hits (P-020d), rotated-instance normal transforms.** |
+| **P-021a proxies + materials** | Particle reflection fixed (`ParticleGroup` superclass field), bounded iteration, per-group failure isolated; live log reports `entities/particles/boxes` truthfully (primary-ray analytic AABB proxies only, not TLAS meshes/secondary rays). Word3 reserved slot now carries previous sampled AABB centre + valid flag (Java side; shader consumption not yet). Path-trace-only material table/grid gating fixed in `BlockMaterialLibrary`/`Dx12RtScene`, including grid backfill on gate transition and summary counts. | Java 86 tests (new `PathTraceEntityCaptureTest`, `BlockMaterialLibraryTest`, `Dx12RtSceneTest`). Live log: `entities=0 particles=32 boxes=32` (was particles=0 + proxy reflection warning); material grids upload for path trace; probe shows path-trace material sections. Still primary AABB proxies, not real entity/block-entity/held-item meshes (P-021b/c). |
+| **F-010-A / F-011-C provider tuning APIs** | New `provider_tuning.rs` + API descriptors for FSR4 key-value config (5 keys) and RR denoiser key-value/default-query (7 keys), debug builders. Env opt-in overrides only (`DX12_FSR4_*`, `DX12_RR_*`); default no configure calls. RR queries all seven provider defaults after context creation and logs them. | `redstone-ffx` 133 passed. Runtime diag: `[rt-denoise] provider defaults (ffxQuery GetDefaultKeyValue): queried=7/7 failed=0 | cross-bilateral-normal-strength=1.000000; stability-bias=1.000000; max-radiance=65504; radiance-clip-std-k=50; gaussian-kernel-relaxation=0; …` and `tuning: off (no DX12_RR_* key overrides; provider defaults kept)`. FSR4 env override path not exercised in-world; no UI controls yet (F-014 open). |
+| **X-030.1 material upload storm** | `MaterialStore` now maintains snapshots incrementally: table updates touch only tables, section grid updates patch only 4096 cells, insert/remove splice + rebuild only section hash; `rt.material.rebuild.cells` counter. `PathTracePipeline` uses persistent 3-slot material upload ring with per-slot retire fence (bounded 250 ms wait, never `device.wait_idle`), geometric growth, revision skip, zero-header fallback; `ringSlot/words/waitFence` logged; counters for uploads/ring waits. | `redstone-rt` 162 + new `material_store_cpu` (2) + `material_upload_ring_cpu` (4). Runtime diag shows ringSlot 0/1/2 rotation, `waitFence` small, no material drain/error lines; incremental vs full-rebuild oracle tests pass. Streaming still produces uploads per revision (expected) but no full-queue drains; GPU-time/fly-benchmark gain not yet measured. |
+| **X-030.3 preview history copy removed** | `Dx12PathTracePass` now uses two RGBA16F ping-pong accumulator textures; composite renders into the non-history buffer, history samples the other only when pose-continuous; no `dx12CopyTextureToTexture` per frame; roles swap after tonemap and pose remembered for next frame; resize/invalidation safe. | Java 86 tests pass; final runtime captures/live screen render correctly with preview history active. Nominal copy traffic removed at 2560×1440: 2×2560×1440×8 B = 58,982,400 B/frame = 56.25 MiB/frame (~3.30 GiB/s at 60 rendered fps); measured GPU-time delta not isolated. |
+| **X-033 frame-time/focus truth** | Bench rows now include `frameTimesMs{p50,p95,p99,max,count}` (2048-frame ring, nearest-rank), `fpsRendered`, `windowFocused`, `windowFocus{...}` from `Minecraft.isWindowActive()`, `fgEnabled`, `fgCaptureCaveat`. Existing fps/schema preserved. | New `Dx12BenchFrameTimeTest` 9 tests; final runtime row: fps 46.37, `frameTimesMs={p50:18.2083,p95:30.7817,p99:31.1362,max:31.1362,count:76}`, `windowFocused=true`, `fgEnabled=true`, explicit END_MAIN/FG caveat. Presentation cadence/GPU timestamps still open. |
+
+Final runtime build: DLL `5d54269599e4adcb`, Java 86/86, Rust workspace tests pass. Max-quality smoke
+`fleet-final2-live`: PASS criteria, `pathTrace=611/614`, `nrcPath=0/0` (see NRC below),
+`reflections=0/0`, 46.4 rendered fps with p50 18.2 ms / p99 31.1 ms and FG uptime stats
+`prepareOk` 100%, uplift ~1.83× while stationary. Earlier step on the same wave gave 57.5 fps
+without attribute sampling and 55.1 with NRC off; run-to-run spread plus the new sky/attribute
+cost puts the current native 1440p rendered range around 46–58 fps. Captures:
+[bench/matrix-fleet-final2-live-path-trace-max-quality.png](../bench/matrix-fleet-final2-live-path-trace-max-quality.png)
+and live [evidence/fleet-final-live-20261220.webp](evidence/fleet-final-live-20261220.webp).
+
+## NRC ↔ path-trace bridge: implemented but opt-in, not default (honest)
+
+Wave 1 implemented a real bridge (`nrc-bridge`): after a successful path dispatch, `tryNrc` runs,
+native state hands the current path indirect-diffuse target to `dx12NrcFrame`, `NrcTraceSamples`
+trains on that path signal instead of its own two-bounce approximation, and `NrcGiModulate` emits
+`(prediction - path_indirect)*gain*mask*ramp`; Java `NRC_PATH_ADD_PS` adds it over the preview.
+It ran in-world: `nrcPath=82/82`, diag showed `NRC path-trace bridge active` and training/inference
+frames (`grid=2560x1440`). **However the first implementation visibly smeared geometry** at
+`nrc_res_div=1, gain=100` and still showed artifacts at `res_div=2, gain=25`; with `rt_nrc=0`
+the same build was clean. Root-cause hypothesis (documented in
+[renderer/docs/NRC-PATH-BRIDGE-TUNING.md](../renderer/docs/NRC-PATH-BRIDGE-TUNING.md)): regressing
+one stochastic path pixel per cell trained the network on noise; unmasked silhouette samples;
+too-early ramp and too-large bound; one-sided positive-only composite.
+
+`nrc-tune` then made the bridge conservative by construction: 3×3/5×5 filtered target with
+sky/depth/outlier rejection; bilateral prediction/target blend; agreement factor
+`(1 - |pred-tgt|/(tgt+0.05))²`; gain clamped; signed correction bounded to
+`min(tgt*0.08+0.002, 0.05)`; 240 training-frame smoothstep × held-out drift/error confidence gate;
+new per-cell `GridTarget` UAV (NRC_UAV_COUNT 16→17, shader +143 lines). Lead also fixed the
+driver composite to accept the signed correction (`baseLin + gi.rgb * saturate(gi.a)`).
+
+Because that revised bridge has not yet been proven visually clean in-world, `Dx12RtShadowDriver`
+keeps it **off by default behind `DX12_NRC_PATH_BRIDGE=1`**. Default path trace logs
+`rt_nrc effective=off on path-traced frames: experimental NRC bridge disabled by default
+(DX12_NRC_PATH_BRIDGE=1 opts in; hybrid NRC is unaffected)` and `nrcPath=0/0`. Hybrid NRC remains
+real and unchanged. Next step: in-world A/B with the conservative bridge (res_div 1/2, gain
+1/25/100, 240+ training frames) checking no block artifacts, no mean lift vs NRC off, and held-out
+error approaching drift error; only then consider default-on.
+
+## Still open after this fleet wave
+
+- **NRC bridge default-on acceptance** (above) and path-space retune if needed.
+- **P-020c/P-020d**: capture real BakedQuad sidecar + stitched block atlas/LabPBR `_n`/`_s` maps and
+  sample per-texel base/roughness/metal/emissive/alpha; alpha-cutout hits. Hit attributes now carry
+  UV/lightmap/brightness/tint/normal, so this is the next direct slice.
+- **P-021b/P-021c**: real dynamic TLAS mesh instances for entities/block entities/held items and
+  particle quads; current boxes are still primary-ray analytic proxies (previous-centre word
+  stored in Java but not consumed by shader).
+- **P-022a/P-022b**: explicit optical-class sidecar + full dielectric transport; sky is real now,
+  but cloud/moon/weather shared radiance and vec3 F0 are still open.
+- **F-010/F-014**: wire FSR4 UI sharpness/RCAS and tuning keys to config/UI; surface RR defaults in
+  status; further provider telemetry.
+- **Bench/X-033**: presentation/focus/occlusion truth beyond window focus, GPU timestamp ring, and
+  reliable FG-motion capture (present dump can show stale buffers while real window is clean).
+- **X-030**: remaining G-buffer material range uploads, PSO/startup cost, RR writeback copies, etc.
+
+## Commits / artifacts
+
+Changes are integrated on `redstone-render` (this wave commit; previous baseline `3cc0603`).
+New evidence: [evidence/fleet-final-live-20261220.webp](evidence/fleet-final-live-20261220.webp),
+[evidence/fleet-final-max-quality-20261220.png](evidence/fleet-final-max-quality-20261220.png),
+[evidence/fleet-max-quality-live-20261220.webp](evidence/fleet-max-quality-live-20261220.webp).
+New notes: `renderer/docs/SKY-ATMOSPHERE-PT-05.md`, `renderer/docs/HIT-ATTRIBUTES.md`,
+`renderer/docs/NRC-PATH-BRIDGE-TUNING.md`, `docs/PATH-TRACE-RR-ALBEDO-2026-12-20.md`.

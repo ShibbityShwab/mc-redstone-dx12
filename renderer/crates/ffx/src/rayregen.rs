@@ -99,6 +99,7 @@ use crate::barrier::{record_transition, record_uav_barrier};
 use crate::loader::{
     DenoiserContext, FfxLibrary, ProviderVersion, VersionInfo, provider_id_text, versions_text,
 };
+use crate::provider_tuning::{RrDefaults, RrTuning, apply_rr_tuning_with, query_rr_defaults_with};
 use crate::{FfxError, guarded};
 
 /// The sun's angular radius in radians: `0.00465` (`fsr_ray_regeneration.h:72`).
@@ -463,6 +464,10 @@ pub struct DispatchStats {
 /// per-frame retry.
 pub struct RayRegenRuntime {
     config: RtDenoiseConfig,
+    /// Environment-selected Ray Regeneration key/value overrides, read once in [`Self::new`].
+    tuning: RrTuning,
+    /// Provider defaults queried after the current context was created; cleared on shutdown.
+    rr_defaults: Option<RrDefaults>,
     config_explicit: bool,
     library: Option<FfxLibrary>,
     load_error: Option<String>,
@@ -500,6 +505,16 @@ impl Default for RayRegenRuntime {
 impl RayRegenRuntime {
     pub fn new() -> Self {
         let config = RtDenoiseConfig::from_env();
+        let (tuning, tuning_warnings) = RrTuning::from_env();
+        for warning in &tuning_warnings {
+            evidence(format!("[rt-denoise] tuning: {warning}"));
+        }
+        if !tuning.is_empty() {
+            evidence(format!(
+                "[rt-denoise] tuning requested (opt-in): {}",
+                tuning.summary()
+            ));
+        }
         evidence(format!(
             "[rt-denoise] config defaults: enabled={} legacy-signal={} angularRadius={:.5} rad \
              penumbra={:.1}px rt-composite={} (env \
@@ -513,6 +528,8 @@ impl RayRegenRuntime {
         ));
         Self {
             config,
+            tuning,
+            rr_defaults: None,
             config_explicit: false,
             library: None,
             load_error: None,
@@ -556,6 +573,13 @@ impl RayRegenRuntime {
     #[must_use]
     pub fn provider(&self) -> Option<&ProviderVersion> {
         self.provider.as_ref()
+    }
+
+    /// The seven provider defaults queried for the current context, or `None` before a context
+    /// exists / after it was destroyed.
+    #[must_use]
+    pub fn provider_defaults(&self) -> Option<&RrDefaults> {
+        self.rr_defaults.as_ref()
     }
 
     #[must_use]
@@ -776,6 +800,7 @@ impl RayRegenRuntime {
             }
         };
         let millis = started.elapsed().as_secs_f64() * 1000.0;
+        let context_raw = context.raw();
         // The denoiser provider returns OK from `ffxQuery(GetProviderVersion)` but never fills the
         // descriptor (the frozen host logged `'(null)' (id=0)` too, `dll-diag.log:8711760`).
         // `ffxQuery(GetVersions)` *does* report the provider, so use that as the honest evidence
@@ -817,7 +842,39 @@ impl RayRegenRuntime {
         self.needs_reset = true;
         self.frame_index = 0;
         self.previous_position = None;
+        self.tune_new_context(context_raw);
         Ok(true)
+    }
+
+    /// Query and log all seven provider defaults on a freshly created context, then apply the
+    /// opt-in `DX12_RR_*` overrides.
+    ///
+    /// The default query never changes provider state and runs once per created context (so both
+    /// the single-signal and four-signal contexts report their own defaults). With no override
+    /// variable set, no `ffxConfigure` call is made. A rejected override is logged with the
+    /// provider error and leaves the denoiser running on its defaults.
+    fn tune_new_context(&mut self, context: api::FfxContext) {
+        let Some(library) = self.library.as_ref() else {
+            evidence("[rt-denoise] tuning skipped: runtime library is not loaded");
+            return;
+        };
+        let defaults =
+            query_rr_defaults_with(|_, desc| library.query_context(context, &mut desc.header));
+        evidence(format!(
+            "[rt-denoise] provider defaults (ffxQuery GetDefaultKeyValue): {}",
+            defaults.summary()
+        ));
+        let report = apply_rr_tuning_with(&self.tuning, |_, desc| {
+            library.configure(context, &desc.header)
+        });
+        if report.attempted == 0 {
+            evidence(
+                "[rt-denoise] tuning: off (no DX12_RR_* key overrides; provider defaults kept)",
+            );
+        } else {
+            evidence(format!("[rt-denoise] tuning applied: {}", report.summary()));
+        }
+        self.rr_defaults = Some(defaults);
     }
 
     /// One denoise dispatch through the SEH guard.
@@ -1082,10 +1139,16 @@ impl RayRegenRuntime {
     /// One four-signal path-trace RR dispatch through the SEH guard.
     ///
     /// Requires the shared G-buffer guides (normals include roughness; diffuse/specular albedo
-    /// and motion/depth are already the RR guide format). The caller opens the command list,
-    /// transitions the eight RGBA16F signal targets to their compute states and owns the
-    /// lifetime of every resource. A provider fault is latched by the runtime exactly like the
-    /// single-signal route.
+    /// and motion/depth are already the RR guide format, sqrt-encoded unless the opt-in
+    /// `NON_ENCODED_ALBEDO` flag is set; this dispatch deliberately does not set it). The caller
+    /// opens the command list, transitions the signal targets to their compute states and owns
+    /// the lifetime of every resource. A provider fault is latched by the runtime exactly like
+    /// the single-signal route.
+    ///
+    /// The path shader emits first-bounce-albedo-free signals (AMD RR 1.2.1 `denoising.md`
+    /// 5.1.1) and carries its primary-hit guide in the preserved direct-signal alpha channels;
+    /// `Dx12PathTracePass.COMPOSITE_PS` decodes that guide and multiplies the denoised signals
+    /// once after this dispatch. This function does not modify the returned RGB signals.
     #[allow(unused_assignments)]
     pub fn dispatch_path_trace(
         &mut self,
@@ -1270,6 +1333,10 @@ impl RayRegenRuntime {
                 height: h,
             },
             frame_index: self.frame_index,
+            // Only RESET is ever set here. The albedo guides above are the shared G-buffer's
+            // sqrt-encoded textures, so `FFX_DENOISER_DISPATCH_NON_ENCODED_ALBEDO` must stay
+            // clear; the path shader's own first-bounce guide lives in the signal alphas and
+            // is decoded by the Java composite, never by the denoiser.
             flags: if reset {
                 FFX_DENOISER_DISPATCH_RESET
             } else {
@@ -1391,6 +1458,7 @@ impl RayRegenRuntime {
             }
         }
         self.provider = None;
+        self.rr_defaults = None;
         self.needs_reset = true;
         self.frame_index = 0;
         self.dispatches = 0;
@@ -2336,9 +2404,21 @@ pub struct LiveDispatchStats {
 ///
 /// `signals_in` / `signals_out` are in AMD's canonical order:
 /// `[DIRECT_DIFFUSE, DIRECT_SPECULAR, INDIRECT_DIFFUSE, INDIRECT_SPECULAR]`. All eight textures
-/// are RGBA16F at `render_size`; the guide set is the shared G-buffer guide slot. Indirect
-/// signals use alpha as ray hit distance (the path shader currently writes 1.0 for a covered
-/// pixel; direct signals ignore alpha).
+/// are RGBA16F at `render_size`; the guide set is the shared G-buffer guide slot (still
+/// raster-derived — path-owned guides are the separate PT-01 work item). The signal RGB is the
+/// first-bounce-albedo-free radiance contract (AMD RR 1.2.1 `denoising.md` 5.1.1): the path
+/// shader removes first-bounce diffuse albedo and first-bounce specular F0 from every signal,
+/// keeps subsequent-bounce albedo, and carries its primary-hit guide
+/// (`diffuse R8|G8|B8, scalar F0 7 bits`) in the preserved direct-signal alphas:
+/// `DirectDiffuse.a` = low binary16 word, `DirectSpecular.a` = high word, `0x7FFFFFFF` = sky.
+/// `Dx12PathTracePass.COMPOSITE_PS` decodes that payload and multiplies `(direct + indirect)`
+/// by `diffuseAlbedo` / `(directSpecular + indirectSpecular)` by `specularF0` after RR.
+///
+/// Indirect signals use alpha as the first-continuation ray hit distance; `0.0` is the
+/// documented miss/sky and no-continuation sentinel (water/glass primary hits and
+/// `maxBounces == 0` never trace a continuation). FFX preserves alpha on both indirect outputs.
+/// Direct alpha is "undefined" to FFX and preserved on output, which is why the guide payload
+/// can live there without adding a fifth resource or a new ABI.
 pub struct PathTraceDenoiseInputs<'a> {
     pub context: &'a mut CommandContext,
     pub guides: GbufferGuides<'a>,
@@ -4950,5 +5030,86 @@ mod tests {
             gbuf_pass_constants(1280, 720, sun, 1.0, GBUF_RESOLVE_EPSILON, 1.0, 1.0, true);
         assert_eq!(resolve_on[8], 1.0);
         assert_eq!(resolve_on[12], 1.0);
+    }
+
+    #[test]
+    fn the_path_trace_four_signal_dispatch_is_albedo_free_and_pins_the_reapply_contract() {
+        // AMD RR 1.2.1 denoising.md 5.1.1: the four signals carry no first-bounce albedo/F0;
+        // it travels as a separate guide and is multiplied back after denoising. On the
+        // path-trace route the shader carries that guide in the preserved direct alpha and the
+        // Java preview composite re-applies it. This test pins the source-level contract that
+        // the GPU probe (path_trace_gpu) cannot run on CPU-only machines.
+        assert_eq!(
+            PATH_TRACE_RR_SIGNAL_FLAGS,
+            FFX_DENOISER_SIGNAL_DIRECT_DIFFUSE
+                | FFX_DENOISER_SIGNAL_DIRECT_SPECULAR
+                | FFX_DENOISER_SIGNAL_INDIRECT_DIFFUSE
+                | FFX_DENOISER_SIGNAL_INDIRECT_SPECULAR
+        );
+        let dispatch = include_str!("rayregen.rs");
+        let start = dispatch
+            .find("pub fn dispatch_path_trace(")
+            .expect("dispatch_path_trace");
+        let end = dispatch[start..]
+            .find("pub fn status_text(")
+            .map(|offset| start + offset)
+            .expect("status_text follows dispatch_path_trace");
+        let body = &dispatch[start..end];
+        let code_lines: String = body
+            .lines()
+            .filter(|line| !line.trim_start().starts_with("//"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            !code_lines.contains("NON_ENCODED_ALBEDO"),
+            "path-trace RR guides stay sqrt-encoded; do not set NON_ENCODED_ALBEDO here"
+        );
+        assert!(body.contains("FFX_DENOISER_DISPATCH_RESET"));
+        assert!(
+            body.contains(
+                "signals=direct_diffuse|direct_specular|indirect_diffuse|indirect_specular"
+            )
+        );
+
+        let shader = redstone_shaders::source(ShaderId::RtPathTrace).replace("\r\n", "\n");
+        for token in [
+            "void AddDirectPrimary(",
+            "dDiffuse += (1.0 / RT_PATH_PI) * sunIrradiance * ndl;",
+            "if (bounce > 0) weight *= FresnelSchlick(f0.x, vdoth);",
+            "if (bounce > 0) throughput *= albedo / max(1.0 - pSpec, 1e-4);",
+            "EncodePrimaryGuide(primaryDiffuseAlbedo, primarySpecularF0, guideLow, guideHigh);",
+            "OutDirectDiffuse[pix] = float4(directDiffuse, guideLow);",
+            "OutIndirectDiffuse[pix] = float4(indirectDiffuse, firstContinuationDistance);",
+            "OutDirectSpecular[pix] = float4(directSpecular, guideHigh);",
+            "OutIndirectSpecular[pix] = float4(indirectSpecular, firstContinuationDistance);",
+            "firstContinuationDistance = (next.instance != 0u) ? next.t : 0.0;",
+            "OutDirectDiffuse[pix] = float4(sky, 0.0);",
+        ] {
+            assert!(
+                shader.contains(token),
+                "path shader missing contract token: {token}"
+            );
+        }
+        assert!(
+            !shader.contains("directDiffuse += emission"),
+            "primary emission must not be baked into an albedo-modulated RR signal"
+        );
+
+        let java_pass = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../java-mod/src/main/java/com/xgdt/dx12/dx12/Dx12PathTracePass.java"
+        ))
+        .expect("read Dx12PathTracePass.java");
+        for token in [
+            "bool DecodePrimaryGuide(float lowValue, float highValue,",
+            "bool covered = DecodePrimaryGuide(dd.a, ds.a, diffuseAlbedo, specularF0);",
+            "float3 diffuse = NonNeg(dd.rgb + id.rgb) * diffuseAlbedo;",
+            "float3 specular = NonNeg(ds.rgb + is.rgb) * specularF0;",
+        ] {
+            assert!(
+                java_pass.contains(token),
+                "Java composite missing reapply token: {token}"
+            );
+        }
     }
 }

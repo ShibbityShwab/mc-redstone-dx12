@@ -22,6 +22,9 @@
 //! * [`radiance_cache`] — Radiance Caching (NRC 0.9.0): the config contract, the worker-thread
 //!   context prewarm, the five provider buffers, honest status, and the synthetic
 //!   context/contract/inference/readback probe (`nrc_gi.cpp`, `fsr_radiance_cache.cpp`);
+//! * [`provider_tuning`] — opt-in FSR4/upscaler and Ray Regeneration/denoiser key-value tuning:
+//!   validated request builders, per-context default queries, environment-selected overrides
+//!   (off unless explicitly set) and global-debug/debug-view descriptor builders;
 //! * [`motion`] — the shared camera-motion metric and per-stage reset pulse
 //!   (`rt_motion_policy.{h,cpp}`, `ngxDlssMotionTakeReset`), owned by [`capture::FrameCapture`];
 //! * [`guarded`] — the single MSVC SEH shim every `ffxDispatch` goes through.
@@ -43,6 +46,7 @@ pub mod framegen;
 pub mod guarded;
 pub mod loader;
 pub mod motion;
+pub mod provider_tuning;
 pub mod radiance_cache;
 pub mod rayregen;
 pub mod upscale;

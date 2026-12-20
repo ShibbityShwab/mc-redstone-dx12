@@ -62,6 +62,55 @@ fn write_f32(bytes: &mut [u8], offset: usize, value: f32) {
     bytes[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
 }
 
+/// IEEE binary16 bits for a normal half value (`stats::read_image` returns the exact f32 the
+/// RGBA16F target stored, so this recovers the half word the path shader wrote with f16tof32).
+fn f32_to_half_bits(value: f32) -> u16 {
+    let bits = value.to_bits();
+    if bits & 0x7FFF_FFFF == 0 {
+        return 0; // the zero alpha word used by the sky / uncovered sentinel
+    }
+    let sign = ((bits >> 16) & 0x8000) as u16;
+    let exponent = ((bits >> 23) & 0xFF) as u32;
+    let mantissa = ((bits & 0x7F_FFFF) >> 13) as u16;
+    assert!(
+        (113..=142).contains(&exponent),
+        "guide alpha {value} is not a normal half (bits=0x{bits:08x})"
+    );
+    sign | (((exponent - 112) as u16) << 10) | mantissa
+}
+
+fn guide_code_from_word(word: u16) -> u32 {
+    if word == 0 {
+        return 0;
+    }
+    let sign = word & 0x8000;
+    let exponent = u32::from((word >> 10) & 31);
+    let mantissa = u32::from(word & 1023);
+    assert!(
+        (1..=30).contains(&exponent),
+        "guide word 0x{word:04x} is not normal"
+    );
+    1 + (if sign != 0 { 30_720 } else { 0 }) + ((exponent - 1) << 10) + mantissa
+}
+
+/// Decode the RR 1.2.1 first-bounce guide from the preserved direct alphas; `None` = sky.
+fn decode_primary_guide(dd_alpha: f32, ds_alpha: f32) -> Option<([f32; 3], f32)> {
+    let low = guide_code_from_word(f32_to_half_bits(dd_alpha));
+    let high = guide_code_from_word(f32_to_half_bits(ds_alpha));
+    let payload = high * 61_440 + low;
+    if payload == 0 {
+        return None;
+    }
+    Some((
+        [
+            (payload & 255) as f32 / 255.0,
+            ((payload >> 8) & 255) as f32 / 255.0,
+            ((payload >> 16) & 255) as f32 / 255.0,
+        ],
+        ((payload >> 24) & 127) as f32 / 127.0,
+    ))
+}
+
 /// The SOLID section: six box faces (palette 0-5) plus one water quad (palette 6).
 fn solid_section() -> Vec<u8> {
     const FACES: [&[[f32; 3]; 4]; 6] = [
@@ -122,12 +171,21 @@ fn solid_section() -> Vec<u8> {
         write_u32(&mut bytes, face * FACE_STRIDE, packed);
         write_u32(&mut bytes, face * FACE_STRIDE + 4, 0xFFFF_FFFF);
         write_u32(&mut bytes, face * FACE_STRIDE + 8, 0xFFFF_FFFF);
+        write_u32(&mut bytes, face * FACE_STRIDE + 12, 0xFFFF_FFFF);
+        write_u32(&mut bytes, face * FACE_STRIDE + 16, 0xFFFF_FFFF);
         write_u32(&mut bytes, face * FACE_STRIDE + 20, face as u32);
         for (corner, xyz) in corners.iter().enumerate() {
             let offset = palette_start + face * 128 + corner * 32;
             for (axis, value) in xyz.iter().copied().enumerate() {
                 write_f32(&mut bytes, offset + axis * 4, value);
             }
+            // Distinct per-corner atlas UVs so the shader interpolates non-zero attributes.
+            write_f32(
+                &mut bytes,
+                offset + 12,
+                0.125 * (corner as f32 + 1.0) + 0.0625 * face as f32,
+            );
+            write_f32(&mut bytes, offset + 16, 0.25 * (corner as f32 + 1.0));
             write_u32(&mut bytes, offset + 20, 0xFFFF_FFFF);
         }
     }
@@ -136,6 +194,8 @@ fn solid_section() -> Vec<u8> {
         for (axis, value) in xyz.iter().copied().enumerate() {
             write_f32(&mut bytes, offset + axis * 4, value);
         }
+        write_f32(&mut bytes, offset + 12, 0.25 * (corner as f32 + 1.0));
+        write_f32(&mut bytes, offset + 16, 0.5);
         write_u32(&mut bytes, offset + 20, 0xFFFF_FFFF);
     }
     bytes
@@ -149,6 +209,8 @@ fn water_section() -> Vec<u8> {
         write_u32(&mut bytes, face * FACE_STRIDE, packed);
         write_u32(&mut bytes, face * FACE_STRIDE + 4, 0xFFFF_FFFF);
         write_u32(&mut bytes, face * FACE_STRIDE + 8, 0xFFFF_FFFF);
+        write_u32(&mut bytes, face * FACE_STRIDE + 12, 0xFFFF_FFFF);
+        write_u32(&mut bytes, face * FACE_STRIDE + 16, 0xFFFF_FFFF);
         write_u32(&mut bytes, face * FACE_STRIDE + 20, 6);
     }
     bytes
@@ -475,6 +537,7 @@ fn path_trace_signals_cover_the_synthetic_scene() {
         &mut context,
         &pipeline,
         &scene,
+        scene.hit_attribute_binding(),
         targets,
         &uniforms,
         0,
@@ -503,6 +566,8 @@ fn path_trace_signals_cover_the_synthetic_scene() {
     let mut opaque_dd = 0u64;
     let mut translucent = 0u64;
     let clamp = DEFAULT_FIREFLY_CLAMP + 1.0;
+    let mut indirect_hits = 0u64;
+    let mut indirect_misses = 0u64;
     for y in 0..GRID {
         for x in 0..GRID {
             let pixels = [
@@ -512,32 +577,63 @@ fn path_trace_signals_cover_the_synthetic_scene() {
                 images[3].pixel(x, y),
             ];
             for pixel in pixels {
-                for value in pixel {
+                for value in &pixel[..3] {
                     assert!(value.is_finite(), "non-finite output at ({x},{y})");
-                    assert!(value >= -1e-4, "negative output {value} at ({x},{y})");
-                    assert!(value <= clamp, "firefly clamp violated: {value}");
+                    assert!(*value >= -1e-4, "negative output {value} at ({x},{y})");
+                    assert!(*value <= clamp, "firefly clamp violated: {value}");
                 }
+                assert!(pixel[3].is_finite(), "non-finite alpha at ({x},{y})");
             }
-            // Opaque hits carry all four signals. A primary water/glass hit carries direct
-            // reflection/refraction in the two direct signals and intentionally zeros indirect.
-            let covered = pixels[0][3] > 0.5 && pixels[2][3] > 0.5;
-            let indirect_covered = pixels[1][3] > 0.5 && pixels[3][3] > 0.5;
-            let uncovered = pixels
-                .iter()
-                .all(|p| p[3] == 0.0 && p[0] == 0.0 && p[1] == 0.0 && p[2] == 0.0);
+            // Coverage is the decoded first-bounce guide payload, not a coverage alpha: RR
+            // preserves the direct alphas (low word in DirectDiffuse.a, high word in
+            // DirectSpecular.a), and the sky sentinel decodes to None.
+            let guide = decode_primary_guide(pixels[0][3], pixels[2][3]);
+            let covered = guide.is_some();
+            // Primary water/glass hits carry direct reflection/transmission and intentionally
+            // zero both indirect signals (no continuation ran).
+            let indirect_zero = pixels[1] == [0.0; 4] && pixels[3] == [0.0; 4];
+            // Primary sky: payload 0 = both direct alphas 0, zero indirect signals, zero direct
+            // specular, and DirectDiffuse.rgb carries the shared atmosphere radiance
+            // (firefly-clamped), exactly the SkyRadiance() secondary lookups see.
+            let sky_pixel = guide.is_none()
+                && pixels.iter().all(|p| p[3] == 0.0)
+                && pixels[1] == [0.0; 4]
+                && pixels[2] == [0.0; 4]
+                && pixels[3] == [0.0; 4];
             if covered {
                 hits += 1;
-                if !indirect_covered {
+                if indirect_zero {
                     assert!(
                         pixels[1] == [0.0; 4] && pixels[3] == [0.0; 4],
                         "translucent primary pixel must zero both indirect signals at ({x},{y})"
                     );
                     translucent += 1;
+                } else {
+                    // Indirect alpha is the first-continuation ray hit distance, 0 on a miss.
+                    // Both indirect signals share the one first-continuation ray. This scene's
+                    // box top/front continuation rays leave the box into the empty Scene TLAS
+                    // (the water quad is in WaterScene and is not traced by continuations), so
+                    // the true hit-distance distribution here is all misses (0.0), never the
+                    // old placeholder 1.0.
+                    assert_eq!(
+                        pixels[1][3], pixels[3][3],
+                        "ID/IS alpha must be the same first-continuation hit distance at ({x},{y})"
+                    );
+                    assert!(
+                        pixels[1][3] >= 0.0,
+                        "negative hit distance at ({x},{y}): {}",
+                        pixels[1][3]
+                    );
+                    if pixels[1][3] > 0.0 {
+                        indirect_hits += 1;
+                    } else {
+                        indirect_misses += 1;
+                    }
                 }
                 let luminance = |p: [f32; 4]| 0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2];
                 if luminance(pixels[0]) > 1e-5 {
                     nonzero_dd += 1;
-                    if indirect_covered {
+                    if !indirect_zero {
                         opaque_dd += 1;
                     }
                 }
@@ -547,18 +643,57 @@ fn path_trace_signals_cover_the_synthetic_scene() {
                 if luminance(pixels[1]) + luminance(pixels[3]) > 1e-5 {
                     nonzero_indirect += 1;
                 }
-            } else if uncovered {
+            } else if sky_pixel {
+                let ndc_x = (x as f32 + 0.5) * constants.viewport[2] * 2.0 - 1.0;
+                let ndc_y = 1.0 - (y as f32 + 0.5) * constants.viewport[3] * 2.0;
+                let primary = normalize([
+                    constants.camera_forward[0]
+                        + constants.camera_right[0] * ndc_x * constants.camera_right[3]
+                        + constants.camera_up[0] * ndc_y * constants.camera_up[3],
+                    constants.camera_forward[1]
+                        + constants.camera_right[1] * ndc_x * constants.camera_right[3]
+                        + constants.camera_up[1] * ndc_y * constants.camera_up[3],
+                    constants.camera_forward[2]
+                        + constants.camera_right[2] * ndc_x * constants.camera_right[3]
+                        + constants.camera_up[2] * ndc_y * constants.camera_up[3],
+                ]);
+                let expected = path_trace::sky_radiance(&constants, primary);
+                for channel in 0..3 {
+                    let want = expected[channel].max(0.0).min(DEFAULT_FIREFLY_CLAMP);
+                    let got = pixels[0][channel];
+                    // HLSL and Rust transcendental implementations differ in the last few ULPs;
+                    // the tolerance is relative to the radiance plus an absolute floor.
+                    assert!(
+                        (got - want).abs() <= 5e-3 * want + 1e-3,
+                        "primary sky at ({x},{y}) channel {channel}: shader {got}, oracle {want}"
+                    );
+                }
                 sky += 1;
             } else {
-                panic!("mixed coverage alpha at ({x},{y}): {pixels:?}");
+                panic!("neither covered surface nor primary sky at ({x},{y}): {pixels:?}");
             }
         }
     }
+    assert_eq!(
+        indirect_hits + indirect_misses + translucent,
+        hits,
+        "every covered pixel is either translucent (no continuation) or has one hit-distance alpha"
+    );
+    assert_eq!(
+        indirect_hits, 0,
+        "this scene's opaque continuations all leave the box into the empty Scene TLAS, so the \
+         true hit-distance alpha is the 0 miss sentinel everywhere (never the old constant 1.0)"
+    );
+    assert!(
+        indirect_misses > 0,
+        "expected opaque pixels with the miss sentinel alpha"
+    );
     println!(
         "path_trace: pixels={total} hits={hits} sky={sky} directDiffuse={nonzero_dd} \
          opaqueDirectDiffuse={opaque_dd} translucent={translucent} \
-         directSpecular={nonzero_ds} indirect={nonzero_indirect} clamp={DEFAULT_FIREFLY_CLAMP} \
-         DXIL={}B",
+         directSpecular={nonzero_ds} indirect={nonzero_indirect} \
+         indirectHits={indirect_hits} indirectMisses={indirect_misses} \
+         clamp={DEFAULT_FIREFLY_CLAMP} DXIL={}B",
         pipeline.dxil_bytes()
     );
     let expected = analytic_primary_counts(&camera_constants());
@@ -605,10 +740,12 @@ fn path_trace_signals_cover_the_synthetic_scene() {
         "expected >=10% of opaque hits with indirect energy, got {nonzero_indirect}/{opaque_hits}"
     );
 
-    // Scoped entity proxy test: upload one bright blue/emissive box at [6..7,5..6,8..9]
-    // (visible nearest to 370 pixels in the CPU model below) and
-    // dispatch again. The proxy emission makes exactly those pixels blue-dominant in
-    // OutDirectDiffuse, proving the t6 buffer and analytic IntersectEntityBoxes path executed.
+    // Scoped entity proxy test: upload one bright blue box at [6..7,5..6,8..9]
+    // (visible nearest to 370 pixels in the CPU model below) and dispatch again. The proxy
+    // colour is the first-bounce diffuse guide now (the signals themselves are albedo-free, and
+    // primary emission is intentionally not in any RR signal), so exactly those pixels decode to
+    // a blue-dominant diffuseAlbedo guide, proving the t6 buffer and analytic
+    // IntersectEntityBoxes path executed.
     let boxes: [f32; 16] = [
         6.0, 5.0, 8.0, 0.0, // min + kind
         7.0, 6.0, 9.0, 0.0, // max
@@ -626,6 +763,7 @@ fn path_trace_signals_cover_the_synthetic_scene() {
         &mut context2,
         &pipeline,
         &scene,
+        scene.hit_attribute_binding(),
         targets,
         &uniforms,
         0,
@@ -652,8 +790,11 @@ fn path_trace_signals_cover_the_synthetic_scene() {
                 assert!(value.is_finite(), "non-finite proxy output at ({x},{y})");
                 assert!(value >= -1e-4, "negative proxy output at ({x},{y})");
             }
-            if dd[3] > 0.5 && dd[2] > 2.0 && dd[2] > dd[0] * 2.0 {
-                entity_pixels += 1;
+            let ds_alpha = proxy_images[2].pixel(x, y)[3];
+            if let Some((albedo, _f0)) = decode_primary_guide(dd[3], ds_alpha) {
+                if albedo[2] > 0.8 && albedo[2] > albedo[0] * 3.0 {
+                    entity_pixels += 1;
+                }
             }
         }
     }

@@ -23,6 +23,7 @@ pub mod dxr;
 pub mod gbuffer;
 pub mod glass;
 pub mod hand_denoise;
+pub mod hit_attributes;
 pub mod lights;
 pub mod materials;
 pub mod packed_vertex;

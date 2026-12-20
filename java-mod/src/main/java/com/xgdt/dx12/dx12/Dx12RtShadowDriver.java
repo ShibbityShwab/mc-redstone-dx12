@@ -59,6 +59,22 @@ import org.joml.Matrix4f;
 public final class Dx12RtShadowDriver {
     private static final String TAG = "[rt-shadow]";
     private static final Dx12RtShadowDriver INSTANCE = new Dx12RtShadowDriver();
+    /**
+     * Experimental F-013-A bridge: train/infer NRC from the path-traced indirect signal and add
+     * its bounded correction over the preview. Verified mechanically (pathNrc=ok) but its first
+     * correction output still smears geometry on the max-quality profile, so it is opt-in until
+     * the target normalization/convergence tuning lands. Default path trace stays authoritative.
+     */
+    private static final boolean NRC_PATH_BRIDGE = readEnvFlag("DX12_NRC_PATH_BRIDGE");
+
+    private static boolean readEnvFlag(String name) {
+        String value = System.getenv(name);
+        if (value == null) {
+            return false;
+        }
+        String v = value.trim().toLowerCase(java.util.Locale.ROOT);
+        return v.equals("1") || v.equals("true") || v.equals("on") || v.equals("yes");
+    }
 
     /**
      * Opt-in {@code DX12_RT_COMPOSITE=1}: fetch the composite's 1:1 visibility/denoised/
@@ -415,6 +431,30 @@ public final class Dx12RtShadowDriver {
             + "}\n";
     }
 
+    /**
+     * Path-trace bridge additive correction (F-013-A). The path preview already contains the
+     * noisy path-traced indirect-diffuse signal, so NRC must not add light on top: native Stage
+     * D2 writes {@code GiTex.rgb = (prediction - path indirect diffuse) * gain * mask * ramp}
+     * with {@code GiTex.a = 1}. This pass decodes the display-encoded path composite to linear
+     * light, adds that bounded correction and re-encodes - no attenuation term, no double count.
+     */
+    private static final String NRC_PATH_ADD_PS = """
+        Texture2D<float4> SceneColor : register(t0);
+        Texture2D<float4> GiTex : register(t1);
+        SamplerState InSampler : register(s0);
+
+        float4 main(float4 position : SV_POSITION, float2 uv : TEXCOORD0) : SV_TARGET
+        {
+            float4 scene = SceneColor.Sample(InSampler, uv);
+            float gamma = max(Misc.x, 1.0);
+            float4 gi = GiTex.Load(int3((int2)position.xy, 0));
+            float3 baseLin = pow(max(scene.rgb, 0.0), gamma);
+            // Signed, already bounded/masked/confidence-gated correction (NrcGiModulate).
+            float3 outLin = baseLin + gi.rgb * saturate(gi.a);
+            return float4(pow(max(outLin, 0.0), 1.0 / gamma), scene.a);
+        }
+        """;
+
     private static final int USAGE_UAV = Dx12ShaderPackRenderer.USAGE_UNORDERED_ACCESS;
 
     /**
@@ -555,6 +595,13 @@ public final class Dx12RtShadowDriver {
     private boolean reflectionFailLogged;
     private boolean reflectionPathTraceSkipLogged;
     private boolean nrcPathTraceNoticeLogged;
+    /** Path-trace -> NRC bridge: additive correction pipeline and evidence counters. */
+    private long nrcPathAddPipeline;
+    private int nrcPathAddFormat = -1;
+    private long pathNrcOk;
+    private long pathNrcFail;
+    private boolean nrcPathBridgeFirstOkLogged;
+    private boolean nrcPathCorrectionFailLogged;
     private boolean skyPathTraceSkipLogged;
     private boolean reflectionStatsDumped;
     /** One-shot diagnostic: camera basis written for the reflection raygen. */
@@ -1069,20 +1116,55 @@ public final class Dx12RtShadowDriver {
         // Path-trace-owned frame (rt_path_trace=1). The DXR path tracer is the complete
         // lighting route here: it emits the four signals AMD Ray Regeneration consumes,
         // and its own preview composite writes the final world colour. Do not also run the
-        // legacy cone mask's hand denoiser, single-signal RR, NRC or hybrid composite -
-        // those outputs were overwritten by the preview and only added GPU cost. The mask
-        // dispatch above stays because the shared G-buffer still builds RR's guides from
-        // the depth/visibility pair. If the path trace cannot dispatch, fall through to
-        // the unchanged hybrid chain as the fail-open fallback.
+        // legacy cone mask's hand denoiser, single-signal RR or hybrid composite - those
+        // outputs were overwritten by the preview and only added GPU cost. Radiance Caching
+        // is NOT skipped here: after a successful path dispatch, tryNrc is fed this frame's
+        // path-traced indirect-diffuse signal and its bounded correction is composited
+        // additively over the preview (F-013-A). The mask dispatch above stays because the
+        // shared G-buffer still builds RR's guides from the depth/visibility pair. If the
+        // path trace cannot dispatch, fall through to the unchanged hybrid chain as the
+        // fail-open fallback.
         if (pathTraceOn) {
-            if (Dx12Config.getInstance().getRtNrc() == 1 && !this.nrcPathTraceNoticeLogged) {
-                this.nrcPathTraceNoticeLogged = true;
-                System.err.println(TAG + " rt_nrc effective=off on path-traced frames: "
-                    + "Radiance Caching is hybrid-only until the path-indirect bridge lands (F-013-A)");
-                System.err.flush();
-            }
             if (tryPathTrace(ctx, color, colorWidth, colorHeight, slot, minecraft,
                     sceneTex, sceneView)) {
+                // F-013-A path-trace -> Radiance Caching bridge. Only after the path trace
+                // actually dispatched: NRC trains on this frame's path-traced indirect-diffuse
+                // signal (native hand-off from dx12RtDispatchPathTrace to dx12NrcFrame) and the
+                // bounded correction (prediction - path signal) is composited additively over
+                // the path preview, so nothing is double counted. Any failure keeps the path
+                // preview unchanged; the hybrid NRC route is untouched.
+                if (nrcActive() && NRC_PATH_BRIDGE) {
+                    pollNrcLive();
+                    boolean nrcRan = tryNrc(ctx, minecraft, colorWidth, colorHeight);
+                    if (nrcRan) {
+                        if (applyNrcPathCorrection(ctx, color, colorWidth, colorHeight, slot)) {
+                            this.pathNrcOk++;
+                            if (!this.nrcPathBridgeFirstOkLogged) {
+                                this.nrcPathBridgeFirstOkLogged = true;
+                                System.err.println(TAG + " NRC path-trace bridge active: inference/"
+                                    + "training ran on the path-traced frame and its bounded"
+                                    + " correction was composited additively over the path preview"
+                                    + " | " + Dx12Native.dx12NrcStatus());
+                                System.err.flush();
+                            }
+                        } else {
+                            this.pathNrcFail++;
+                            if (!this.nrcPathCorrectionFailLogged) {
+                                this.nrcPathCorrectionFailLogged = true;
+                                System.err.println(TAG + " NRC path-trace bridge: correction"
+                                    + " composite failed; path preview kept without NRC");
+                                System.err.flush();
+                            }
+                        }
+                    }
+                } else if (Dx12Config.getInstance().getRtNrc() == 1
+                        && !this.nrcPathTraceNoticeLogged) {
+                    this.nrcPathTraceNoticeLogged = true;
+                    System.err.println(TAG + " rt_nrc effective=off on path-traced frames:"
+                        + " experimental NRC bridge disabled by default"
+                        + " (DX12_NRC_PATH_BRIDGE=1 opts in; hybrid NRC is unaffected)");
+                    System.err.flush();
+                }
                 bypassMaskStatsForPathTrace();
                 maybeDumpGbufferStats();
                 benchTick(minecraft);
@@ -1299,6 +1381,8 @@ public final class Dx12RtShadowDriver {
                 + (this.reflectionOk + this.reflectionFail)
                 + " pathTrace=" + this.pathTraceOk + "/"
                 + (this.pathTraceOk + this.pathTraceFail)
+                + " nrcPath=" + this.pathNrcOk + "/"
+                + (this.pathNrcOk + this.pathNrcFail)
                 + " lighting=" + this.pushedLightingMode
                 + " stats="
                 + Dx12Native.dx12RtStats() + " | " + Dx12RtScene.debugSummary());
@@ -1580,6 +1664,13 @@ public final class Dx12RtShadowDriver {
      * Returns true only when the pass ran and wrote the final world colour. On failure the
      * caller falls through to the untouched hybrid chain, so a bad path-trace frame degrades
      * to the old renderer instead of black-screening.
+     *
+     * <p>RR 1.2.1 albedo-free contract (PT-02): the path shader emits first-bounce-albedo-free
+     * signals, carries its primary-hit diffuse/specular guide in the preserved direct-signal
+     * alphas, and {@link Dx12PathTracePass} re-applies that guide after the native four-signal
+     * RR dispatch (and for raw signals when RR was skipped). The guides the native RR context
+     * still receives are the shared raster-derived G-buffer slot built by {@code tryGbuffer};
+     * path-owned guides are separate PT-01 work in {@code state.rs}/{@code rtpso.rs}.
      */
     private boolean tryPathTrace(long ctx, Dx12GpuTexture color, int colorWidth, int colorHeight,
                                  int slot, Minecraft minecraft,
@@ -3288,6 +3379,11 @@ public final class Dx12RtShadowDriver {
             }
             this.nrcCompositeFormat[i] = -1;
         }
+        if (this.nrcPathAddPipeline != 0L) {
+            Dx12Native.dx12DestroyPipeline(this.nrcPathAddPipeline);
+            this.nrcPathAddPipeline = 0L;
+        }
+        this.nrcPathAddFormat = -1;
         if (this.nrcConfigured && Dx12Native.isLoaded()) {
             try {
                 Dx12Native.dx12NrcShutdown();
@@ -3302,6 +3398,10 @@ public final class Dx12RtShadowDriver {
         this.nrcFirstOkLogged = false;
         this.nrcOk = 0;
         this.nrcFail = 0;
+        this.pathNrcOk = 0;
+        this.pathNrcFail = 0;
+        this.nrcPathBridgeFirstOkLogged = false;
+        this.nrcPathCorrectionFailLogged = false;
     }
 
     /** Latch NRC off for the session after a real failure (logged once). */
@@ -3386,6 +3486,72 @@ public final class Dx12RtShadowDriver {
             formatOrdinal, reflections ? new int[]{3, 3, 3, 3} : new int[]{3, 3, 3}, 0, 0);
         this.nrcCompositePipeline[idx] = handle;
         this.nrcCompositeFormat[idx] = formatOrdinal;
+        return handle;
+    }
+
+    /**
+     * Record the additive NRC correction over the path-trace preview (F-013-A): copy the preview
+     * colour into {@code colorCopy} (the target cannot be RT and SRV at once), then draw the
+     * full-screen correction pass reading {@code colorCopy} + {@code nrcGi} back into
+     * {@code color}. Returns false (path preview untouched) on any failure.
+     */
+    private boolean applyNrcPathCorrection(long ctx, Dx12GpuTexture color, int width, int height,
+                                           int slot) {
+        if (this.nrcGi == null || this.nrcGiView == null || this.colorCopy == null
+                || this.colorCopyView == null) {
+            return false;
+        }
+        try {
+            long pipeline = nrcPathAddPipeline(color.getFormat().ordinal());
+            if (pipeline == 0L) {
+                return false;
+            }
+            // Dx12CopyTextureToTexture does the state transitions itself, exactly like the
+            // path-trace history copy. A failed copy throws or leaves colorCopy stale; the
+            // caller counts the frame as not corrected and the path preview stays on screen.
+            Dx12Native.dx12CopyTextureToTexture(ctx, color.handle(), this.colorCopy.handle(),
+                0, 0, 0, 0, 0, 0, width, height);
+            Dx12Native.dx12BeginRenderPass(ctx, new long[]{color.handle()}, new int[]{0},
+                new byte[]{0}, null, 0L, 0, (byte) 0, 0.0, 0, 0, width, height);
+            try {
+                Dx12Native.dx12SetPipeline(ctx, pipeline, false);
+                Dx12ShaderPackRenderer.pushDescriptors(ctx, List.of(
+                    new Dx12ShaderPackRenderer.Dx12TextureRef(this.colorCopy,
+                        this.colorCopyView, this.compositeFormat, 3),
+                    new Dx12ShaderPackRenderer.Dx12TextureRef(this.nrcGi,
+                        this.nrcGiView, GpuFormat.RGBA16_FLOAT.ordinal(), 3)),
+                    this.uniformBuffer.handle(), slot);
+                Dx12Native.dx12Draw(ctx, 3, 1, 0, 0);
+            } finally {
+                Dx12Native.dx12EndRenderPass(ctx);
+            }
+            return true;
+        } catch (Throwable t) {
+            if (!this.nrcPathCorrectionFailLogged) {
+                this.nrcPathCorrectionFailLogged = true;
+                System.err.println(TAG + " NRC path-trace correction pass threw (path preview"
+                    + " kept): " + t);
+                System.err.flush();
+            }
+            return false;
+        }
+    }
+
+    /** Additive path-preview + NRC-correction pipeline, keyed by the colour target format. */
+    private long nrcPathAddPipeline(int formatOrdinal) {
+        if (this.nrcPathAddPipeline != 0L && this.nrcPathAddFormat == formatOrdinal) {
+            return this.nrcPathAddPipeline;
+        }
+        if (this.nrcPathAddPipeline != 0L) {
+            Dx12Native.dx12DestroyPipeline(this.nrcPathAddPipeline);
+            this.nrcPathAddPipeline = 0L;
+            this.nrcPathAddFormat = -1;
+        }
+        long handle = Dx12ShaderPackRenderer.createPipeline(
+            Dx12ShaderPackRenderer.FULLSCREEN_VS, withRtCompositeReads(NRC_PATH_ADD_PS),
+            formatOrdinal, new int[]{3, 3}, 0, 0);
+        this.nrcPathAddPipeline = handle;
+        this.nrcPathAddFormat = handle != 0L ? formatOrdinal : -1;
         return handle;
     }
 

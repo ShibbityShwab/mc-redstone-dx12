@@ -57,6 +57,20 @@ present-dump PNGs during active FG motion can contain stale/generated swapchain 
 real-window captures. Full details and caveats:
 [MAX-QUALITY-ALL-ON-2026-12-20.md](MAX-QUALITY-ALL-ON-2026-12-20.md).
 
+**2026-12-20 fleet wave (later):** nine focused implementation agents landed path-trace physical
+sky (PT-05), the RR 1.2.1 albedo-free four-signal contract with post-RR reapply (R-002/F-011-A),
+typed terrain hit attributes carried through a 24-byte payload/11 SRVs and used for shading
+(P-020b), fixed particle-proxy capture (`particles=32`, P-021a), FSR4/RR provider tuning APIs with
+7/7 RR defaults queried (F-010-A/F-011-C), incremental material-store + persistent upload ring
+without full-queue drains (X-030.1), ping-pong preview history removing a 56.25 MiB/frame copy
+(X-030.3), and frame-time percentiles/focus/FG capture truth in bench rows (X-033). The
+path-trace→NRC bridge is mechanically working (`nrcPath` frames, training on path indirect) but
+its first output smeared geometry; a conservative retune is implemented but remains opt-in
+(`DX12_NRC_PATH_BRIDGE=1`, default off) pending a clean in-world A/B. Final live build DLL
+`5d5426…` passes Rust/Java (86 tests) and max-quality smoke at 46–58 rendered fps with p50/p99
+frame times; full details, evidence and remaining P-020c/d, P-021b/c, P-022, F-014, X-030/033
+items: [FLEET-WAVE-2026-12-20.md](FLEET-WAVE-2026-12-20.md).
+
 ## 1. Current truth
 
 | Item | Value | Evidence |

@@ -562,6 +562,10 @@ pub struct NrcRuntime {
     live_error: Option<String>,
     live_frames: u64,
     last_frame_log: Option<String>,
+    /// Whether the previous live frame was fed by the path-trace indirect bridge.
+    /// A mode change forces a cache reset so hybrid-trained state never leaks into
+    /// the bridged route (or the other way round).
+    path_bridge_active: bool,
 }
 
 impl Default for NrcRuntime {
@@ -625,6 +629,7 @@ impl NrcRuntime {
             live_error: None,
             live_frames: 0,
             last_frame_log: None,
+            path_bridge_active: false,
         }
     }
 
@@ -1243,6 +1248,7 @@ impl NrcRuntime {
         self.diag = NrcDiag::default();
         self.frame_state = NrcFrameState::default();
         self.last_frame_log = None;
+        self.path_bridge_active = false;
         evidence("[dx12-nrc-gi] context destroyed (runtime DLL intentionally stays loaded)");
     }
 
@@ -2295,8 +2301,11 @@ const PSO_COPY_PREDICTIONS: usize = 4;
 const PSO_CALIB: usize = 5;
 const PSO_MODULATE: usize = 6;
 
-const NRC_SRV_COUNT: u32 = 3;
-const NRC_UAV_COUNT: u32 = 16;
+// t0 depth, t1 TLAS, t2 scene colour, t3 path-trace indirect diffuse (bridge only).
+const NRC_SRV_COUNT: u32 = 4;
+// u0..u16: the 16 frozen provider/working UAVs plus u16 = GridTarget, the
+// per-cell filtered path-trace target of the opt-in bridge (see nrc_gi.hlsl).
+const NRC_UAV_COUNT: u32 = 17;
 const NRC_DESCRIPTOR_COUNT: u32 = NRC_SRV_COUNT + NRC_UAV_COUNT;
 /// `NRC_CAL_GROUPS * NRC_CAL_ACC` partial sums, after the 24-float header (`nrc_gi.hlsl:895-920`).
 const NRC_CAL_GROUPS: u32 = 16;
@@ -2386,6 +2395,12 @@ pub struct NrcFrameInputs<'a> {
     pub composite: &'a Texture,
     /// RGBA8_UNORM display-encoded world colour copy (t2), caller-owned; left in `COMMON`.
     pub scene_color: &'a Texture,
+    /// FidelityFX path-tracer indirect-diffuse signal (RGBA16F, render size), when this
+    /// frame follows a successful `dx12RtDispatchPathTrace`. `Some` switches the cache into
+    /// the path-trace bridge: training/hold-out targets come from this signal and Stage D2
+    /// emits the additive correction (prediction - path signal) instead of an in-place GI
+    /// composite. `None` keeps the original hybrid route unchanged.
+    pub path_indirect: Option<&'a Texture>,
     /// GPU virtual address of the chunk TLAS (t1). No TLAS → the caller must not call this.
     pub tlas_gpu_va: u64,
     /// Chunk scene AABB; the cache's position-normalisation box (camera ±48 without it).
@@ -2676,6 +2691,8 @@ struct NrcLiveState {
     metric: ID3D12Resource,
     grid_geom: ID3D12Resource,
     grid_vis: ID3D12Resource,
+    /// Per-cell filtered path-trace target `(rgb, valid)` for the bridge (u16).
+    grid_target: ID3D12Resource,
     gi_calib: ID3D12Resource,
     readback: ID3D12Resource,
     copy_allocator: ID3D12CommandAllocator,
@@ -2685,7 +2702,7 @@ struct NrcLiveState {
     read_pending: bool,
     /// The frame whose kernels the pending copy read.
     copied_frame: u64,
-    /// Whether the nine engine-owned working buffers have been promoted `COMMON` →
+    /// Whether the engine-owned working buffers have been promoted `COMMON` →
     /// `UNORDERED_ACCESS` once (the `providerBuffersPromoted` analogue). D3D12 ignores a
     /// buffer's creation-time UAV state and creates it in `COMMON`, so the promotion must be an
     /// explicit transition before the first kernel — otherwise the readback's
@@ -2885,6 +2902,7 @@ impl NrcLiveState {
         let metric = working("metric", 16 * 4)?;
         let grid_geom = working("gridGeom", u64::from(grid_count) * 32)?;
         let grid_vis = working("gridVis", u64::from(grid_count) * 4)?;
+        let grid_target = working("gridTarget", u64::from(grid_count) * 16)?;
         let gi_calib = working("giCalib", u64::from(NRC_CAL_ELEMENTS) * 4)?;
         let params = create_buffer(
             device,
@@ -2983,6 +3001,7 @@ impl NrcLiveState {
             metric,
             grid_geom,
             grid_vis,
+            grid_target,
             gi_calib,
             readback,
             copy_allocator,
@@ -2994,16 +3013,16 @@ impl NrcLiveState {
             working_promoted: false,
         };
         evidence(
-            "[dx12-nrc-gi] live pipeline ready: rootSig=CBV(b0)/SRV(t0..t2)/UAV(u0..u15) slots=19",
+            "[dx12-nrc-gi] live pipeline ready: rootSig=CBV(b0)/SRV(t0..t3)/UAV(u0..u16) slots=21",
         );
         Ok(state)
     }
 
-    /// The nine engine-owned working buffers, in creation order.
+    /// The engine-owned working buffers, in creation order.
     ///
     /// They are the resources the seven kernels write through UAVs and the readback copies
     /// source. `metric` and `gi_calib` are also copied in `submit_readback_copy`.
-    fn working_resources(&self) -> [&ID3D12Resource; 9] {
+    fn working_resources(&self) -> [&ID3D12Resource; 10] {
         [
             &self.held_target,
             &self.held_prev,
@@ -3013,6 +3032,7 @@ impl NrcLiveState {
             &self.metric,
             &self.grid_geom,
             &self.grid_vis,
+            &self.grid_target,
             &self.gi_calib,
         ]
     }
@@ -3148,59 +3168,73 @@ impl NrcLiveState {
         buffers: &NrcBuffers,
         inputs: &NrcFrameInputs<'_>,
     ) {
-        // t0 depth, t1 TLAS, t2 scene colour.
+        // t0 depth, t1 TLAS, t2 scene colour, t3 path-trace indirect diffuse.
         self.write_srv_texture(device, 0, DXGI_FORMAT_R32_FLOAT, inputs.depth);
         self.write_srv_tlas(device, 1, inputs.tlas_gpu_va);
         self.write_srv_texture(device, 2, DXGI_FORMAT_R8G8B8A8_UNORM, inputs.scene_color);
-        // u0..u4 / heap slots 3..7: the five provider buffers (contract-bound descriptions).
-        self.write_uav_buffer(device, 3, buffers.sample_counters.raw(), 4, 4);
+        // Bridge inactive: bind scene colour as a harmless dummy so t3 is always a valid view;
+        // the shader only reads t3 when Misc5.w says the bridge is on.
+        self.write_srv_texture(
+            device,
+            3,
+            if inputs.path_indirect.is_some() {
+                DXGI_FORMAT_R16G16B16A16_FLOAT
+            } else {
+                DXGI_FORMAT_R8G8B8A8_UNORM
+            },
+            inputs.path_indirect.unwrap_or(inputs.scene_color),
+        );
+        // u0..u4 / heap slots 4..8: the five provider buffers (contract-bound descriptions).
+        self.write_uav_buffer(device, 4, buffers.sample_counters.raw(), 4, 4);
         self.write_uav_buffer(
             device,
-            4,
+            5,
             buffers.prediction_inputs.raw(),
             crate::contract::NRC_INPUT_RECORD_BYTES,
             buffers.capacity_inference,
         );
         self.write_uav_buffer(
             device,
-            5,
+            6,
             buffers.train_inputs.raw(),
             crate::contract::NRC_INPUT_RECORD_BYTES,
             buffers.capacity_training,
         );
         self.write_uav_buffer(
             device,
-            6,
+            7,
             buffers.prediction_outputs.raw(),
             crate::contract::NRC_OUTPUT_RECORD_BYTES,
             buffers.capacity_inference,
         );
         self.write_uav_buffer(
             device,
-            7,
+            8,
             buffers.train_targets.raw(),
             crate::contract::NRC_OUTPUT_RECORD_BYTES,
             buffers.capacity_training,
         );
-        // u5 = heldTarget (8), u6 = metric (9), u7 = predTex (10).
-        self.write_uav_buffer(device, 8, &self.held_target, 12, self.holdout);
-        self.write_uav_buffer(device, 9, &self.metric, 4, 16);
+        // u5 = heldTarget (9), u6 = metric (10), u7 = predTex (11).
+        self.write_uav_buffer(device, 9, &self.held_target, 12, self.holdout);
+        self.write_uav_buffer(device, 10, &self.metric, 4, 16);
         self.write_uav_texture(
             device,
-            10,
+            11,
             DXGI_FORMAT_R16G16B16A16_FLOAT,
             inputs.prediction,
         );
-        // u8..u14 / heap slots 11..17: engine-owned working buffers.
-        self.write_uav_buffer(device, 11, &self.grid_slot, 4, self.grid_count);
-        self.write_uav_buffer(device, 12, &self.held_slot, 4, self.holdout);
-        self.write_uav_buffer(device, 13, &self.train_slot, 4, self.train_cap);
-        self.write_uav_buffer(device, 14, &self.held_prev, 12, self.holdout);
-        self.write_uav_buffer(device, 15, &self.grid_geom, 16, self.grid_count * 2);
-        self.write_uav_buffer(device, 16, &self.grid_vis, 4, self.grid_count);
-        self.write_uav_buffer(device, 17, &self.gi_calib, 4, NRC_CAL_ELEMENTS);
-        // u15 = giTex (18).
-        self.write_uav_texture(device, 18, DXGI_FORMAT_R16G16B16A16_FLOAT, inputs.composite);
+        // u8..u14 / heap slots 12..18: engine-owned working buffers.
+        self.write_uav_buffer(device, 12, &self.grid_slot, 4, self.grid_count);
+        self.write_uav_buffer(device, 13, &self.held_slot, 4, self.holdout);
+        self.write_uav_buffer(device, 14, &self.train_slot, 4, self.train_cap);
+        self.write_uav_buffer(device, 15, &self.held_prev, 12, self.holdout);
+        self.write_uav_buffer(device, 16, &self.grid_geom, 16, self.grid_count * 2);
+        self.write_uav_buffer(device, 17, &self.grid_vis, 4, self.grid_count);
+        self.write_uav_buffer(device, 18, &self.gi_calib, 4, NRC_CAL_ELEMENTS);
+        // u15 = giTex (19).
+        self.write_uav_texture(device, 19, DXGI_FORMAT_R16G16B16A16_FLOAT, inputs.composite);
+        // u16 = gridTarget (20): per-cell filtered path target, bridge only.
+        self.write_uav_buffer(device, 20, &self.grid_target, 16, self.grid_count);
     }
 
     fn bind(&self, list: &ID3D12GraphicsCommandList) {
@@ -3627,6 +3661,48 @@ fn scheduled_learning_rate(config: &NrcConfig, train_steps: i64) -> f32 {
     config.learning_rate * scale
 }
 
+/// Warm-up ramp for the path-trace bridge's additive correction.
+///
+/// The correction is held at zero while the cache completes
+/// `PATH_BRIDGE_WARMUP_TRAIN` training frames and then follows a smoothstep to 1.
+/// `train_steps` is the session's completed-training-frame counter (reset to 0 by the
+/// cache reset a bridge mode change forces). 16 frames was far too short for a network
+/// reset onto a new (high-variance, path-traced) target distribution: the old ramp was
+/// fully open after ~0.27 s while the prediction was still mostly untrained. 240 frames
+/// (~4 s at 60 fps) is the minimum warmup; [`path_bridge_confidence`] is ANDed with it.
+pub const PATH_BRIDGE_WARMUP_TRAIN: i64 = 240;
+
+fn path_bridge_ramp(train_steps: i64) -> f32 {
+    let t = (train_steps.max(0) as f32 / PATH_BRIDGE_WARMUP_TRAIN as f32).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Measured confidence of the bridge prediction, from the last completed readback.
+///
+/// The path-trace target is stochastic, so a perfect predictor still has a non-zero
+/// hold-out error: the per-slot frame-to-frame target drift (`rel_drift_heldout`) is the
+/// irreducible Monte-Carlo noise floor. `rel_l1_heldout` is the prediction error against
+/// the same targets with the same denominator. Their ratio says how much of the measured
+/// error is noise rather than predictor bias:
+///
+///   confidence = (noise / error)^2   (clamped; 1 when error <= noise, 0 without data)
+///
+/// A cache that is far from converged therefore gets a proportionally smaller correction
+/// even after the warmup ramp has finished, and an unreadable diagnostics buffer (no
+/// completed readback, no drift pairs, non-finite values) disables the correction.
+fn path_bridge_confidence(diag: NrcDiag) -> f32 {
+    if !diag.valid || diag.n_heldout <= 0 || diag.n_drift <= 0 {
+        return 0.0;
+    }
+    let error = diag.rel_l1_heldout;
+    let noise = diag.rel_drift_heldout;
+    if !error.is_finite() || !noise.is_finite() || error <= 0.0 || noise <= 0.0 {
+        return 0.0;
+    }
+    let ratio = (noise / error).clamp(0.0, 1.0);
+    ratio * ratio
+}
+
 /// Fill the 544-byte cbuffer exactly like `nrc_gi.cpp:1734-1791`.
 #[allow(clippy::too_many_arguments)]
 fn build_params(
@@ -3987,6 +4063,24 @@ impl NrcRuntime {
                 ),
             });
         }
+        if let Some(path_indirect) = inputs.path_indirect {
+            if path_indirect.dxgi_format().0 as u32 != half_float {
+                return Err(FfxError::Argument {
+                    message: "NRC frame: path-trace indirect signal must be RGBA16_FLOAT"
+                        .to_owned(),
+                });
+            }
+            if path_indirect.width() != width || path_indirect.height() != height {
+                return Err(FfxError::Argument {
+                    message: format!(
+                        "NRC frame: path-trace indirect signal is {}x{}, render size is \
+                         {width}x{height}",
+                        path_indirect.width(),
+                        path_indirect.height()
+                    ),
+                });
+            }
+        }
         if !self.is_ready() {
             return Err(FfxError::NrcNotReady {
                 reason: self.status_text(),
@@ -3997,6 +4091,9 @@ impl NrcRuntime {
         // constants it derives are the ones this frame's GiCalib/GiModulate consume (one-frame lag,
         // exactly like the frozen host).
         self.poll_diag();
+        // Bridge confidence from the diagnostics just parsed (one-frame lag as well). It is
+        // only consumed when `inputs.path_indirect` is present below; hybrid NRC ignores it.
+        let bridge_confidence = path_bridge_confidence(self.diag);
 
         let NrcRuntime {
             config,
@@ -4010,6 +4107,7 @@ impl NrcRuntime {
             disabled,
             provider,
             provider_promoted,
+            path_bridge_active,
             ..
         } = self;
         let cfg = *config;
@@ -4019,6 +4117,28 @@ impl NrcRuntime {
         let library = library.as_ref().ok_or(FfxError::NotLoaded)?;
         let context = context.as_ref().ok_or(FfxError::NotLoaded)?;
         let state = &mut live[state_index];
+
+        // Path-trace bridge mode is driven purely by the caller handing us this frame's path
+        // indirect-diffuse signal. A route change (hybrid <-> path trace) invalidates the cache:
+        // hybrid targets and path targets are different distributions and mixing them would make
+        // the prediction (and the additive correction) meaningless for a warm-up window.
+        let bridge = inputs.path_indirect.is_some();
+        if bridge != *path_bridge_active {
+            *path_bridge_active = bridge;
+            frame_state.reset_next = true;
+            if bridge {
+                evidence(
+                    "[dx12-nrc-gi] path-trace bridge ON: training/hold-out targets = path-traced \
+                     indirect diffuse; Stage D2 = additive correction (prediction - path signal); \
+                     forcing cache reset",
+                );
+            } else {
+                evidence(
+                    "[dx12-nrc-gi] path-trace bridge OFF: back to the hybrid traced-target route; \
+                     forcing cache reset",
+                );
+            }
+        }
 
         // Copy the previous frame's counters/metric/predictions into the readback buffer. The copy
         // list executes between the previous frame's submitted list and this frame's list.
@@ -4110,7 +4230,7 @@ impl NrcRuntime {
         // `((frame * max(trainSamples,1)) % max(gridCount,1))` — exact in f32 at these sizes.
         let train_base = ((u128::from(frame) * u128::from(cfg.train_samples.max(1)))
             % u128::from(state.grid_count.max(1))) as f32;
-        let params = build_params(
+        let mut params = build_params(
             &cfg,
             camera,
             frame_state,
@@ -4123,12 +4243,23 @@ impl NrcRuntime {
             frame,
             do_train,
         );
+        if bridge {
+            // Misc5.w = bridge flag, Misc5.z = correction gate = warmup ramp * measured
+            // confidence. The ramp holds the correction at zero until the cache has completed
+            // PATH_BRIDGE_WARMUP_TRAIN training frames; the confidence term additionally fades
+            // it while the hold-out error is far above the target's own Monte-Carlo noise.
+            params.misc5[3] = 1.0;
+            params.misc5[2] = path_bridge_ramp(frame_state.train_steps) * bridge_confidence;
+        }
         // SAFETY: `state.params` was mapped for 544 bytes at creation and stays mapped.
         unsafe { params.write_to(state.params_ptr) };
 
         let list = open_nrc_list(inputs.context)?;
         nrc_transition(inputs.context, inputs.depth, ResourceUse::ShaderRead)?;
         nrc_transition(inputs.context, inputs.scene_color, ResourceUse::ShaderRead)?;
+        if let Some(path_indirect) = inputs.path_indirect {
+            nrc_transition(inputs.context, path_indirect, ResourceUse::ShaderRead)?;
+        }
         nrc_transition(
             inputs.context,
             inputs.prediction,
@@ -4162,7 +4293,7 @@ impl NrcRuntime {
             ));
         }
 
-        // The nine working buffers are created in COMMON for the same reason and need the same
+        // The ten working buffers are created in COMMON for the same reason and need the same
         // one-time promotion: their first kernel is a UAV write and the readback copy asserts
         // `UAV -> COPY_SOURCE`. Creating them in UAV only *looked* right because D3D12 ignores a
         // buffer's UAV creation state (debug layer warning 1328, GPU run
@@ -4179,7 +4310,7 @@ impl NrcRuntime {
                 );
             }
             evidence(format!(
-                "[dx12-nrc-gi] frame {frame}: promoted the nine live working buffers COMMON -> \
+                "[dx12-nrc-gi] frame {frame}: promoted the ten live working buffers COMMON -> \
                  UNORDERED_ACCESS"
             ));
         }
@@ -4265,6 +4396,9 @@ impl NrcRuntime {
         nrc_transition(inputs.context, inputs.prediction, ResourceUse::ShaderRead)?;
         nrc_transition(inputs.context, inputs.composite, ResourceUse::ShaderRead)?;
         nrc_transition(inputs.context, inputs.scene_color, ResourceUse::Common)?;
+        if let Some(path_indirect) = inputs.path_indirect {
+            nrc_transition(inputs.context, path_indirect, ResourceUse::Common)?;
+        }
 
         *live_frames = live_frames.saturating_add(1);
         let stats = NrcFrameStats {
@@ -5011,6 +5145,7 @@ pub fn run_live_probe(device: &Device) -> Result<NrcLiveProbeSummary, FfxError> 
                 prediction: &prediction,
                 composite: &composite,
                 scene_color: &scene_color,
+                path_indirect: None,
                 tlas_gpu_va,
                 scene_bounds: None,
                 motion_reset: false,
@@ -5778,5 +5913,117 @@ mod tests {
         assert_eq!(params.misc1[2], 2_048.0);
         assert_eq!(params.misc2[3], 1.0);
         assert_close(params.misc4[0], config.gain);
+    }
+
+    #[test]
+    fn the_path_bridge_ramp_holds_until_warmup_then_saturates() {
+        assert_eq!(path_bridge_ramp(0), 0.0);
+        assert_eq!(path_bridge_ramp(-5), 0.0);
+        assert_close(path_bridge_ramp(PATH_BRIDGE_WARMUP_TRAIN / 2), 0.5);
+        // Smoothstep: slow start, slow finish, never above 1.
+        assert!(path_bridge_ramp(PATH_BRIDGE_WARMUP_TRAIN / 4) < 0.25);
+        assert!(path_bridge_ramp(PATH_BRIDGE_WARMUP_TRAIN - 1) > 0.99);
+        assert!(path_bridge_ramp(PATH_BRIDGE_WARMUP_TRAIN - 1) < 1.0);
+        assert_eq!(path_bridge_ramp(PATH_BRIDGE_WARMUP_TRAIN), 1.0);
+        assert_eq!(path_bridge_ramp(10_000), 1.0);
+        // 16 frames was the old wave-1 ramp (fully open at 1.0); it must no longer open
+        // the correction (smoothstep(16/240) ~= 0.0127).
+        assert!(path_bridge_ramp(16) < 0.02);
+        // Monotonic over the whole ramp.
+        let mut previous = 0.0f32;
+        for step in 0..=PATH_BRIDGE_WARMUP_TRAIN {
+            let value = path_bridge_ramp(step);
+            assert!(value >= previous, "ramp must not go backwards at {step}");
+            previous = value;
+        }
+    }
+
+    #[test]
+    fn the_path_bridge_confidence_is_the_noise_fraction_of_the_measured_error() {
+        fn diag(error: f32, noise: f32, heldout: i32, drift: i32, valid: bool) -> NrcDiag {
+            NrcDiag {
+                valid,
+                n_heldout: heldout,
+                n_drift: drift,
+                rel_l1_heldout: error,
+                rel_drift_heldout: noise,
+                ..NrcDiag::default()
+            }
+        }
+        // No completed readback, no hold-out or no drift pairs -> no confidence at all.
+        assert_eq!(path_bridge_confidence(diag(0.2, 0.1, 100, 90, false)), 0.0);
+        assert_eq!(path_bridge_confidence(diag(0.2, 0.1, 0, 90, true)), 0.0);
+        assert_eq!(path_bridge_confidence(diag(0.2, 0.1, 100, 0, true)), 0.0);
+        // Error at the noise floor -> fully confident; below it clamps to 1.
+        assert_close(path_bridge_confidence(diag(0.10, 0.10, 100, 90, true)), 1.0);
+        assert_close(path_bridge_confidence(diag(0.05, 0.10, 100, 90, true)), 1.0);
+        // Twice the noise floor -> (1/2)^2 = 0.25; ten times -> 0.01.
+        assert_close(
+            path_bridge_confidence(diag(0.20, 0.10, 100, 90, true)),
+            0.25,
+        );
+        assert_close(
+            path_bridge_confidence(diag(1.00, 0.10, 100, 90, true)),
+            0.01,
+        );
+        // Degenerate / non-finite readings disable the correction.
+        assert_eq!(path_bridge_confidence(diag(0.0, 0.1, 100, 90, true)), 0.0);
+        assert_eq!(path_bridge_confidence(diag(0.2, 0.0, 100, 90, true)), 0.0);
+        assert_eq!(
+            path_bridge_confidence(diag(f32::NAN, 0.1, 100, 90, true)),
+            0.0
+        );
+        assert_eq!(
+            path_bridge_confidence(diag(0.2, f32::INFINITY, 100, 90, true)),
+            0.0
+        );
+    }
+
+    /// Source contract for the path-trace bridge tuning (F-013-A, 2026-12-20). The visual
+    /// safety of the opt-in bridge lives in the shader, so pin the exact mechanisms here:
+    /// filtered per-cell target, edge rejection, agreement gate, gain cap, ramp and bound.
+    #[test]
+    fn path_bridge_shader_is_cell_filtered_gated_and_bounded() {
+        let source = include_str!("../../shaders/hlsl/nrc_gi.hlsl");
+        for marker in [
+            // u16 per-cell target buffer, written by NrcEmitGrid and read by both
+            // NrcTraceSamples and the Stage-D2 bridge correction.
+            "RWStructuredBuffer<float4> GridTarget : register(u16);",
+            "bool PathBridgeCellTarget(uint g, float3 Pc, float3 Nc, out float3 target)",
+            "GridTarget[g] = float4(0.0, 0.0, 0.0, 0.0);",
+            "bridgeValid = PathBridgeCellTarget(g, P, N, bridgeTarget);",
+            "const float4 cellTarget = GridTarget[g];",
+            "const float4 gt = GridTarget[g];",
+            // Coherent-footprint rejection: sky tap or off-plane tap drops the cell.
+            "if (IsSkyDepth(dq)) return false;",
+            "if (abs(dot(Pq - Pc, Nc)) / dist > tolD) return false;",
+            // Firefly clamp and single-tap outlier rejection.
+            "#define PATH_BRIDGE_TAP_CLAMP 8.0",
+            "if (maxL > 4.0 * others + 1.0) return false;",
+            // Agreement gate, gain cap, ramp and hard bound in the correction.
+            "const float3 rel = abs(predB - tgtB) / (tgtB + 0.05);",
+            "float3 agree = saturate(1.0 - rel);",
+            "const float gainB = clamp(gain, 0.0, 1.0);",
+            "float3 delta = (predB - tgtB) * agree * (gainB * mask * ramp);",
+            "const float3 bound = min(tgtB * 0.08 + 0.002, float3(0.05, 0.05, 0.05));",
+            "delta = clamp(delta, -bound, bound);",
+            "if (any(isnan(delta)) || any(isinf(delta)))",
+            "GiTex[px] = float4(delta, 1.0);",
+        ] {
+            assert!(source.contains(marker), "bridge source lost {marker:?}");
+        }
+        // The old centre-pixel target and the unbounded 0.75*path bound must be gone.
+        assert!(!source.contains("tgt = max(PathIndirect.Load"));
+        assert!(!source.contains("pathId * 0.75 + 0.02"));
+        // The signed correction is never pre-clamped to positive in the shader: the
+        // composite owns the sign (dropping the negative half would bias brightness).
+        assert!(!source.contains("delta = max(delta, 0.0);"));
+    }
+
+    #[test]
+    fn nrc_descriptor_layout_covers_the_bridge_target_uav() {
+        assert_eq!(NRC_SRV_COUNT, 4);
+        assert_eq!(NRC_UAV_COUNT, 17);
+        assert_eq!(NRC_DESCRIPTOR_COUNT, 21);
     }
 }

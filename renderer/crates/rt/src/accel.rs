@@ -35,6 +35,7 @@
 #![allow(unsafe_code)] // DXR-only buffer builds + barriers on the open list.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use redstone_diag::{Level, counter, diag, evidence};
 use redstone_gpu::Device;
@@ -57,6 +58,10 @@ use windows::Win32::Graphics::Direct3D12::{
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R32G32B32_FLOAT;
 use windows::core::Interface;
 
+use crate::hit_attributes::{
+    HIT_ATTRIBUTE_INSTANCE_BYTES, HIT_ATTRIBUTE_RECORD_BYTES, HitAttributeInstance,
+    HitAttributeSet, encode_instance_table,
+};
 use crate::raw::uav_barrier;
 use crate::scene::{
     CpuGeometry, FACE_STRIDE, RtKey, RtScene, SceneBounds, SceneError, SectionUpload,
@@ -90,6 +95,9 @@ struct GpuSection {
     ib: Buffer,
     blas: Buffer,
     triangles: u32,
+    /// The decoded hit-attribute sidecar this BLAS was built from. Kept beside the BLAS so every
+    /// later TLAS rebuild can upload the section's records without touching the CPU scene again.
+    attributes: Option<Arc<HitAttributeSet>>,
 }
 
 /// One TLAS slot family member (main or water).
@@ -100,6 +108,22 @@ struct TlasSlot {
     instances: Option<Buffer>,
     instance_capacity: usize,
     instance_count: u32,
+    /// Attribute records + instance table rewritten together with this slot's TLAS. Owned by the
+    /// slot, so they live exactly as long as the slot's instance buffer and TLAS generation.
+    hit_attributes: Option<TlasHitAttributes>,
+}
+
+/// One TLAS slot's hit-attribute snapshot: all records of the slot's instances concatenated in
+/// `InstanceID` order, plus the per-instance table that locates them.
+#[derive(Debug)]
+struct TlasHitAttributes {
+    data: Buffer,
+    data_capacity: u64,
+    data_bytes: u64,
+    instances: Buffer,
+    instance_capacity: usize,
+    instance_count: u32,
+    face_count: u32,
 }
 
 /// A resource set waiting for all three retire conditions.
@@ -183,6 +207,12 @@ pub struct AccelStats {
     pub decode_failures: u64,
     /// Uploads the scene decoder accepted.
     pub accepted: u64,
+    /// Instances covered by the active main+water hit-attribute snapshots.
+    pub hit_attribute_instances: u32,
+    /// Face records in the active main+water hit-attribute snapshots.
+    pub hit_attribute_faces: u64,
+    /// Record bytes in the active main+water hit-attribute snapshots.
+    pub hit_attribute_bytes: u64,
 }
 
 impl AccelStats {
@@ -238,6 +268,9 @@ pub enum AccelError {
         /// Section layer.
         layer: i32,
     },
+    /// The hit-attribute instance table or record stream exceeds its 32-bit GPU addressing.
+    #[error("RT hit attribute snapshots exceed 32-bit face addressing")]
+    HitAttributeOverflow,
 }
 
 /// A narrow borrowed view of the active TLAS (the manifest's `TlasRef`: W5's NRC may hold it, but
@@ -265,6 +298,90 @@ impl<'a> TlasRef<'a> {
     }
 }
 
+/// Descriptor-ready view of one active TLAS family's hit-attribute snapshot.
+///
+/// Bind [`Self::data_buffer`] as a structured/byte-address buffer (`HIT_ATTRIBUTE_RECORD_BYTES`
+/// = 112 B per record, [`Self::data_bytes`] bytes valid) and [`Self::instance_buffer`] as a
+/// structured buffer (`HIT_ATTRIBUTE_INSTANCE_BYTES` = 16 B per instance, [`Self::instance_count`]
+/// entries). The instance table is indexed by `InstanceID()` of the **same family** (main or
+/// water); each entry gives `first_face` and `face_count` into the data buffer. See
+/// [`crate::hit_attributes`] for the record layout and `PrimitiveIndex()` mapping.
+#[derive(Debug, Clone, Copy)]
+pub struct HitAttributeTableView<'a> {
+    data: &'a Buffer,
+    instances: &'a Buffer,
+    instance_count: u32,
+    face_count: u32,
+    data_bytes: u64,
+}
+
+impl<'a> HitAttributeTableView<'a> {
+    /// Bytes per face record (112).
+    pub const DATA_STRIDE: u64 = HIT_ATTRIBUTE_RECORD_BYTES as u64;
+    /// Bytes per instance-table entry (16).
+    pub const INSTANCE_STRIDE: u64 = HIT_ATTRIBUTE_INSTANCE_BYTES as u64;
+
+    const fn new(attributes: &TlasHitAttributes) -> HitAttributeTableView<'_> {
+        HitAttributeTableView {
+            data: &attributes.data,
+            instances: &attributes.instances,
+            instance_count: attributes.instance_count,
+            face_count: attributes.face_count,
+            data_bytes: attributes.data_bytes,
+        }
+    }
+
+    /// The buffer holding the concatenated 112 B face records (valid prefix: [`Self::data_bytes`]).
+    pub const fn data_buffer(&self) -> &'a Buffer {
+        self.data
+    }
+
+    /// The buffer holding one 16 B [`HitAttributeInstance`] per `InstanceID()`.
+    pub const fn instance_buffer(&self) -> &'a Buffer {
+        self.instances
+    }
+
+    /// Number of instance-table entries (equals the family's active instance count).
+    pub const fn instance_count(&self) -> u32 {
+        self.instance_count
+    }
+
+    /// Number of 112 B face records in the valid prefix of [`Self::data_buffer`].
+    pub const fn face_count(&self) -> u32 {
+        self.face_count
+    }
+
+    /// Valid byte length of the data buffer's record stream (`face_count * 112`).
+    pub const fn data_bytes(&self) -> u64 {
+        self.data_bytes
+    }
+
+    /// Valid byte length of the instance table (`instance_count * 16`).
+    pub const fn instance_bytes(&self) -> u64 {
+        self.instance_count as u64 * HIT_ATTRIBUTE_INSTANCE_BYTES as u64
+    }
+}
+
+/// The active hit-attribute snapshot of both TLAS families.
+///
+/// `main` and `water` are independent: each has its own `InstanceID` space and therefore its own
+/// instance table. A `None` family means no active TLAS (or an empty one); consumers keep their
+/// explicit block-material fallback when attributes are absent.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct HitAttributeBinding<'a> {
+    /// Active main TLAS snapshot (SOLID/CUTOUT, plus any future non-water instances).
+    pub main: Option<HitAttributeTableView<'a>>,
+    /// Active water TLAS snapshot (TRANSLUCENT layer).
+    pub water: Option<HitAttributeTableView<'a>>,
+}
+
+impl HitAttributeBinding<'_> {
+    /// Whether either family currently exposes an attribute snapshot.
+    pub const fn is_available(&self) -> bool {
+        self.main.is_some() || self.water.is_some()
+    }
+}
+
 /// The process's RT scene owner: CPU registry + GPU acceleration structures.
 #[derive(Debug, Default)]
 pub struct AccelScene {
@@ -282,6 +399,7 @@ pub struct AccelScene {
     tlas_failures: u64,
     water_tlas_failures: u64,
     logged_tlas_ready: bool,
+    logged_hit_attributes: bool,
     build_frames: u64,
     water_log_signature: Option<u32>,
 }
@@ -338,6 +456,7 @@ impl AccelScene {
             }
         }
         self.tlas_active = None;
+        self.water_tlas_active = None;
         self.tlas_dirty = true;
         self.tlas_serial += 1;
         counter!("rt.scene.reset").inc();
@@ -352,6 +471,19 @@ impl AccelScene {
             .values()
             .map(|section| u64::from(section.triangles))
             .sum();
+        let mut hit_attribute_instances = 0u32;
+        let mut hit_attribute_faces = 0u64;
+        let mut hit_attribute_bytes = 0u64;
+        for (family, active) in [
+            (&self.tlas, self.tlas_active),
+            (&self.water_tlas, self.water_tlas_active),
+        ] {
+            if let Some(attributes) = active.and_then(|slot| family[slot].hit_attributes.as_ref()) {
+                hit_attribute_instances += attributes.instance_count;
+                hit_attribute_faces += u64::from(attributes.face_count);
+                hit_attribute_bytes += attributes.data_bytes;
+            }
+        }
         AccelStats {
             nodes: scene.nodes,
             sections: scene.sections,
@@ -368,6 +500,9 @@ impl AccelScene {
             pending_frees: self.pending.len(),
             decode_failures: u64::from(scene.rejected),
             accepted: u64::from(scene.accepted),
+            hit_attribute_instances,
+            hit_attribute_faces,
+            hit_attribute_bytes,
         }
     }
 
@@ -391,6 +526,34 @@ impl AccelScene {
             buffer,
             instance_count: entry.instance_count,
         })
+    }
+
+    /// The active main/water hit-attribute snapshots the path-trace pipeline binds next.
+    ///
+    /// The returned views borrow this scene; their buffers are owned by the active TLAS slots and
+    /// are rewritten only when that slot is reused for a newer TLAS generation (the same 4-slot
+    /// rotation that protects the instance buffers and TLASes themselves). Dropping the returned
+    /// view does nothing; there is no per-dispatch allocation.
+    pub fn hit_attribute_binding(&self) -> HitAttributeBinding<'_> {
+        HitAttributeBinding {
+            main: self.tlas_active.and_then(|slot| {
+                self.tlas[slot]
+                    .hit_attributes
+                    .as_ref()
+                    .map(HitAttributeTableView::new)
+            }),
+            water: self.water_tlas_active.and_then(|slot| {
+                self.water_tlas[slot]
+                    .hit_attributes
+                    .as_ref()
+                    .map(HitAttributeTableView::new)
+            }),
+        }
+    }
+
+    /// The CPU hit-attribute sidecar of one registered section (decoded, never re-derived).
+    pub fn hit_attributes(&self, key: RtKey) -> Option<&HitAttributeSet> {
+        self.scene.hit_attributes(key)
     }
 
     /// World bounds of the built sections (`rtSceneBounds`).
@@ -556,6 +719,10 @@ impl AccelScene {
         key: RtKey,
         geometry: &CpuGeometry,
     ) -> Result<GpuSection, AccelError> {
+        let attributes = self
+            .scene
+            .get(key)
+            .and_then(|section| section.attributes.clone());
         let vertex_bytes = (geometry.positions.len() * BLAS_VERTEX_STRIDE as usize) as u64;
         let index_bytes = (geometry.indices.len() * std::mem::size_of::<u32>()) as u64;
         let mut vb = Buffer::create(
@@ -647,6 +814,7 @@ impl AccelScene {
             ib,
             blas,
             triangles: (geometry.indices.len() / 3) as u32,
+            attributes,
         })
     }
 
@@ -704,19 +872,38 @@ impl AccelScene {
                     (index as u32, origin, *address)
                 })
                 .collect();
-            let instances = self.tlas[slot].instances.as_mut().expect("instance buffer");
             {
-                let mut mapped = instances
-                    .map(MapAccess::Write, 0, instance_bytes as u64)
-                    .map_err(|source| AccelError::Upload {
-                        what: "instance",
-                        source,
-                    })?;
-                write_instance_descs(mapped.as_mut_slice(), &descriptors);
+                let instances = self.tlas[slot].instances.as_mut().expect("instance buffer");
+                {
+                    let mut mapped = instances
+                        .map(MapAccess::Write, 0, instance_bytes as u64)
+                        .map_err(|source| AccelError::Upload {
+                            what: "instance",
+                            source,
+                        })?;
+                    write_instance_descs(mapped.as_mut_slice(), &descriptors);
+                }
+                instances.unmap();
             }
-            instances.unmap();
+            // Upload the hit-attribute snapshot beside the instance descriptors. It is owned by
+            // this TLAS slot and rewritten only when this slot is reused for a newer generation.
+            upload_tlas_hit_attributes(
+                device,
+                &mut self.tlas[slot],
+                &mut self.pending,
+                self.tlas_serial,
+                &entries,
+                &self.gpu,
+            )?;
 
-            let inputs = tlas_inputs(instances.gpu_virtual_address(), instance_count);
+            let inputs = tlas_inputs(
+                self.tlas[slot]
+                    .instances
+                    .as_ref()
+                    .expect("instance buffer")
+                    .gpu_virtual_address(),
+                instance_count,
+            );
             let mut prebuild = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO::default();
             // SAFETY: the inputs point at the live instance buffer; `prebuild` is an out-struct.
             unsafe {
@@ -883,22 +1070,39 @@ impl AccelScene {
                     (index as u32, origin, *address)
                 })
                 .collect();
-            let instances = self.water_tlas[slot]
-                .instances
-                .as_mut()
-                .expect("water instance buffer");
             {
-                let mut mapped = instances
-                    .map(MapAccess::Write, 0, instance_bytes as u64)
-                    .map_err(|source| AccelError::Upload {
-                        what: "instance",
-                        source,
-                    })?;
-                write_instance_descs(mapped.as_mut_slice(), &descriptors);
+                let instances = self.water_tlas[slot]
+                    .instances
+                    .as_mut()
+                    .expect("water instance buffer");
+                {
+                    let mut mapped = instances
+                        .map(MapAccess::Write, 0, instance_bytes as u64)
+                        .map_err(|source| AccelError::Upload {
+                            what: "instance",
+                            source,
+                        })?;
+                    write_instance_descs(mapped.as_mut_slice(), &descriptors);
+                }
+                instances.unmap();
             }
-            instances.unmap();
+            upload_tlas_hit_attributes(
+                device,
+                &mut self.water_tlas[slot],
+                &mut self.pending,
+                self.tlas_serial,
+                &entries,
+                &self.gpu,
+            )?;
 
-            let inputs = tlas_inputs(instances.gpu_virtual_address(), instance_count);
+            let inputs = tlas_inputs(
+                self.water_tlas[slot]
+                    .instances
+                    .as_ref()
+                    .expect("water instance buffer")
+                    .gpu_virtual_address(),
+                instance_count,
+            );
             let mut prebuild = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO::default();
             // SAFETY: as for the main TLAS query.
             unsafe {
@@ -1108,7 +1312,220 @@ impl AccelScene {
                 stats.sections, stats.tlas_failures
             ));
         }
+        if !self.logged_hit_attributes {
+            let uploaded = {
+                let binding = self.hit_attribute_binding();
+                binding
+                    .main
+                    .map(|snapshot| ("main", snapshot))
+                    .or_else(|| binding.water.map(|snapshot| ("water", snapshot)))
+                    .filter(|(_, snapshot)| snapshot.face_count() > 0)
+                    .map(|(family, snapshot)| {
+                        format!(
+                            "[rt-hit-attr] uploaded: family={family} instances={} faces={} \
+                             bytes={} recordStride={} instanceStride={}",
+                            snapshot.instance_count(),
+                            snapshot.face_count(),
+                            snapshot.data_bytes(),
+                            HitAttributeTableView::DATA_STRIDE,
+                            HitAttributeTableView::INSTANCE_STRIDE
+                        )
+                    })
+            };
+            if let Some(line) = uploaded {
+                self.logged_hit_attributes = true;
+                evidence(line);
+            }
+        }
     }
+}
+
+/// Build the per-instance table for one TLAS rebuild and return the total face count.
+///
+/// Entries follow the caller's sorted instance order, so table index == `InstanceID()`.
+/// An instance without a sidecar gets `face_count == 0` (explicit "attributes absent").
+fn build_hit_attribute_table(
+    attribute_sets: &[Option<Arc<HitAttributeSet>>],
+) -> Result<(Vec<HitAttributeInstance>, u64), AccelError> {
+    let mut table = Vec::with_capacity(attribute_sets.len());
+    let mut first_face = 0u64;
+    for set in attribute_sets {
+        let face_count = set.as_ref().map_or(0usize, |set| set.len());
+        let face_count = u32::try_from(face_count).map_err(|_| AccelError::HitAttributeOverflow)?;
+        table.push(HitAttributeInstance::new(
+            u32::try_from(first_face).map_err(|_| AccelError::HitAttributeOverflow)?,
+            face_count,
+        ));
+        first_face = first_face
+            .checked_add(u64::from(face_count))
+            .ok_or(AccelError::HitAttributeOverflow)?;
+    }
+    if first_face > u64::from(u32::MAX) {
+        return Err(AccelError::HitAttributeOverflow);
+    }
+    Ok((table, first_face))
+}
+
+/// Ensure the slot owns attribute buffers large enough for `data_bytes` records and
+/// `instance_count` table entries. Grown buffers replace the old ones through the retire gate.
+fn ensure_tlas_hit_attribute_storage(
+    device: &Device,
+    slot: &mut TlasSlot,
+    pending: &mut Vec<PendingFree>,
+    tlas_serial: u64,
+    data_bytes: u64,
+    instance_count: usize,
+) -> Result<(), AccelError> {
+    const MIN_DATA_CAPACITY: u64 = 4096;
+    const MIN_INSTANCE_CAPACITY: usize = 16;
+
+    fn grown_capacity(current: u64, minimum: u64, needed: u64) -> u64 {
+        let mut capacity = current.max(minimum);
+        while capacity < needed {
+            capacity = capacity.saturating_mul(2);
+        }
+        capacity
+    }
+
+    if slot.hit_attributes.is_none() {
+        let data_capacity = grown_capacity(0, MIN_DATA_CAPACITY, data_bytes);
+        let instance_capacity =
+            grown_capacity(0, MIN_INSTANCE_CAPACITY as u64, instance_count as u64) as usize;
+        let data = Buffer::create(
+            device,
+            BufferUsage::UPLOAD,
+            BufferDescription::for_buffer(RAW_BUFFER_STRIDE, data_capacity)?,
+        )?;
+        let instances = Buffer::create(
+            device,
+            BufferUsage::UPLOAD,
+            BufferDescription::for_buffer(
+                HIT_ATTRIBUTE_INSTANCE_BYTES as u32,
+                instance_capacity as u64 * HIT_ATTRIBUTE_INSTANCE_BYTES as u64,
+            )?,
+        )?;
+        slot.hit_attributes = Some(TlasHitAttributes {
+            data,
+            data_capacity,
+            data_bytes: 0,
+            instances,
+            instance_capacity,
+            instance_count: 0,
+            face_count: 0,
+        });
+    }
+    let attributes = slot
+        .hit_attributes
+        .as_mut()
+        .expect("hit attribute storage was just created");
+    if attributes.data_capacity < data_bytes {
+        let capacity = grown_capacity(attributes.data_capacity, MIN_DATA_CAPACITY, data_bytes);
+        let data = Buffer::create(
+            device,
+            BufferUsage::UPLOAD,
+            BufferDescription::for_buffer(RAW_BUFFER_STRIDE, capacity)?,
+        )?;
+        let previous = std::mem::replace(&mut attributes.data, data);
+        attributes.data_capacity = capacity;
+        pending.push(PendingFree {
+            buffers: vec![previous],
+            frames_left: PENDING_FREE_FRAMES,
+            tlas_serial,
+        });
+    }
+    if attributes.instance_capacity < instance_count {
+        let capacity = grown_capacity(
+            attributes.instance_capacity as u64,
+            MIN_INSTANCE_CAPACITY as u64,
+            instance_count as u64,
+        ) as usize;
+        let instances = Buffer::create(
+            device,
+            BufferUsage::UPLOAD,
+            BufferDescription::for_buffer(
+                HIT_ATTRIBUTE_INSTANCE_BYTES as u32,
+                capacity as u64 * HIT_ATTRIBUTE_INSTANCE_BYTES as u64,
+            )?,
+        )?;
+        let previous = std::mem::replace(&mut attributes.instances, instances);
+        attributes.instance_capacity = capacity;
+        pending.push(PendingFree {
+            buffers: vec![previous],
+            frames_left: PENDING_FREE_FRAMES,
+            tlas_serial,
+        });
+    }
+    attributes.data_bytes = data_bytes;
+    attributes.instance_count =
+        u32::try_from(instance_count).map_err(|_| AccelError::HitAttributeOverflow)?;
+    attributes.face_count = u32::try_from(data_bytes / HIT_ATTRIBUTE_RECORD_BYTES as u64)
+        .map_err(|_| AccelError::HitAttributeOverflow)?;
+    Ok(())
+}
+
+/// Upload one TLAS slot's hit-attribute snapshot (record stream + instance table).
+fn upload_tlas_hit_attributes(
+    device: &Device,
+    slot: &mut TlasSlot,
+    pending: &mut Vec<PendingFree>,
+    tlas_serial: u64,
+    entries: &[(RtKey, u64)],
+    gpu: &HashMap<RtKey, GpuSection>,
+) -> Result<u64, AccelError> {
+    let attribute_sets: Vec<Option<Arc<HitAttributeSet>>> = entries
+        .iter()
+        .map(|(key, _)| gpu.get(key).and_then(|section| section.attributes.clone()))
+        .collect();
+    let (instance_table, total_faces) = build_hit_attribute_table(&attribute_sets)?;
+    let total_bytes = total_faces
+        .checked_mul(HIT_ATTRIBUTE_RECORD_BYTES as u64)
+        .ok_or(AccelError::HitAttributeOverflow)?;
+    ensure_tlas_hit_attribute_storage(
+        device,
+        slot,
+        pending,
+        tlas_serial,
+        total_bytes,
+        instance_table.len(),
+    )?;
+    let attributes = slot
+        .hit_attributes
+        .as_mut()
+        .expect("hit attribute storage was just ensured");
+    let data_bytes = attributes.data_bytes;
+    if data_bytes > 0 {
+        {
+            let mut mapped = attributes
+                .data
+                .map(MapAccess::Write, 0, data_bytes)
+                .map_err(|source| AccelError::Upload {
+                    what: "hit-attribute",
+                    source,
+                })?;
+            let out = mapped.as_mut_slice();
+            let mut offset = 0usize;
+            for set in attribute_sets.iter().flatten() {
+                let end = offset + set.byte_len();
+                set.write_bytes(&mut out[offset..end]);
+                offset = end;
+            }
+            debug_assert_eq!(offset, out.len());
+        }
+        attributes.data.unmap();
+    }
+    {
+        let instance_bytes = instance_table.len() * HIT_ATTRIBUTE_INSTANCE_BYTES;
+        let mut mapped = attributes
+            .instances
+            .map(MapAccess::Write, 0, instance_bytes as u64)
+            .map_err(|source| AccelError::Upload {
+                what: "hit-attribute-instance",
+                source,
+            })?;
+        encode_instance_table(&instance_table, mapped.as_mut_slice());
+    }
+    attributes.instances.unmap();
+    Ok(total_faces)
 }
 
 /// Six `float3` positions as little-endian bytes.
@@ -1392,6 +1809,79 @@ mod tests {
         assert!(!RtKey::new(1, 0).is_water());
         assert!(!RtKey::new(1, 1).is_water());
         assert!(RtKey::new(1, 2).is_water());
+    }
+
+    #[test]
+    fn hit_attribute_snapshot_views_are_absent_until_a_gpu_tlas_exists() {
+        let bytes = synthetic_section(3);
+        let key = RtKey::new(5, 0);
+        let mut scene = AccelScene::new();
+        let binding = scene.hit_attribute_binding();
+        assert!(binding.main.is_none());
+        assert!(binding.water.is_none());
+        assert!(!binding.is_available());
+
+        // CPU upload decodes the sidecar immediately; the GPU snapshot only exists after a build.
+        scene.update_section(upload(key, &bytes)).expect("upload");
+        let attributes = scene.hit_attributes(key).expect("CPU sidecar after upload");
+        assert_eq!(attributes.len(), 3);
+        assert_eq!(attributes.triangle_count(), 6);
+        let binding = scene.hit_attribute_binding();
+        assert!(binding.main.is_none());
+        assert!(binding.water.is_none());
+        assert_eq!(scene.stats().hit_attribute_faces, 0);
+        assert_eq!(scene.stats().hit_attribute_instances, 0);
+        assert_eq!(scene.stats().hit_attribute_bytes, 0);
+
+        assert!(scene.remove_section(5));
+        assert!(scene.hit_attributes(key).is_none());
+        scene.reset();
+        assert!(scene.hit_attribute_binding().main.is_none());
+        assert!(scene.hit_attribute_binding().water.is_none());
+    }
+
+    #[test]
+    fn hit_attribute_table_offsets_follow_instance_order_and_mark_absent_sets() {
+        use crate::hit_attributes::FaceAttributes;
+
+        let face = FaceAttributes {
+            uv: [[0.0, 0.0]; 4],
+            lightmap: [[0.0, 0.0]; 4],
+            brightness: [1.0; 4],
+            rgb: [1.0, 0.5, 0.25],
+            normal: [0.0, 1.0, 0.0],
+        };
+        let two = Arc::new(HitAttributeSet::from_faces(vec![face, face]));
+        let three = Arc::new(HitAttributeSet::from_faces(vec![face, face, face]));
+        let (table, total_faces) =
+            build_hit_attribute_table(&[Some(two), None, Some(three)]).expect("table");
+        assert_eq!(total_faces, 5);
+        assert_eq!(
+            table,
+            vec![
+                HitAttributeInstance::new(0, 2),
+                HitAttributeInstance::new(2, 0),
+                HitAttributeInstance::new(2, 3),
+            ]
+        );
+        let (empty, total) = build_hit_attribute_table(&[]).expect("empty table");
+        assert!(empty.is_empty());
+        assert_eq!(total, 0);
+    }
+
+    #[test]
+    fn reset_drops_both_tlas_families() {
+        let mut scene = AccelScene::new();
+        scene.tlas_active = Some(0);
+        scene.water_tlas_active = Some(0);
+        scene.reset();
+        assert!(scene.tlas_active.is_none());
+        assert!(
+            scene.water_tlas_active.is_none(),
+            "reset must not leave a water TLAS (or its attribute snapshot) active"
+        );
+        assert!(scene.hit_attribute_binding().main.is_none());
+        assert!(scene.hit_attribute_binding().water.is_none());
     }
 
     /// A synthetic packed section with `faces` records + one palette entry (the same shape the

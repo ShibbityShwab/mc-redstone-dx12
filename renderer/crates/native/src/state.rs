@@ -1906,6 +1906,19 @@ impl Session {
 // Bridge
 // ---------------------------------------------------------------------------
 
+/// The path tracer's indirect-diffuse target recorded by the last successful
+/// `dx12RtDispatchPathTrace`, consumed by the next `dx12NrcFrame` on the same command list.
+///
+/// This is the hand-off for the F-013-A path-trace -> Radiance Caching bridge without adding a
+/// JNI export: the driver already passes the signal's texture handle to the path-trace dispatch
+/// and calls `dx12NrcFrame` right after it on the same render frame.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct PathTraceIndirectSource {
+    pub(crate) handle: u64,
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+}
+
 /// The mutable process-wide state every export touches.
 #[derive(Default)]
 pub(crate) struct Bridge {
@@ -1974,6 +1987,12 @@ pub(crate) struct Bridge {
     radiance_cache_ensure_error: Option<String>,
     /// One-shot evidence that `dx12NrcFrame` is deferred in this milestone.
     radiance_cache_frame_logged: bool,
+    /// Path-trace indirect-diffuse signal of the frame just dispatched, if any. Set by a
+    /// successful `dx12RtDispatchPathTrace`, consumed (`take`) by the next `dx12NrcFrame`, and
+    /// cleared by any new path-trace dispatch so the hybrid route can never read a stale target.
+    path_trace_indirect: Option<PathTraceIndirectSource>,
+    /// One-shot evidence that a live NRC frame consumed the path-trace indirect bridge.
+    path_trace_bridge_logged: bool,
     /// The surface currently presenting through the FFX-created FI swapchain.
     ///
     /// Only one surface can own the (single) FG swapchain/context pair. Cleared when the surface is
@@ -2566,6 +2585,8 @@ impl Bridge {
         }
         self.radiance_cache.shutdown();
         self.radiance_cache_frame_logged = false;
+        self.path_trace_indirect = None;
+        self.path_trace_bridge_logged = false;
         self.radiance_cache_ensure_error = None;
     }
 
@@ -2611,8 +2632,12 @@ impl Bridge {
             encoders,
             radiance_cache,
             radiance_cache_ensure_error,
+            path_trace_indirect,
+            path_trace_bridge_logged,
             ..
         } = self;
+        // Consume the path-trace hand-off: it is valid for exactly this NRC frame.
+        let path_trace_source = path_trace_indirect.take();
         let Some(session) = session.as_mut() else {
             return note_nrc_frame_failure(radiance_cache_ensure_error, "no D3D12 device session");
         };
@@ -2661,6 +2686,40 @@ impl Bridge {
                 return note_nrc_frame_failure(radiance_cache_ensure_error, &error.to_string());
             }
         };
+        // Path-trace bridge (F-013-A): when this frame follows a successful path-trace dispatch,
+        // hand the path-traced indirect-diffuse target to NRC as its training target and
+        // correction source. Resolution is best-effort: a stale/destroyed target or a size
+        // mismatch disables the bridge for this frame (hybrid/existing targets are not used,
+        // because NrcGiModulate's bridge branch is only active when the input is present).
+        let path_indirect = path_trace_source.and_then(|source| {
+            if source.width != width as u32 || source.height != height as u32 {
+                evidence(format!(
+                    "[dx12-nrc-gi] path-trace bridge skipped: signal is {}x{}, NRC frame is \
+                     {width}x{height}",
+                    source.width, source.height
+                ));
+                return None;
+            }
+            match texture_object(objects, source.handle, "dx12NrcFrame pathIndirect") {
+                Ok(texture) => Some(texture),
+                Err(error) => {
+                    evidence(format!(
+                        "[dx12-nrc-gi] path-trace bridge skipped: indirect target unavailable \
+                         ({error})"
+                    ));
+                    None
+                }
+            }
+        });
+        if path_indirect.is_some() {
+            if !*path_trace_bridge_logged {
+                *path_trace_bridge_logged = true;
+                evidence(
+                    "[dx12-nrc-gi] path-trace bridge armed: NRC receives the path-traced indirect \
+                     diffuse signal (training targets + additive correction)",
+                );
+            }
+        }
         // The shared motion pulse for the NRC stage (`ngxDlssMotionTakeReset(NGX_MOTION_STAGE_NRC)`).
         // The capture computed the metric from the exact matrices the MV shader used this frame;
         // NRC only acts on the pulse together with a real camera translation (the frozen
@@ -2672,6 +2731,7 @@ impl Bridge {
             prediction,
             composite,
             scene_color,
+            path_indirect,
             tlas_gpu_va,
             scene_bounds,
             motion_reset,
@@ -3767,8 +3827,12 @@ impl Bridge {
             rayregen_path_trace,
             last_denoise_camera,
             last_denoise_jitter,
+            path_trace_indirect,
             ..
         } = self;
+        // Any new path-trace dispatch invalidates the previous frame's bridge source; only a
+        // successful dispatch below re-arms it for the NRC frame that follows.
+        *path_trace_indirect = None;
         let session = session.as_mut().ok_or(BridgeError::NotInitialized)?;
         if !ensure_path_trace_pipeline(session)? {
             return Ok(false);
@@ -3846,11 +3910,16 @@ impl Bridge {
             direct_specular,
             indirect_specular,
         };
+        // Bind the active TLAS slot's per-face hit-attribute snapshots (main + water) for this
+        // dispatch. The views borrow `rt` for the duration of the call and are rewritten only when
+        // a newer TLAS generation reuses its slot (the existing 4-slot rotation).
+        let hit_attributes = rt.hit_attribute_binding();
         match redstone_rt::path_trace::dispatch(
             device,
             &mut encoder.context,
             pipeline,
             rt,
+            hit_attributes,
             targets,
             uniforms,
             uniform_offset,
@@ -4010,6 +4079,11 @@ impl Bridge {
                         }
                     }
                 }
+                *path_trace_indirect = Some(PathTraceIndirectSource {
+                    handle: indirect_diffuse_texture,
+                    width,
+                    height,
+                });
                 Ok(true)
             }
             Err(error) => {

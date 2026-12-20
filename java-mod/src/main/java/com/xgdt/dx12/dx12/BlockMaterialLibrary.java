@@ -474,8 +474,19 @@ public final class BlockMaterialLibrary {
         return String.format(Locale.ROOT, "%.2f", v);
     }
 
-    /** True when the owner enabled the feature that consumes the library. */
+    /**
+     * True when any feature that consumes the material table/grids is enabled: rtx_lights,
+     * rt_lighting, or the opt-in path tracer (which needs glass/water classification and
+     * material lookup even when both legacy light keys are off).
+     */
+    public static boolean materialsWanted(int rtxLights, int rtLighting, int rtPathTrace) {
+        return rtxLights == 1 || rtLighting == 1 || rtPathTrace == 1;
+    }
+
+    /** True when the owner enabled a feature that consumes the library. */
     public static boolean enabled() {
-        return Dx12Config.getInstance().getRtxLights() == 1;
+        Dx12Config config = Dx12Config.getInstance();
+        return materialsWanted(config.getRtxLights(), config.getRtLighting(),
+            config.getRtPathTrace());
     }
 }

@@ -36,8 +36,9 @@ use redstone_shaders::{ShaderId, SunConeDefines};
 use windows::Win32::Graphics::Direct3D::ID3DBlob;
 use windows::Win32::Graphics::Direct3D12::{
     D3D_ROOT_SIGNATURE_VERSION_1_0, D3D12_DESCRIPTOR_RANGE, D3D12_DESCRIPTOR_RANGE_TYPE_SRV,
-    D3D12_DESCRIPTOR_RANGE_TYPE_UAV, D3D12_ROOT_DESCRIPTOR, D3D12_ROOT_DESCRIPTOR_TABLE,
-    D3D12_ROOT_PARAMETER, D3D12_ROOT_PARAMETER_0, D3D12_ROOT_PARAMETER_TYPE_CBV,
+    D3D12_DESCRIPTOR_RANGE_TYPE_UAV, D3D12_ROOT_CONSTANTS, D3D12_ROOT_DESCRIPTOR,
+    D3D12_ROOT_DESCRIPTOR_TABLE, D3D12_ROOT_PARAMETER, D3D12_ROOT_PARAMETER_0,
+    D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS, D3D12_ROOT_PARAMETER_TYPE_CBV,
     D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE, D3D12_ROOT_SIGNATURE_DESC,
     D3D12_ROOT_SIGNATURE_FLAG_NONE, D3D12_SHADER_VISIBILITY_ALL, D3D12SerializeRootSignature,
     ID3D12RootSignature, ID3D12StateObject,
@@ -62,10 +63,30 @@ pub const RADIANCE_DESCRIPTORS: u32 = 6;
 pub const REFLECTION_DESCRIPTORS: u32 = 5;
 /// Surface class: descriptors per set (`t0` depth, `t1` main TLAS, `t2` water TLAS, `u0` class).
 pub const SURFACE_CLASS_DESCRIPTORS: u32 = 4;
-/// Path-tracing prototype: descriptors per set (`t0` main TLAS, `t1` water TLAS, `t2` proxy
-/// materials, `t3,t4` lights/grid, `t5` packed LabPBR material lookup buffer, `u0..u3`
-/// direct/indirect diffuse + direct/indirect specular).
-pub const PATH_TRACE_DESCRIPTORS: u32 = 11;
+/// Path-tracing prototype SRVs (`t0` main TLAS, `t1` water TLAS, `t2` proxy materials,
+/// `t3,t4` lights/grid, `t5` packed LabPBR material lookup buffer, `t6` entity proxies,
+/// `t7,t8` main hit-attribute records/instance table, `t9,t10` water hit-attribute
+/// records/instance table).
+pub const PATH_TRACE_SRV_COUNT: u32 = 11;
+/// First descriptor slot of the four path-trace signal UAVs (`u0..u3`).
+pub const PATH_TRACE_UAV_BASE: u32 = PATH_TRACE_SRV_COUNT;
+/// Descriptor slots of the path-trace hit-attribute SRV pair per TLAS family. The slot index in
+/// one descriptor set equals the HLSL shader register (`t7..t10`).
+pub const PATH_TRACE_MAIN_ATTRIBUTE_DATA: u32 = 7;
+/// Main hit-attribute instance table (`t8`).
+pub const PATH_TRACE_MAIN_ATTRIBUTE_INSTANCES: u32 = 8;
+/// Water hit-attribute record stream (`t9`).
+pub const PATH_TRACE_WATER_ATTRIBUTE_DATA: u32 = 9;
+/// Water hit-attribute instance table (`t10`).
+pub const PATH_TRACE_WATER_ATTRIBUTE_INSTANCES: u32 = 10;
+/// Path-tracing prototype: descriptors per set (11 SRVs `t0..t10` + 4 UAVs `u0..u3`).
+pub const PATH_TRACE_DESCRIPTORS: u32 = PATH_TRACE_UAV_BASE + 4;
+/// Bytes per path-trace hit-attribute record (mirrors `HIT_ATTRIBUTE_RECORD_BYTES`).
+pub const PATH_TRACE_ATTRIBUTE_RECORD_STRIDE: u32 =
+    crate::hit_attributes::HIT_ATTRIBUTE_RECORD_BYTES as u32;
+/// Bytes per path-trace hit-attribute instance-table entry.
+pub const PATH_TRACE_ATTRIBUTE_INSTANCE_STRIDE: u32 =
+    crate::hit_attributes::HIT_ATTRIBUTE_INSTANCE_BYTES as u32;
 
 /// The authored mask's payload (`struct ShadowPayload { float visible; }`).
 pub const MASK_PAYLOAD_BYTES: u32 = 4;
@@ -75,8 +96,9 @@ pub const RADIANCE_PAYLOAD_BYTES: u32 = 4;
 pub const REFLECTION_PAYLOAD_BYTES: u32 = 8;
 /// The surface-class payload (`struct SurfaceClassPayload { float hit; }`).
 pub const SURFACE_CLASS_PAYLOAD_BYTES: u32 = 4;
-/// The path-tracing payload (`struct PathPayload { uint instance; float t; }`).
-pub const PATH_TRACE_PAYLOAD_BYTES: u32 = 8;
+/// The path-tracing payload: `instance_plus_one`, `primitive_index`, `barycentrics.xy`, `t`,
+/// reserved (24 bytes, inside DXR's 32-byte payload budget).
+pub const PATH_TRACE_PAYLOAD_BYTES: u32 = 24;
 /// `BuiltInTriangleIntersectionAttributes` (two floats).
 pub const ATTRIBUTE_BYTES: u32 = 8;
 
@@ -142,10 +164,15 @@ pub const SURFACE_CLASS_ROOT_OUTPUT: u32 = 4;
 /// Path-trace `b0` (`PathTraceConstants`).
 pub const PATH_TRACE_ROOT_UNIFORMS: u32 = 0;
 /// Path-trace `t0..t6` (main TLAS, water TLAS, proxy materials, light data, light grid, LabPBR
-/// material data, scoped dynamic entity/particle proxies).
+/// material data, scoped dynamic entity/particle proxies) plus `t7..t10` (main/water
+/// hit-attribute record stream and instance table SRVs).
 pub const PATH_TRACE_ROOT_SRVS: u32 = 1;
 /// Path-trace `u0..u3` (direct diffuse, indirect diffuse, direct specular, indirect specular).
 pub const PATH_TRACE_ROOT_UAVS: u32 = 2;
+/// Path-trace root constants `b1` (`uint2`: main and water hit-attribute instance counts).
+pub const PATH_TRACE_ROOT_ATTRIBUTE_COUNTS: u32 = 3;
+/// DWORDs in the path-trace root-constant block (`uint2` = main count, water count).
+pub const PATH_TRACE_ATTRIBUTE_COUNT_DWORDS: u32 = 2;
 
 /// Maximum per-instance proxy materials the prototype's fixed upload buffer can carry.
 pub const PATH_TRACE_MATERIAL_CAPACITY: usize = 4096;
@@ -167,6 +194,194 @@ pub const ENTITY_BOX_BUFFER_FLOATS: usize =
     4 + ENTITY_BOX_CAPACITY as usize * ENTITY_BOX_FLOATS as usize;
 /// Bytes of the entity proxy buffer bound at `t6`.
 pub const ENTITY_BOX_BUFFER_BYTES: u64 = ENTITY_BOX_BUFFER_FLOATS as u64 * 4;
+/// Persistent buffers cycled by the path-trace LabPBR lookup ring.
+///
+/// A revision change rotates to the next slot instead of replacing one shared buffer. A slot is
+/// only rewritten after its recorded retire fence has completed, so an earlier frame's
+/// `DispatchRays` can still read the slot (and its descriptor-set SRV) it was recorded against
+/// while the next revision is uploaded.
+pub const PATH_TRACE_MATERIAL_RING: usize = 3;
+/// Bound on the per-slot fence wait before a ring slot is rewritten (never a full-queue drain).
+/// A timeout leaves the previous snapshot active and returns an error to the caller.
+pub const PATH_TRACE_MATERIAL_RING_WAIT: std::time::Duration =
+    std::time::Duration::from_millis(250);
+
+/// Per-slot bookkeeping of the path-trace material upload ring.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct MaterialUploadSlotState {
+    /// Allocated buffer capacity in `u32` words.
+    capacity_words: usize,
+    /// Device queue-fence value that must complete before this slot can be rewritten.
+    retire_fence: u64,
+}
+
+/// The decision for one material-snapshot upload, computed without touching the GPU.
+///
+/// [`MaterialUploadRingState::commit_upload`] applies it only after the wait, optional growth and
+/// the mapped write have succeeded, so a failed upload leaves the previous snapshot active.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MaterialUploadPlan {
+    /// Ring slot to write.
+    pub slot: usize,
+    /// Fence value to wait for before touching the slot (0 = never used).
+    pub wait_fence: u64,
+    /// New capacity in words when the slot's buffer must be replaced.
+    pub grow_to_words: Option<usize>,
+    /// Queue-fence value recorded for every slot that is no longer active.
+    pub retire_fence: u64,
+}
+
+/// Pure CPU bookkeeping for the path-trace material upload ring.
+///
+/// The GPU buffers live in [`PathTracePipeline`]; this type owns the rotation, the retire-fence
+/// bookkeeping and the content key (revision + packed word count), and is unit-tested without a
+/// device. The correctness argument for the fence values:
+///
+/// * an upload rotates from the active slot to the next slot; it waits only for the fence
+///   recorded when that next slot was last rotated away from, never the whole queue;
+/// * at commit, the slot being rotated away from records `retire = max(retire, next_value)`.
+///   With a three-slot ring it is reused only after two further uploads, so a wait on its retire
+///   fence is two submissions old rather than the newest submission (never a queue drain);
+/// * this relies on the renderer's recording order: a frame's `DispatchRays` is submitted before
+///   the next frame's upload runs (one open path-trace dispatch per recorded frame). Under that
+///   invariant `next_value` at the switch covers every submission that read the old slot;
+/// * unpublished slots (a fresh ring, or the empty header) never record or require a wait;
+/// * a cleared store stops binding ring slots and returns the zeroed header buffer, so clearing
+///   needs no wait and no allocation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MaterialUploadRingState {
+    active: usize,
+    slots: [MaterialUploadSlotState; PATH_TRACE_MATERIAL_RING],
+    /// Whether a slot has ever been bound by a committed upload.
+    published: [bool; PATH_TRACE_MATERIAL_RING],
+    has_data: bool,
+    revision: u64,
+    words: usize,
+    uploads: u64,
+    clears: u64,
+}
+
+impl Default for MaterialUploadRingState {
+    fn default() -> Self {
+        Self {
+            // The first upload rotates to slot 0.
+            active: PATH_TRACE_MATERIAL_RING - 1,
+            slots: [MaterialUploadSlotState {
+                capacity_words: PATH_TRACE_MATERIAL_HEADER_WORDS,
+                retire_fence: 0,
+            }; PATH_TRACE_MATERIAL_RING],
+            published: [false; PATH_TRACE_MATERIAL_RING],
+            has_data: false,
+            revision: 0,
+            words: 0,
+            uploads: 0,
+            clears: 0,
+        }
+    }
+}
+
+impl MaterialUploadRingState {
+    /// A fresh ring whose slots hold the zeroed header-sized buffers.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The slot currently bound by [`PathTracePipeline::material_data`].
+    pub const fn active_slot(&self) -> usize {
+        self.active
+    }
+
+    /// Whether a ring slot (rather than the zeroed empty header) is currently bound.
+    pub const fn has_data(&self) -> bool {
+        self.has_data
+    }
+
+    /// Revision of the snapshot last committed to the ring.
+    pub const fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// Packed word count of the snapshot last committed to the ring.
+    pub const fn words(&self) -> usize {
+        self.words
+    }
+
+    /// Allocated capacity of a slot in `u32` words.
+    pub fn slot_capacity_words(&self, slot: usize) -> usize {
+        self.slots[slot % PATH_TRACE_MATERIAL_RING].capacity_words
+    }
+
+    /// Retire fence currently recorded for a slot.
+    pub fn slot_retire_fence(&self, slot: usize) -> u64 {
+        self.slots[slot % PATH_TRACE_MATERIAL_RING].retire_fence
+    }
+
+    /// Number of commits so far.
+    pub const fn upload_count(&self) -> u64 {
+        self.uploads
+    }
+
+    /// Number of clear transitions so far.
+    pub const fn clear_count(&self) -> u64 {
+        self.clears
+    }
+
+    /// Whether a usable snapshot with this revision and packed size must be uploaded.
+    pub const fn needs_upload(&self, revision: u64, words: usize) -> bool {
+        !self.has_data || self.revision != revision || self.words != words
+    }
+
+    /// Plan the next upload: rotate to the next slot, report the fence to wait for and the
+    /// capacity to grow to (at most doubling, or the required size when that is larger).
+    ///
+    /// Pure: does not change the ring. Call [`Self::commit_upload`] after the write succeeds.
+    pub fn plan_upload(&self, next_fence_value: u64, required_words: usize) -> MaterialUploadPlan {
+        let slot = (self.active + 1) % PATH_TRACE_MATERIAL_RING;
+        let capacity_words = self.slots[slot].capacity_words;
+        let grow_to_words = (capacity_words < required_words)
+            .then(|| required_words.max(capacity_words.max(PATH_TRACE_MATERIAL_HEADER_WORDS) * 2));
+        MaterialUploadPlan {
+            slot,
+            wait_fence: self.slots[slot].retire_fence,
+            grow_to_words,
+            retire_fence: next_fence_value,
+        }
+    }
+
+    /// Apply a successful upload. The slot being rotated away from records `retire_fence` (when
+    /// it was ever published), so it cannot be reused while a frame that could have read it is
+    /// still in flight.
+    pub fn commit_upload(&mut self, plan: MaterialUploadPlan, revision: u64, words: usize) {
+        if self.published[self.active] {
+            let old = &mut self.slots[self.active];
+            old.retire_fence = old.retire_fence.max(plan.retire_fence);
+        }
+        self.published[plan.slot] = true;
+        let slot = &mut self.slots[plan.slot];
+        if let Some(capacity) = plan.grow_to_words {
+            slot.capacity_words = capacity;
+        }
+        slot.capacity_words = slot.capacity_words.max(words);
+        self.active = plan.slot;
+        self.has_data = true;
+        self.revision = revision;
+        self.words = words;
+        self.uploads = self.uploads.saturating_add(1);
+    }
+
+    /// Drop the bound snapshot (the zeroed empty header is bound from now on). Returns whether
+    /// anything changed; never waits and never allocates.
+    pub fn clear(&mut self) -> bool {
+        if !self.has_data {
+            return false;
+        }
+        self.has_data = false;
+        self.revision = 0;
+        self.words = 0;
+        self.clears = self.clears.saturating_add(1);
+        true
+    }
+}
 
 /// `rt_sun_angle` / `rt_samples`, clamped exactly like the oracle's `clampSunCone`.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -331,6 +546,8 @@ const UAV: windows::Win32::Graphics::Direct3D12::D3D12_DESCRIPTOR_RANGE_TYPE =
 enum ParamSpec {
     /// A root CBV (`SetComputeRootConstantBufferView`).
     Cbv(u32),
+    /// Root 32-bit constants (`SetComputeRoot32BitConstants`), register and DWORD count.
+    Constants { register: u32, count: u32 },
     /// A descriptor table.
     Table(&'static [RangeSpec]),
 }
@@ -431,13 +648,17 @@ const PATH_TRACE_PARAMS: &[ParamSpec] = &[
     ParamSpec::Table(&[RangeSpec {
         kind: SRV,
         base_register: 0,
-        count: 7,
+        count: PATH_TRACE_SRV_COUNT,
     }]),
     ParamSpec::Table(&[RangeSpec {
         kind: UAV,
         base_register: 0,
         count: 4,
     }]),
+    ParamSpec::Constants {
+        register: 1,
+        count: PATH_TRACE_ATTRIBUTE_COUNT_DWORDS,
+    },
 ];
 
 fn range_to_d3d12(spec: RangeSpec) -> D3D12_DESCRIPTOR_RANGE {
@@ -476,6 +697,20 @@ fn table_parameter(ranges: &[D3D12_DESCRIPTOR_RANGE]) -> D3D12_ROOT_PARAMETER {
     }
 }
 
+fn root_constants_parameter(register: u32, count: u32) -> D3D12_ROOT_PARAMETER {
+    D3D12_ROOT_PARAMETER {
+        ParameterType: D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS,
+        Anonymous: D3D12_ROOT_PARAMETER_0 {
+            Constants: D3D12_ROOT_CONSTANTS {
+                ShaderRegister: register,
+                RegisterSpace: 0,
+                Num32BitValues: count,
+            },
+        },
+        ShaderVisibility: D3D12_SHADER_VISIBILITY_ALL,
+    }
+}
+
 /// Serialize and create one global root signature (no static samplers, flags NONE).
 fn create_root_signature(
     device: &Device,
@@ -485,7 +720,7 @@ fn create_root_signature(
         .iter()
         .filter_map(|param| match param {
             ParamSpec::Table(specs) => Some(specs.iter().copied().map(range_to_d3d12).collect()),
-            ParamSpec::Cbv(_) => None,
+            ParamSpec::Cbv(_) | ParamSpec::Constants { .. } => None,
         })
         .collect();
     let mut parameters: Vec<D3D12_ROOT_PARAMETER> = Vec::with_capacity(params.len());
@@ -493,6 +728,9 @@ fn create_root_signature(
     for param in params {
         match param {
             ParamSpec::Cbv(register) => parameters.push(cbv_parameter(*register)),
+            ParamSpec::Constants { register, count } => {
+                parameters.push(root_constants_parameter(*register, *count));
+            }
             ParamSpec::Table(_) => {
                 let ranges = &tables[table_index];
                 table_index += 1;
@@ -1016,13 +1254,19 @@ pub struct PathTracePipeline {
     materials: [Buffer; LIGHT_SETS],
     lights: [Buffer; LIGHT_SETS],
     grid: [Buffer; LIGHT_SETS],
-    /// Packed LabPBR block-albedo lookup (header + table/hash/grids/section-hash/flags words),
-    /// bound at `t5`. Rebuilt only when the material-store revision changes.
-    material_data: Buffer,
-    material_revision: u64,
-    material_has_data: bool,
+    /// Packed LabPBR block-albedo lookup ring (header + table/hash/grids/section-hash/flags
+    /// words), bound at `t5`. A revision change writes the next slot after its retire fence
+    /// completes; the previous slots stay intact for in-flight frames.
+    material_buffers: [Buffer; PATH_TRACE_MATERIAL_RING],
+    /// Zeroed header bound at `t5` while the store is empty/unusable.
+    material_empty: Buffer,
+    material_ring: MaterialUploadRingState,
     /// Scoped dynamic entity/particle AABB proxy buffer, one per descriptor ring set (`t6`).
     entity_boxes: [Buffer; LIGHT_SETS],
+    /// Zeroed 112 B hit-attribute record bound at `t7`/`t9` when a family has no snapshot.
+    attribute_empty_data: Buffer,
+    /// Zeroed 16 B hit-attribute instance entry bound at `t8`/`t10` when a family has no snapshot.
+    attribute_empty_instances: Buffer,
     material_count: u32,
     light_count: u32,
     grid_stored: u32,
@@ -1068,15 +1312,24 @@ impl PathTracePipeline {
             zeroed_buffer(device, LIGHT_GRID_BYTES)?,
             zeroed_buffer(device, LIGHT_GRID_BYTES)?,
         ];
-        let material_data = zeroed_buffer(device, PATH_TRACE_MATERIAL_HEADER_BYTES)?;
+        let material_buffers = [
+            zeroed_buffer(device, PATH_TRACE_MATERIAL_HEADER_BYTES)?,
+            zeroed_buffer(device, PATH_TRACE_MATERIAL_HEADER_BYTES)?,
+            zeroed_buffer(device, PATH_TRACE_MATERIAL_HEADER_BYTES)?,
+        ];
+        let material_empty = zeroed_buffer(device, PATH_TRACE_MATERIAL_HEADER_BYTES)?;
         let entity_boxes = [
             zeroed_buffer(device, ENTITY_BOX_BUFFER_BYTES)?,
             zeroed_buffer(device, ENTITY_BOX_BUFFER_BYTES)?,
             zeroed_buffer(device, ENTITY_BOX_BUFFER_BYTES)?,
         ];
+        let attribute_empty_data =
+            zeroed_buffer(device, u64::from(PATH_TRACE_ATTRIBUTE_RECORD_STRIDE))?;
+        let attribute_empty_instances =
+            zeroed_buffer(device, u64::from(PATH_TRACE_ATTRIBUTE_INSTANCE_STRIDE))?;
         evidence(format!(
             "[rt-path-trace] RTPSO ready: shader=authored-hlsl DXIL={}B payload={}B \
-             rootSig=b0/t0..t6/u0..u3 note={} heap={} materialCapacity={} materialSets={} \
+             rootSig=b0/t0..t10/u0..u3/b1 note={} heap={} materialCapacity={} materialSets={} \
              (opt-in client path; rt_path_trace=1)",
             parts.dxil_bytes,
             PATH_TRACE_PAYLOAD_BYTES,
@@ -1091,10 +1344,12 @@ impl PathTracePipeline {
             materials,
             lights,
             grid,
-            material_data,
-            material_revision: 0,
-            material_has_data: false,
+            material_buffers,
+            material_empty,
+            material_ring: MaterialUploadRingState::new(),
             entity_boxes,
+            attribute_empty_data,
+            attribute_empty_instances,
             material_count: 0,
             light_count: 0,
             grid_stored: 0,
@@ -1131,7 +1386,7 @@ impl PathTracePipeline {
         &self.parts.sbt_layout
     }
 
-    /// Descriptor heap (three sets x nine descriptors).
+    /// Descriptor heap (three sets x fifteen descriptors).
     pub const fn heap(&self) -> &DescriptorHeap {
         &self.parts.heap
     }
@@ -1151,14 +1406,31 @@ impl PathTracePipeline {
         &self.grid[set as usize % LIGHT_SETS]
     }
 
-    /// Packed LabPBR lookup buffer bound at `t5`.
+    /// Packed LabPBR lookup buffer bound at `t5`: the ring slot of the latest uploaded snapshot,
+    /// or the zeroed empty header while the store is empty/unusable.
     pub fn material_data(&self) -> &Buffer {
-        &self.material_data
+        if self.material_ring.has_data() {
+            &self.material_buffers[self.material_ring.active_slot()]
+        } else {
+            &self.material_empty
+        }
     }
 
     /// Scoped dynamic entity/particle proxy buffer for descriptor set `set` (`t6`).
     pub fn entity_boxes(&self, set: u32) -> &Buffer {
         &self.entity_boxes[set as usize % LIGHT_SETS]
+    }
+
+    /// Zeroed 112 B record bound as the hit-attribute data SRV when a family has no snapshot.
+    pub fn attribute_data_fallback(&self) -> &Buffer {
+        &self.attribute_empty_data
+    }
+
+    /// Zeroed 16 B instance entry bound as the hit-attribute instance-table SRV when a family
+    /// has no snapshot. The root-constant instance count is zero in that case, so the shader
+    /// never reads it (explicit block-material fallback).
+    pub fn attribute_instances_fallback(&self) -> &Buffer {
+        &self.attribute_empty_instances
     }
 
     /// Upload up to [`ENTITY_BOX_CAPACITY`] proxy boxes into the current ring set's `t6` buffer.
@@ -1189,26 +1461,54 @@ impl PathTracePipeline {
     /// Rebuild the packed LabPBR lookup buffer from the current material-store snapshot.
     ///
     /// The shader reads the 12-word header (counts and word offsets) followed by the raw table,
-    /// table-hash, flags, grids and section-hash words. The buffer is replaced only when the
-    /// revision or shape changes, and the device is idled before an old buffer can be dropped
-    /// while an earlier frame's `DispatchRays` may still be reading it.
+    /// table-hash, flags, grids and section-hash words. Nothing is rebuilt when the revision and
+    /// packed word count are unchanged.
+    ///
+    /// A changed snapshot is written into the next slot of a three-buffer ring. Before a slot is
+    /// rewritten (or its buffer replaced with a larger one) the method waits only for that
+    /// slot's recorded retire fence — never `device.wait_idle` — so an earlier frame's
+    /// `DispatchRays` may still read the slot and descriptor SRV it was recorded against. An
+    /// unusable view binds the zeroed empty header without waiting or allocating.
     pub fn upload_material_snapshot(
         &mut self,
         device: &Device,
         view: Option<&crate::materials::MaterialView<'_>>,
     ) -> Result<(), DxrError> {
         let Some(view) = view.filter(|view| view.is_usable()) else {
-            if !self.material_has_data && self.material_revision == 0 {
-                return Ok(());
-            }
-            device.wait_idle(None)?;
-            self.material_data = zeroed_buffer(device, PATH_TRACE_MATERIAL_HEADER_BYTES)?;
-            self.material_revision = 0;
-            self.material_has_data = false;
+            self.material_ring.clear();
             return Ok(());
         };
-        if self.material_has_data && self.material_revision == view.revision {
+        let total_words = PATH_TRACE_MATERIAL_HEADER_WORDS
+            + view.table.len()
+            + view.table_hash.len()
+            + view.flags.len()
+            + view.grids.len()
+            + view.section_hash.len();
+        if !self.material_ring.needs_upload(view.revision, total_words) {
             return Ok(());
+        }
+        let total_words_u32 = u32::try_from(total_words).map_err(|_| DxrError::MaskDispatch {
+            reason: format!("path-trace material snapshot of {total_words} words exceeds u32"),
+        })?;
+        let plan = self
+            .material_ring
+            .plan_upload(device.fence().next_value(), total_words);
+        if plan.wait_fence != 0 {
+            // Bounded per-slot wait; a timeout keeps the previous snapshot active.
+            device
+                .fence()
+                .wait(plan.wait_fence, Some(PATH_TRACE_MATERIAL_RING_WAIT))?;
+            redstone_diag::counter!("rt.material.path_trace.ring_wait").inc();
+        }
+        let needed_bytes = (total_words as u64) * 4;
+        if let Some(capacity_words) = plan.grow_to_words {
+            let next = Buffer::create(
+                device,
+                BufferUsage::UPLOAD,
+                BufferDescription::for_buffer(4, (capacity_words as u64) * 4)?,
+            )?;
+            // The old buffer was last bound before `plan.wait_fence`; that fence has completed.
+            self.material_buffers[plan.slot] = next;
         }
         let header = PATH_TRACE_MATERIAL_HEADER_WORDS as u32;
         let table_offset = header;
@@ -1216,8 +1516,9 @@ impl PathTracePipeline {
         let flags_offset = table_hash_offset + view.table_hash.len() as u32;
         let grids_offset = flags_offset + view.flags.len() as u32;
         let section_hash_offset = grids_offset + view.grids.len() as u32;
-        let total_words = section_hash_offset + view.section_hash.len() as u32;
-        let mut words = Vec::with_capacity(total_words as usize);
+        let packed_words = section_hash_offset + view.section_hash.len() as u32;
+        debug_assert_eq!(packed_words, total_words_u32);
+        let mut words = Vec::with_capacity(packed_words as usize);
         words.extend_from_slice(&[
             view.table_rows,
             view.table_hash_slots,
@@ -1237,30 +1538,30 @@ impl PathTracePipeline {
         words.extend_from_slice(view.flags);
         words.extend_from_slice(view.grids);
         words.extend_from_slice(view.section_hash);
-        let mut next = Buffer::create(
-            device,
-            BufferUsage::UPLOAD,
-            BufferDescription::for_buffer(4, total_words as u64 * 4)?,
-        )?;
+        debug_assert_eq!(words.len(), total_words);
+        let buffer = &mut self.material_buffers[plan.slot];
         {
-            let mut mapped = next.map(MapAccess::Write, 0, total_words as u64 * 4)?;
+            let mut mapped = buffer.map(MapAccess::Write, 0, needed_bytes)?;
             for (destination, word) in mapped.as_mut_slice().chunks_exact_mut(4).zip(&words) {
                 destination.copy_from_slice(&word.to_le_bytes());
             }
         }
-        next.unmap();
-        device.wait_idle(None)?;
-        self.material_data = next;
-        self.material_revision = view.revision;
-        self.material_has_data = true;
+        buffer.unmap();
+        self.material_ring
+            .commit_upload(plan, view.revision, total_words);
+        redstone_diag::counter!("rt.material.path_trace.upload").inc();
         evidence(format!(
             "[rt-materials] path-trace lookup uploaded rows={} tableHashSlots={} gridSections={} \
-             flagRows={} glassRows={} (block albedo + sidecar-flag roughness/F0; no texture maps)",
+             flagRows={} glassRows={} ringSlot={} words={} waitFence={} \
+             (block albedo + sidecar-flag roughness/F0; no texture maps; persistent upload ring)",
             view.table_rows,
             view.table_hash_slots,
             view.grid_sections,
             view.flag_count,
             view.glass_rows,
+            plan.slot,
+            total_words_u32,
+            plan.wait_fence,
         ));
         Ok(())
     }
@@ -1473,7 +1774,7 @@ mod tests {
         assert_eq!(MASK_DESCRIPTORS, 3);
         assert_eq!(RADIANCE_DESCRIPTORS, 6);
         assert_eq!(REFLECTION_DESCRIPTORS, 5);
-        assert_eq!(PATH_TRACE_DESCRIPTORS, 11);
+        assert_eq!(PATH_TRACE_DESCRIPTORS, 15);
         for per_set in [
             MASK_DESCRIPTORS,
             RADIANCE_DESCRIPTORS,
@@ -1512,6 +1813,7 @@ mod tests {
         assert_eq!(PATH_TRACE_ROOT_UNIFORMS, 0);
         assert_eq!(PATH_TRACE_ROOT_SRVS, 1);
         assert_eq!(PATH_TRACE_ROOT_UAVS, 2);
+        assert_eq!(PATH_TRACE_ROOT_ATTRIBUTE_COUNTS, 3);
         assert_eq!(RETIRE_DEPTH, 8);
     }
 
@@ -1538,9 +1840,220 @@ mod tests {
         assert_eq!(MASK_PAYLOAD_BYTES, 4, "ShadowPayload is one float");
         assert_eq!(RADIANCE_PAYLOAD_BYTES, 4, "ShadowPayload is one float");
         assert_eq!(REFLECTION_PAYLOAD_BYTES, 8, "ReflectionPayload is hit + t");
-        assert_eq!(PATH_TRACE_PAYLOAD_BYTES, 8, "PathPayload is instance + t");
+        assert_eq!(
+            PATH_TRACE_PAYLOAD_BYTES, 24,
+            "PathPayload is instance_plus_one + primitive_index + barycentrics + t + reserved"
+        );
+        assert!(
+            PATH_TRACE_PAYLOAD_BYTES <= 32,
+            "DXR payloads are limited to 32 bytes"
+        );
         assert_eq!(PATH_TRACE_MATERIAL_STRIDE, 16);
         assert_eq!(PATH_TRACE_MATERIAL_BYTES, 65_536);
         assert_eq!(ATTRIBUTE_BYTES, 8, "float2 barycentrics");
+    }
+
+    #[test]
+    fn path_trace_hit_attribute_descriptors_and_root_constants_are_pinned() {
+        assert_eq!(PATH_TRACE_SRV_COUNT, 11);
+        assert_eq!(PATH_TRACE_UAV_BASE, 11);
+        assert_eq!(PATH_TRACE_DESCRIPTORS, 15);
+        assert_eq!(PATH_TRACE_MAIN_ATTRIBUTE_DATA, 7);
+        assert_eq!(PATH_TRACE_MAIN_ATTRIBUTE_INSTANCES, 8);
+        assert_eq!(PATH_TRACE_WATER_ATTRIBUTE_DATA, 9);
+        assert_eq!(PATH_TRACE_WATER_ATTRIBUTE_INSTANCES, 10);
+        assert_eq!(PATH_TRACE_ATTRIBUTE_RECORD_STRIDE, 112);
+        assert_eq!(PATH_TRACE_ATTRIBUTE_INSTANCE_STRIDE, 16);
+        assert_eq!(PATH_TRACE_ATTRIBUTE_COUNT_DWORDS, 2);
+
+        // Root parameter 1 is one SRV table t0..t10 covering the TLASes, materials, lights/grid,
+        // LabPBR lookup, entity proxies and the two hit-attribute pairs.
+        match PATH_TRACE_PARAMS[PATH_TRACE_ROOT_SRVS as usize] {
+            ParamSpec::Table(ranges) => {
+                assert_eq!(ranges.len(), 1);
+                assert_eq!(ranges[0].base_register, 0);
+                assert_eq!(ranges[0].count, PATH_TRACE_SRV_COUNT);
+            }
+            _ => panic!("path-trace SRV root parameter must be a descriptor table"),
+        }
+        // Root parameter 2 is the u0..u3 UAV table, starting at descriptor slot 11.
+        match PATH_TRACE_PARAMS[PATH_TRACE_ROOT_UAVS as usize] {
+            ParamSpec::Table(ranges) => {
+                assert_eq!(ranges.len(), 1);
+                assert_eq!(ranges[0].base_register, 0);
+                assert_eq!(ranges[0].count, 4);
+            }
+            _ => panic!("path-trace UAV root parameter must be a descriptor table"),
+        }
+        assert_eq!(
+            PATH_TRACE_UAV_BASE + 4,
+            PATH_TRACE_DESCRIPTORS,
+            "UAV descriptors must fill the set exactly after the 11 SRVs"
+        );
+        // Root parameter 3 carries the main/water attribute instance counts as uint2 root
+        // constants in b1. The counts are what let the shader fall back without an SRV read when
+        // a family has no snapshot and keep its instance-table indexing in bounds otherwise.
+        match PATH_TRACE_PARAMS[PATH_TRACE_ROOT_ATTRIBUTE_COUNTS as usize] {
+            ParamSpec::Constants { register, count } => {
+                assert_eq!(register, 1);
+                assert_eq!(count, PATH_TRACE_ATTRIBUTE_COUNT_DWORDS);
+            }
+            _ => panic!("path-trace attribute counts must be root constants"),
+        }
+        assert_eq!(PATH_TRACE_PARAMS.len(), 4);
+    }
+
+    #[test]
+    fn material_upload_ring_rotates_and_waits_only_for_the_reused_slot() {
+        let mut ring = MaterialUploadRingState::new();
+        assert_eq!(ring.active_slot(), PATH_TRACE_MATERIAL_RING - 1);
+        assert!(!ring.has_data());
+        assert!(ring.needs_upload(1, 100));
+        for slot in 0..PATH_TRACE_MATERIAL_RING {
+            assert_eq!(ring.slot_retire_fence(slot), 0);
+            assert_eq!(
+                ring.slot_capacity_words(slot),
+                PATH_TRACE_MATERIAL_HEADER_WORDS
+            );
+        }
+
+        // First upload: slot 0 has never been used, so there is nothing to wait for.
+        let first = ring.plan_upload(0, 100);
+        assert_eq!(first.slot, 0);
+        assert_eq!(first.wait_fence, 0);
+        assert_eq!(first.grow_to_words, Some(100));
+        ring.commit_upload(first, 1, 100);
+        assert_eq!(ring.active_slot(), 0);
+        assert!(ring.has_data());
+        assert_eq!(ring.revision(), 1);
+        assert_eq!(ring.words(), 100);
+        assert_eq!(ring.slot_capacity_words(0), 100);
+        assert_eq!(ring.upload_count(), 1);
+        assert!(!ring.needs_upload(1, 100));
+        assert!(ring.needs_upload(2, 100), "revision changed");
+        assert!(ring.needs_upload(1, 101), "packed shape changed");
+
+        // Each rotation waits for the slot's last retire fence, never the newest submission.
+        let second = ring.plan_upload(10, 100);
+        assert_eq!(second.slot, 1);
+        assert_eq!(second.wait_fence, 0);
+        assert_eq!(second.grow_to_words, Some(100));
+        ring.commit_upload(second, 2, 100);
+        assert_eq!(ring.slot_retire_fence(0), 10);
+        assert_eq!(
+            ring.slot_retire_fence(2),
+            0,
+            "unpublished slots are never retired"
+        );
+
+        let third = ring.plan_upload(20, 100);
+        assert_eq!(third.slot, 2);
+        assert_eq!(third.wait_fence, 0);
+        ring.commit_upload(third, 3, 100);
+        assert_eq!(
+            ring.slot_retire_fence(0),
+            10,
+            "slot 0 is not bumped by later uploads"
+        );
+        assert_eq!(ring.slot_retire_fence(1), 20);
+
+        // Back to slot 0: its fence is 10 (recorded when it was rotated away from), not the
+        // current 30, and no growth is needed because the 100-word capacity already fits.
+        let fourth = ring.plan_upload(30, 100);
+        assert_eq!(fourth.slot, 0);
+        assert_eq!(fourth.wait_fence, 10);
+        assert_eq!(fourth.grow_to_words, None);
+        ring.commit_upload(fourth, 4, 100);
+        assert_eq!(ring.active_slot(), 0);
+        assert_eq!(
+            ring.slot_retire_fence(0),
+            10,
+            "the active slot is not retired yet"
+        );
+        assert_eq!(ring.slot_retire_fence(1), 20);
+        assert_eq!(ring.slot_retire_fence(2), 30);
+        assert_eq!(ring.upload_count(), 4);
+    }
+
+    #[test]
+    fn material_upload_ring_grows_geometrically_and_never_shrinks() {
+        let mut ring = MaterialUploadRingState::new();
+        for (fence, slot, required, expected) in [
+            (1, 0, 50, 50),
+            (2, 1, 60, 60),
+            (3, 2, 60, 60),
+            (4, 0, 120, 120),
+            (5, 1, 200, 200),
+            (6, 2, 500, 500),
+            (7, 0, 130, 240),
+            (8, 1, 200, 200),
+        ] {
+            let capacity_before = ring.slot_capacity_words(slot);
+            let expected_grow = (capacity_before < required)
+                .then(|| required.max(capacity_before.max(PATH_TRACE_MATERIAL_HEADER_WORDS) * 2));
+            let plan = ring.plan_upload(fence, required);
+            assert_eq!(plan.slot, slot);
+            assert_eq!(
+                plan.grow_to_words, expected_grow,
+                "required={required} slot={slot}"
+            );
+            ring.commit_upload(plan, fence, required);
+            assert_eq!(
+                ring.slot_capacity_words(slot),
+                expected,
+                "required={required} slot={slot}"
+            );
+            assert!(ring.slot_capacity_words(slot) >= required);
+        }
+        // Equal-to-capacity requests never reallocate.
+        let equal = ring.plan_upload(9, ring.slot_capacity_words(2));
+        assert_eq!(equal.slot, 2);
+        assert_eq!(equal.grow_to_words, None);
+    }
+
+    #[test]
+    fn material_upload_ring_clear_is_wait_free_and_does_not_retire_slots() {
+        let mut ring = MaterialUploadRingState::new();
+        let plan = ring.plan_upload(5, 20);
+        ring.commit_upload(plan, 9, 20);
+        assert_eq!(ring.upload_count(), 1);
+        assert!(ring.clear());
+        assert!(!ring.has_data());
+        assert!(!ring.clear(), "clearing an already empty ring is a no-op");
+        assert_eq!(ring.clear_count(), 1);
+        assert_eq!(ring.revision(), 0);
+        assert_eq!(ring.words(), 0);
+        assert_eq!(ring.slot_retire_fence(0), 0, "clear does not touch fences");
+        assert!(ring.needs_upload(9, 20), "a cleared ring always re-uploads");
+        assert_eq!(ring.upload_count(), 1, "clear is not an upload");
+
+        let again = ring.plan_upload(7, 20);
+        assert_eq!(again.slot, 1);
+        assert_eq!(again.wait_fence, 0);
+        assert_eq!(
+            again.grow_to_words,
+            Some(24),
+            "slot 1 grows from the 12-word header by doubling"
+        );
+        ring.commit_upload(again, 9, 20);
+        assert_eq!(ring.active_slot(), 1);
+        assert_eq!(ring.slot_retire_fence(0), 7);
+    }
+
+    #[test]
+    fn material_upload_ring_plan_without_commit_changes_nothing() {
+        let mut ring = MaterialUploadRingState::new();
+        let first = ring.plan_upload(3, 40);
+        ring.commit_upload(first, 1, 40);
+        let before = ring.clone();
+        let failed = ring.plan_upload(10, 4_000);
+        assert_eq!(failed.slot, 1);
+        assert!(failed.grow_to_words.is_some());
+        assert_eq!(
+            ring, before,
+            "a failed upload leaves the active snapshot intact"
+        );
+        // Retrying the plan after a successful wait/allocation produces the same decision.
+        assert_eq!(ring.plan_upload(10, 4_000), failed);
     }
 }

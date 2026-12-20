@@ -38,8 +38,10 @@
 //! corners outside `[-1, 17]³` is a rejection with a typed reason, never a fallback.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use crate::glass::GlassSet;
+use crate::hit_attributes::HitAttributeSet;
 use crate::materials::{MaterialStore, MaterialView};
 use crate::packed_vertex::{self, DecodeError};
 
@@ -133,6 +135,13 @@ pub struct RtSection {
     pub faces: u32,
     /// Decoded triangles (two per face).
     pub triangles: u32,
+    /// Native-owned per-face hit attributes from the same packed stream (P-020b).
+    ///
+    /// Retained independently of [`Self::geometry`]: taking the geometry for a BLAS upload (or
+    /// restoring it after a failed build) never drops or re-decodes the attribute sidecar. The
+    /// accel layer keeps the same `Arc` beside the built BLAS and uploads it into the per-TLAS-slot
+    /// attribute snapshot.
+    pub attributes: Option<Arc<HitAttributeSet>>,
     /// Decoded geometry, or `None` once the build step has uploaded it.
     pub geometry: Option<CpuGeometry>,
     /// Layer-2 geometry kept for glass classification after the BLAS upload.
@@ -299,6 +308,7 @@ impl RtScene {
 
         let origin = upload.origin();
         let triangle_count = decoded.triangle_count() as u32;
+        let attributes = Arc::new(HitAttributeSet::from_decoded(&decoded));
         let geometry = CpuGeometry {
             positions: decoded.positions,
             indices: decoded.indices,
@@ -313,6 +323,7 @@ impl RtScene {
                 origin,
                 faces: decoded.faces as u32,
                 triangles: triangle_count,
+                attributes: Some(attributes),
                 geometry: Some(geometry),
                 glass_source,
                 revision: self.revision,
@@ -532,6 +543,31 @@ impl RtScene {
     /// One section by key.
     pub fn get(&self, key: RtKey) -> Option<&RtSection> {
         self.sections.get(&key)
+    }
+
+    /// The native-owned per-face hit attribute sidecar of one registered section.
+    ///
+    /// `None` means the section does not exist (or was registered without attributes); this is the
+    /// explicit "attributes absent" signal, never a fabricated fallback.
+    pub fn hit_attributes(&self, key: RtKey) -> Option<&HitAttributeSet> {
+        self.sections.get(&key)?.attributes.as_deref()
+    }
+
+    /// Number of registered sections that carry a hit-attribute sidecar.
+    pub fn sections_with_hit_attributes(&self) -> usize {
+        self.sections
+            .values()
+            .filter(|section| section.attributes.is_some())
+            .count()
+    }
+
+    /// Total face records across all registered hit-attribute sidecars.
+    pub fn hit_attribute_faces(&self) -> usize {
+        self.sections
+            .values()
+            .filter_map(|section| section.attributes.as_deref())
+            .map(HitAttributeSet::len)
+            .sum()
     }
 
     /// Iterate the registered sections in unspecified order (the build step sorts as needed).

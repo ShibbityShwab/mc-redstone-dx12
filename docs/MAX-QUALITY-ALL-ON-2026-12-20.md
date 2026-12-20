@@ -1,4 +1,10 @@
-# Max-quality all-on profile and tuning (2026-12-20, final)
+# Max-quality all-on profile and tuning (2026-12-20, earlier pass)
+
+> Superseded in part by [FLEET-WAVE-2026-12-20.md](FLEET-WAVE-2026-12-20.md): the later fleet wave
+> added physical path-trace sky, the albedo-free RR contract, typed hit attributes, material upload
+> ring and ping-pong preview history, and made the NRC bridge opt-in (`DX12_NRC_PATH_BRIDGE=1`;
+> default now logs the experimental bridge disabled). Current rendered range at max quality is
+> ~46–58 fps; see the fleet note for final evidence.
 
 Owner request: turn everything on, go to maximum quality, and keep tuning/refining. This records the
 live profile, measurements, and the defects the all-on profile exposed. The live client is left

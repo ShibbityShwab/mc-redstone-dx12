@@ -146,3 +146,12 @@ All eight read-only audit workstreams completed and wrote full reports under
   fixed with gate 32 (64 px at 1440p) + RayRegen per-frame history reset (`cooldown_frames=1`);
   real-window motion snapshots clean. Bench present-dump PNGs during active FG motion can show
   stale/generated buffers and are not reliable visual verdicts.
+- **Fleet wave (2026-12-20 later):** PT-05 physical path-trace sky, R-002/F-011-A albedo-free RR
+  contract + alpha-guide reapply, P-020b typed hit-attribute payload/SRV/shading, P-021a particle
+  proxy + path-trace-only material grid fixes, F-010-A/F-011-C provider tuning/default queries,
+  X-030.1 incremental MaterialStore + 3-slot upload ring, X-030.3 ping-pong preview history, and
+  X-033 frame-time/focus telemetry landed and verified in tests/runtime. F-013-A path→NRC bridge
+  runs mechanically but its first output smeared; conservative retune is implemented yet opt-in
+  (`DX12_NRC_PATH_BRIDGE=1`, default off) pending clean A/B. Remaining: P-020c/d textures and
+  alpha cutout, P-021b/c real TLAS geometry, P-022 optical transport, F-014 UI/provider wiring,
+  X-033 GPU timestamps/presentation truth. See [FLEET-WAVE-2026-12-20.md](FLEET-WAVE-2026-12-20.md).

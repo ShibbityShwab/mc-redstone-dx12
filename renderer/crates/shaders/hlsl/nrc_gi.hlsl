@@ -99,6 +99,17 @@ RaytracingAccelerationStructure Scene : register(t1);
 // Stage D2 is the only consumer: it is the "rendered colour / lighting term"
 // albedo estimate (see NrcGiModulate).
 Texture2D<float4> SceneColor : register(t2);
+// Path-trace bridge (rt_path_trace=1 + rt_nrc=1): the path tracer's full-res
+// RGBA16F indirect-diffuse signal.  When Misc5.w > 0.5 the cache trains on this
+// signal instead of its own approximate 2-bounce TLAS trace, and Stage D2 emits
+// a bounded correction (prediction - filtered path signal) for the path
+// composite.  The path signal is ONE stochastic sample per pixel, so neither the
+// training target nor the correction subtracts a single pixel: both use the
+// per-cell filtered value computed in NrcEmitGrid (GridTarget, u16).  Matching
+// the target's spatial footprint to the cache's per-cell input is what keeps
+// the per-pixel Monte-Carlo variance out of the network AND out of the image.
+// Bound as a dummy SRV whenever the bridge is inactive; never read then.
+Texture2D<float4> PathIndirect : register(t3);
 
 // Everything else is a UAV on purpose: the five provider buffers live in
 // D3D12_RESOURCE_STATE_UNORDERED_ACCESS permanently (that is the state the
@@ -143,6 +154,12 @@ RWStructuredBuffer<float> GridVis : register(u13);
 RWStructuredBuffer<float> GiCalib : register(u14);
 // Full-res composite terms: rgb = linear radiance to add, a = attenuation.
 RWTexture2D<float4> GiTex : register(u15);
+// Path-trace bridge per-cell target: rgb = filtered path indirect-diffuse
+// signal over the cell footprint (linear outgoing radiance), w = 1 when the
+// cell is a coherent, finite, outlier-free sample and 0 when it must be
+// ignored by training, hold-out and the correction.  Filled by NrcEmitGrid
+// every frame (bridge only; zero otherwise).
+RWStructuredBuffer<float4> GridTarget : register(u16);
 
 #define NRC_SKY_SLOT 0xFFFFFFFFu
 
@@ -563,6 +580,90 @@ NrcInput MakeRecord(float3 P, float3 N, float3 V)
 }
 
 // ---------------------------------------------------------------------------
+// Path-trace bridge target (F-013-A tuning, 2026-12-20)
+//
+// The path tracer writes ONE stochastic indirect-diffuse sample per pixel.  The
+// old bridge fed that single sample to the cache as a deterministic training
+// target at the cell-centre pixel and then ADDED (prediction - that same noisy
+// pixel).  That cannot work visually:
+//   * the network learns E[signal | cell], so (prediction - sample) is minus
+//     the per-pixel Monte-Carlo noise, which the correction then injects
+//     straight back into the image;
+//   * a centre sample on a silhouette/crease belongs to another surface than
+//     the cell's input record (the depth sample and the path primary can hit
+//     different faces), i.e. label noise exactly where blocks are worst;
+//   * pred is a low-res cell value while the old target was full-res noise.
+// The bridge therefore (a) averages the path signal over a small window
+// centred on the cell, (b) rejects cells whose window leaves the plane of the
+// cell-centre surface or contains sky (unmasked/mismatched samples), (c)
+// clamps each tap to a tighter firefly limit and rejects single-tap spikes, and
+// (d) stores the result once per cell in GridTarget so training, hold-out and
+// the Stage-D2 correction compare like with like.
+// ---------------------------------------------------------------------------
+#define PATH_BRIDGE_TAP_CLAMP 8.0
+
+int PathBridgeWindowRadius(float resDiv)
+{
+    // 3x3 at res_div <= 2 (covers the 2x2 cell and its immediate border), 5x5
+    // for coarser grids (covers a 4x4 cell).  Bounded so res_div=64 cannot turn
+    // the per-cell work into thousands of taps.
+    return resDiv > 2.5 ? 2 : 1;
+}
+
+bool PathBridgeCellTarget(uint g, float3 Pc, float3 Nc, out float3 target)
+{
+    target = float3(0.0, 0.0, 0.0);
+    const uint gw = (uint)Dims.z;
+    const int2 maxRenderPx = (int2)Dims.xy - 1;
+    const float resDiv = max(floor((float)Dims.x / max((float)Dims.z, 1.0) + 0.5), 1.0);
+    const int gx = (int)(g % gw);
+    const int gy = (int)(g / gw);
+    const int cx = (int)min(floor(((float)gx + 0.5) * resDiv), (float)maxRenderPx.x);
+    const int cy = (int)min(floor(((float)gy + 0.5) * resDiv), (float)maxRenderPx.y);
+    const float dist = max(length(Pc - CameraPos.xyz), 1e-3);
+    const float tolD = max(Misc3.y, 1e-5);
+    const float limit = min(max(Misc2.y, 0.001), PATH_BRIDGE_TAP_CLAMP);
+    const int radius = PathBridgeWindowRadius(resDiv);
+
+    float3 sum = float3(0.0, 0.0, 0.0);
+    float maxTap = 0.0;
+    float nTaps = 0.0;
+    [loop] for (int oy = -radius; oy <= radius; ++oy)
+    {
+        [loop] for (int ox = -radius; ox <= radius; ++ox)
+        {
+            const int2 q = clamp(int2(cx + ox, cy + oy), int2(0, 0), maxRenderPx);
+            const float dq = LoadDepth(q, maxRenderPx);
+            // A window that touches the sky cannot be a coherent surface target.
+            if (IsSkyDepth(dq)) return false;
+            // Leave the plane of the cell-centre surface -> another face or the
+            // far side of a depth discontinuity.  Same plane-distance test as
+            // the bilateral upsampler, only one-sided (we already have Nc).
+            const float3 Pq = WorldFromDepth(q, dq);
+            if (abs(dot(Pq - Pc, Nc)) / dist > tolD) return false;
+            float3 s = PathIndirect.Load(int3(q, 0)).rgb;
+            if (!(s.x >= 0.0) || !(s.y >= 0.0) || !(s.z >= 0.0)) return false;
+            s = min(s, limit);
+            sum += s;
+            maxTap = max(maxTap, max(max(s.x, s.y), s.z));
+            nTaps += 1.0;
+        }
+    }
+    if (nTaps < 1.0) return false;
+    target = sum / nTaps;
+    // One stochastic firefly must not dominate the cell mean: reject the cell
+    // when its brightest tap exceeds the mean of the other taps by 4x + 1.0.
+    if (nTaps >= 3.0)
+    {
+        const float sumL = dot(sum, float3(0.2126, 0.7152, 0.0722));
+        const float maxL = maxTap;
+        const float others = max((sumL - maxL) / (nTaps - 1.0), 0.0);
+        if (maxL > 4.0 * others + 1.0) return false;
+    }
+    return true;
+}
+
+// ---------------------------------------------------------------------------
 // 1) clear counters + metric accumulator
 // ---------------------------------------------------------------------------
 [numthreads(32, 1, 1)]
@@ -612,6 +713,7 @@ void NrcEmitGrid(uint3 tid : SV_DispatchThreadID)
         GridVis[g] = 0.0;
         GridGeom[2u * g] = float4(0.0, 0.0, 0.0, 1.0);
         GridGeom[2u * g + 1u] = float4(0.0, 1.0, 0.0, 0.0);
+        GridTarget[g] = float4(0.0, 0.0, 0.0, 0.0);
         return;
     }
     // Geometry for the bilateral upsampler (world position + normal).
@@ -620,6 +722,16 @@ void NrcEmitGrid(uint3 tid : SV_DispatchThreadID)
     // Sun visibility for the albedo estimate.  Same ray, same bias, same TLAS as
     // the radiance targets, so the composite and the cache agree about shadow.
     GridVis[g] = SunVisibility(P, N, SunDir.xyz, Misc0.w);
+    // Path-trace bridge: one filtered, validity-checked target per cell.  In
+    // hybrid mode the buffer is written as invalid (nothing reads it).
+    float3 bridgeTarget = float3(0.0, 0.0, 0.0);
+    bool bridgeValid = false;
+    if (Misc5.w > 0.5)
+    {
+        bridgeValid = PathBridgeCellTarget(g, P, N, bridgeTarget);
+    }
+    GridTarget[g] = float4(bridgeValid ? bridgeTarget : float3(0.0, 0.0, 0.0),
+                           bridgeValid ? 1.0 : 0.0);
 
     uint slot;
     InterlockedAdd(Counters[0], 1u, slot);
@@ -684,7 +796,30 @@ void NrcTraceSamples(uint3 tid : SV_DispatchThreadID)
     }
 
     NrcInput rec = MakeRecord(P, N, V);
-    float3 tgt = TraceTargetRadiance(P, N, SunDir.xyz, Misc0.y, seed, Misc0.w);
+    float3 tgt;
+    if (Misc5.w > 0.5)
+    {
+        // Path-trace bridge: target = the path tracer's indirect-diffuse signal
+        // FILTERED over this cell's coherent footprint (NrcEmitGrid), not one
+        // noisy centre pixel.  A cell whose window straddles a silhouette, sky
+        // or a firefly is dropped instead of being trained on a wrong label.
+        const float4 cellTarget = GridTarget[g];
+        if (cellTarget.w < 0.5)
+        {
+            if (isHoldout)
+            {
+                HeldSlot[localIdx] = NRC_SKY_SLOT;
+                HeldPrev[localIdx] = NrcOutput(float3(-1.0, -1.0, -1.0));
+            }
+            return;
+        }
+        tgt = max(cellTarget.rgb, 0.0);
+        tgt = min(tgt, max(Misc2.y, 0.001));
+    }
+    else
+    {
+        tgt = TraceTargetRadiance(P, N, SunDir.xyz, Misc0.y, seed, Misc0.w);
+    }
 
     if (isHoldout)
     {
@@ -1169,6 +1304,7 @@ void NrcGiModulate(uint3 tid : SV_DispatchThreadID)
     int gy0 = (int)fy0;
 
     float3 acc = float3(0.0, 0.0, 0.0);
+    float3 tgtAcc = float3(0.0, 0.0, 0.0);
     float3 rawAcc = float3(0.0, 0.0, 0.0);
     float visAcc = 0.0;
     float wSum = 0.0;
@@ -1185,6 +1321,7 @@ void NrcGiModulate(uint3 tid : SV_DispatchThreadID)
             uint g = (uint)(gy * (int)gw + gx);
             uint slot = GridSlot[g];
             float3 pred = float3(0.0, 0.0, 0.0);
+            float3 cellTarget = float3(0.0, 0.0, 0.0);
             float vis = 0.0;
             if (slot != NRC_SKY_SLOT)
             {
@@ -1197,6 +1334,18 @@ void NrcGiModulate(uint3 tid : SV_DispatchThreadID)
                 }
                 pred = min(pred, 64.0);
                 vis = GridVis[g];
+                if (Misc5.w > 0.5)
+                {
+                    // Bridge: only cells with a coherent path target take part
+                    // in BOTH blends (prediction and target), so the correction
+                    // compares like with like.  Invalid cells (silhouette,
+                    // sky in the window, outlier) drop out of predM, tgtM and
+                    // mask alike, so no prediction is paired with a missing
+                    // target near geometry edges.
+                    const float4 gt = GridTarget[g];
+                    if (gt.w < 0.5) continue;
+                    cellTarget = max(gt.rgb, 0.0);
+                }
             }
             rawAcc += wb * pred;
             rawSum += wb;
@@ -1219,6 +1368,7 @@ void NrcGiModulate(uint3 tid : SV_DispatchThreadID)
             float w = wb * wd * wn;
             if (w <= 0.0) continue;
             acc += w * pred;
+            tgtAcc += w * cellTarget;
             visAcc += w * vis;
             wSum += w;
         }
@@ -1231,6 +1381,7 @@ void NrcGiModulate(uint3 tid : SV_DispatchThreadID)
     float mask = saturate((bilFrac - 0.5) / 0.45);
     mask *= mask;
     float3 predM = (wSum > 1e-6) ? acc / wSum : float3(0.0, 0.0, 0.0);
+    float3 tgtM = (wSum > 1e-6) ? tgtAcc / wSum : float3(0.0, 0.0, 0.0);
     float3 predRaw = (rawSum > 1e-6) ? rawAcc / rawSum : float3(0.0, 0.0, 0.0);
     float vis = (wSum > 1e-6) ? saturate(visAcc / wSum) : 0.0;
 
@@ -1247,6 +1398,46 @@ void NrcGiModulate(uint3 tid : SV_DispatchThreadID)
     gi = min(gi, 64.0);
     float atten = 1.0 - giFraction * gain * mask;
     if (atten < 0.0) atten = 0.0;
+
+    if (debugMode == 0 && Misc5.w > 0.5)
+    {
+        // Path-trace bridge (F-013-A tuning, 2026-12-20): the cache contributes
+        // a conservative, bounded CORRECTION between its cell prediction and the
+        // SAME filtered path target it was trained on:
+        //   delta = (predM - tgtM) * agree^2 * clamp(gain,0,1) * mask * ramp
+        // Layers, all independent:
+        //   1. target = per-cell filtered path signal (GridTarget), never the
+        //      single noisy pixel, so delta carries no per-pixel MC noise;
+        //   2. agreement gate: the cache is only trusted while it already
+        //      agrees with the path target (rel = |pred-tgt|/(tgt+0.05));
+        //      delta * (1-rel)^2 vanishes for an untrained/divergent cache and
+        //      never exceeds ~15% of the local signal;
+        //   3. bridge gain is capped at 1.0, so a large giGain (the 25/100
+        //      values that exposed the smearing) cannot amplify the correction;
+        //   4. ramp (Misc5.z) = host smoothstep over a long warmup times the
+        //      measured hold-out confidence (noise floor / prediction error);
+        //   5. hard bound: at most 8% of the local target + 0.002 linear, and
+        //      never more than 0.05 linear, regardless of gain or bounds.
+        // The correction is SIGNED.  The composite must add it as written
+        // (out = baseLin + gi.rgb); clamping negative parts away turns an
+        // unbiased error into a one-sided brightening bias.
+        const float ramp = saturate(Misc5.z);
+        const float3 predB = clamp(predM, 0.0, 64.0);
+        const float3 tgtB = clamp(tgtM, 0.0, 64.0);
+        const float3 rel = abs(predB - tgtB) / (tgtB + 0.05);
+        float3 agree = saturate(1.0 - rel);
+        agree *= agree;
+        const float gainB = clamp(gain, 0.0, 1.0);
+        float3 delta = (predB - tgtB) * agree * (gainB * mask * ramp);
+        const float3 bound = min(tgtB * 0.08 + 0.002, float3(0.05, 0.05, 0.05));
+        delta = clamp(delta, -bound, bound);
+        if (any(isnan(delta)) || any(isinf(delta)))
+        {
+            delta = float3(0.0, 0.0, 0.0);
+        }
+        GiTex[px] = float4(delta, 1.0);
+        return;
+    }
 
     if (debugMode == 0)
     {

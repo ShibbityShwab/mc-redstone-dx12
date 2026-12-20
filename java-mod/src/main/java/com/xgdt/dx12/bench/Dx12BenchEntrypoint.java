@@ -18,6 +18,7 @@ import java.nio.file.StandardOpenOption;
 import java.security.MessageDigest;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -163,6 +164,17 @@ public final class Dx12BenchEntrypoint implements ClientModInitializer {
     private long fpsStartNanos;
     private double fps;
     private boolean fpsValid;
+    // Additive per-frame telemetry. Kept separate from the legacy fps window
+    // calculation so existing fps/fpsValid/seconds semantics stay unchanged.
+    private final FrameTimeRecorder frameTimeRecorder =
+        new FrameTimeRecorder(FrameTimeRecorder.DEFAULT_CAPACITY);
+    private FrameTimeSummary frameTimeSummary = FrameTimeSummary.EMPTY;
+    private Boolean focusAtStart;
+    private Boolean focusAtEnd;
+    private Boolean windowFocused;
+    private int focusFramesFocused;
+    private int focusFramesUnfocused;
+    private int focusFramesUnknown;
     private int captureStartFrame = -1;
     private boolean captureStarted;
     private volatile boolean captureDone;
@@ -256,6 +268,9 @@ public final class Dx12BenchEntrypoint implements ClientModInitializer {
             LevelRenderEvents.END_MAIN.register(ctx -> {
                 if (this.enabled) {
                     this.frames++;
+                    if (this.phase == P_FPS) {
+                        this.observeFpsFrame();
+                    }
                     this.advanceMotionPerFrame();
                 }
             });
@@ -708,6 +723,14 @@ public final class Dx12BenchEntrypoint implements ClientModInitializer {
         this.fpsStartNanos = 0L;
         this.fps = 0.0;
         this.fpsValid = false;
+        this.frameTimeRecorder.reset();
+        this.frameTimeSummary = FrameTimeSummary.EMPTY;
+        this.focusAtStart = null;
+        this.focusAtEnd = null;
+        this.windowFocused = null;
+        this.focusFramesFocused = 0;
+        this.focusFramesUnfocused = 0;
+        this.focusFramesUnknown = 0;
         this.captureStartFrame = -1;
         this.captureStarted = false;
         this.captureDone = false;
@@ -1269,6 +1292,7 @@ public final class Dx12BenchEntrypoint implements ClientModInitializer {
         if (this.fpsFrame0 < 0) {
             this.fpsFrame0 = this.frames;
             this.fpsStartNanos = System.nanoTime();
+            this.beginFrameTimeWindow(client);
             return;
         }
         int measured = this.frames - this.fpsFrame0;
@@ -1276,16 +1300,118 @@ public final class Dx12BenchEntrypoint implements ClientModInitializer {
             this.fpsSeconds = (System.nanoTime() - this.fpsStartNanos) / 1.0e9;
             this.fps = this.fpsSeconds > 0.0 ? measured / this.fpsSeconds : 0.0;
             this.fpsValid = true;
+            this.finishFrameTimeWindow(client);
             this.captureStartFrame = -1;
             this.phase = P_CAPTURE;
             return;
         }
         if (System.nanoTime() - this.fpsStartNanos > 8_000_000_000L) {
             this.fpsValid = false;
+            this.finishFrameTimeWindow(client);
             this.warn("fps window timed out after " + measured + " frames");
             this.captureStartFrame = -1;
             this.phase = P_CAPTURE;
         }
+    }
+
+    /**
+     * Anchor the additive frame-time window on the latest rendered frame from
+     * the END_MAIN hook. The hook has already run for {@code fpsFrame0}, so the
+     * next rendered frame produces the first full hook-to-hook interval.
+     */
+    private void beginFrameTimeWindow(Minecraft client) {
+        this.frameTimeRecorder.beginWindow();
+        this.frameTimeSummary = FrameTimeSummary.EMPTY;
+        this.focusAtStart = readWindowFocus(client);
+        this.focusAtEnd = null;
+        this.windowFocused = null;
+        this.focusFramesFocused = 0;
+        this.focusFramesUnfocused = 0;
+        this.focusFramesUnknown = 0;
+    }
+
+    /** One END_MAIN observation: timestamp every frame, count focus only in the window. */
+    private void observeFpsFrame() {
+        this.frameTimeRecorder.observe(System.nanoTime());
+        if (this.fpsFrame0 < 0) {
+            return;
+        }
+        Boolean focused = readWindowFocus(null);
+        if (focused == null) {
+            this.focusFramesUnknown++;
+        } else if (focused) {
+            this.focusFramesFocused++;
+        } else {
+            this.focusFramesUnfocused++;
+        }
+    }
+
+    private void finishFrameTimeWindow(Minecraft client) {
+        this.frameTimeSummary = this.frameTimeRecorder.finish();
+        this.focusAtEnd = readWindowFocus(client);
+        this.windowFocused = deriveWindowFocused(this.focusAtStart, this.focusAtEnd,
+            this.focusFramesFocused, this.focusFramesUnfocused, this.focusFramesUnknown);
+        if (this.frameTimeRecorder.droppedIntervals() > 0) {
+            this.warn("frame-time ring overflowed; retained the latest "
+                + this.frameTimeRecorder.count() + " intervals");
+        }
+    }
+
+    /**
+     * Minecraft 26.4 exposes {@code public boolean Minecraft.isWindowActive()},
+     * verified with javap to delegate to {@code Window.isFocused()}. That is an
+     * OS window-focus check, not an occlusion or foreground-Z guarantee.
+     * Missing/failed checks are represented as null rather than a guess.
+     */
+    private static Boolean readWindowFocus(Minecraft client) {
+        try {
+            Minecraft mc = client != null ? client : Minecraft.getInstance();
+            return mc == null ? null : mc.isWindowActive();
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    /**
+     * True only when every sampled focus check in the window is true. Any
+     * unfocused or unknown sample makes the result false; no known sample at
+     * all (including a check that is unavailable) yields null.
+     */
+    static Boolean deriveWindowFocused(Boolean atStart, Boolean atEnd,
+            int focusedFrames, int unfocusedFrames, int unknownFrames) {
+        int knownFocused = Math.max(0, focusedFrames);
+        int knownUnfocused = Math.max(0, unfocusedFrames);
+        int knownUnknown = Math.max(0, unknownFrames);
+        if (Boolean.FALSE.equals(atStart) || Boolean.FALSE.equals(atEnd)
+            || knownUnfocused > 0) {
+            return Boolean.FALSE;
+        }
+        boolean anyKnown = Boolean.TRUE.equals(atStart) || Boolean.TRUE.equals(atEnd)
+            || knownFocused > 0 || knownUnfocused > 0;
+        if (!anyKnown) {
+            return null;
+        }
+        return Boolean.TRUE.equals(atStart) && Boolean.TRUE.equals(atEnd)
+            && knownUnknown == 0 ? Boolean.TRUE : Boolean.FALSE;
+    }
+
+    /** Config-level AMD FG request only; intentionally does not query native runtime state. */
+    private static Boolean readAmdFgEnabled() {
+        try {
+            return Dx12Config.getInstance().isAmdFgEnabled();
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    /** Explicit capture caveat so rendered-frame cadence is never read as presented FPS. */
+    static String fgCaptureCaveat(Boolean fgEnabled) {
+        String config = fgEnabled == null ? "Dx12Config.isAmdFgEnabled() unavailable"
+            : "Dx12Config.isAmdFgEnabled()=" + fgEnabled + " (amd_fg=" + (fgEnabled ? "1" : "0")
+                + " requested)";
+        return config + ": END_MAIN frame times measure Java rendered-frame cadence only;"
+            + " AMD FG generated/presented frames are not counted and native FG activation"
+            + " is not queried.";
     }
 
     private void tickCapture(Minecraft client) {
@@ -1637,6 +1763,14 @@ public final class Dx12BenchEntrypoint implements ClientModInitializer {
             row.put("fpsValid", this.fpsValid);
             row.put("seconds", this.fpsValid ? round6(this.fpsSeconds) : null);
         }
+        row.put("fpsRendered", this.frameTimeSummary.isEmpty() ? null
+            : round6(this.frameTimeSummary.meanFps()));
+        row.put("frameTimesMs", frameTimesJson());
+        row.put("windowFocused", this.windowFocused);
+        row.put("windowFocus", windowFocusJson());
+        Boolean fgEnabled = readAmdFgEnabled();
+        row.put("fgEnabled", fgEnabled);
+        row.put("fgCaptureCaveat", fgCaptureCaveat(fgEnabled));
         row.put("poseRequested", this.poseRequested);
         row.put("camPose", this.camPose);
         // Automated scenes must never kill or nearly-kill the player (observed:
@@ -1704,6 +1838,15 @@ public final class Dx12BenchEntrypoint implements ClientModInitializer {
                 : String.format(Locale.ROOT, "%.3f", this.sunMeasured),
             briefSeries(this.rawSeries), briefSeries(this.handSeries),
             briefSeries(this.denSeries)));
+        if (!this.frameTimeSummary.isEmpty()) {
+            log(String.format(Locale.ROOT,
+                "scenario '%s' frameTimesMs p50=%.3f p95=%.3f p99=%.3f max=%.3f"
+                    + " count=%d fpsRendered=%.3f windowFocused=%s fgEnabled=%s",
+                s.id, this.frameTimeSummary.p50Ms(), this.frameTimeSummary.p95Ms(),
+                this.frameTimeSummary.p99Ms(), this.frameTimeSummary.maxMs(),
+                this.frameTimeSummary.count(), this.frameTimeSummary.meanFps(),
+                this.windowFocused, fgEnabled));
+        }
         if (stableSettleFor(s)) {
             log(String.format(Locale.ROOT,
                 "scenario '%s' settle mode=stable settled=%s timedOut=%s frames=%d"
@@ -2117,6 +2260,36 @@ public final class Dx12BenchEntrypoint implements ClientModInitializer {
         return o;
     }
 
+    private LinkedHashMap<String, Object> frameTimesJson() {
+        if (this.frameTimeSummary.isEmpty()) {
+            return null;
+        }
+        LinkedHashMap<String, Object> o = new LinkedHashMap<>();
+        o.put("p50", round6(this.frameTimeSummary.p50Ms()));
+        o.put("p95", round6(this.frameTimeSummary.p95Ms()));
+        o.put("p99", round6(this.frameTimeSummary.p99Ms()));
+        o.put("max", round6(this.frameTimeSummary.maxMs()));
+        o.put("count", this.frameTimeSummary.count());
+        return o;
+    }
+
+    private LinkedHashMap<String, Object> windowFocusJson() {
+        if (this.windowFocused == null && this.focusAtStart == null && this.focusAtEnd == null
+            && this.focusFramesFocused == 0 && this.focusFramesUnfocused == 0
+            && this.focusFramesUnknown == 0) {
+            return null;
+        }
+        LinkedHashMap<String, Object> o = new LinkedHashMap<>();
+        o.put("method", "Minecraft.isWindowActive() (Window.isFocused())");
+        o.put("atStart", this.focusAtStart);
+        o.put("atEnd", this.focusAtEnd);
+        o.put("allFrames", this.windowFocused);
+        o.put("focusedFrames", this.focusFramesFocused);
+        o.put("unfocusedFrames", this.focusFramesUnfocused);
+        o.put("unknownFrames", this.focusFramesUnknown);
+        return o;
+    }
+
     /** Counter snapshots at the sampling/capture boundaries (parity evidence). */
     private LinkedHashMap<String, Object> sceneJson() {
         LinkedHashMap<String, Object> o = new LinkedHashMap<>();
@@ -2378,6 +2551,150 @@ public final class Dx12BenchEntrypoint implements ClientModInitializer {
                 throw new IllegalArgumentException("motion." + key + " must be finite");
             }
             return v;
+        }
+    }
+
+    /**
+     * Fixed-capacity, allocation-free per-frame interval recorder used by the
+     * FPS window. Pure Java (no Minecraft types), package-private for unit tests.
+     *
+     * <p>Before {@link #beginWindow()} the END_MAIN hook feeds pre-roll frame
+     * timestamps via {@link #observe(long)} so the first real interval can be
+     * anchored at the last rendered frame without calling nanoTime elsewhere.
+     * Once active, each observation adds the clamped non-negative interval since
+     * the previous frame. If the ring fills, the oldest interval is overwritten
+     * so memory stays bounded and the summary describes the most recent window.
+     */
+    static final class FrameTimeRecorder {
+        static final int DEFAULT_CAPACITY = 2048;
+        private static final int MAX_CAPACITY = 1_000_000;
+
+        private final long[] intervalsNanos;
+        private int nextIndex;
+        private int count;
+        private int dropped;
+        private double totalNanos;
+        private boolean active;
+        private boolean hasPreRoll;
+        private long preRollNanos;
+        private boolean hasPrevious;
+        private long previousNanos;
+
+        FrameTimeRecorder(int capacity) {
+            this.intervalsNanos = new long[Math.max(1, Math.min(capacity, MAX_CAPACITY))];
+        }
+
+        /** Clear all state, including any pre-roll anchor, before a new scenario. */
+        void reset() {
+            this.nextIndex = 0;
+            this.count = 0;
+            this.dropped = 0;
+            this.totalNanos = 0.0;
+            this.active = false;
+            this.hasPreRoll = false;
+            this.preRollNanos = 0L;
+            this.hasPrevious = false;
+            this.previousNanos = 0L;
+        }
+
+        /** Start recording from the most recent pre-roll timestamp, if one exists. */
+        void beginWindow() {
+            this.nextIndex = 0;
+            this.count = 0;
+            this.dropped = 0;
+            this.totalNanos = 0.0;
+            this.hasPrevious = this.hasPreRoll;
+            this.previousNanos = this.preRollNanos;
+            this.active = true;
+        }
+
+        void observe(long nowNanos) {
+            if (!this.active) {
+                this.preRollNanos = nowNanos;
+                this.hasPreRoll = true;
+                return;
+            }
+            if (this.hasPrevious) {
+                long deltaNanos = nowNanos >= this.previousNanos
+                    ? nowNanos - this.previousNanos : 0L;
+                this.addInterval(deltaNanos);
+            }
+            this.previousNanos = nowNanos;
+            this.hasPrevious = true;
+        }
+
+        private void addInterval(long deltaNanos) {
+            long safeDelta = Math.max(0L, deltaNanos);
+            if (this.count < this.intervalsNanos.length) {
+                this.intervalsNanos[this.nextIndex] = safeDelta;
+                this.nextIndex = (this.nextIndex + 1) % this.intervalsNanos.length;
+                this.count++;
+                this.totalNanos += safeDelta;
+                return;
+            }
+            long replaced = this.intervalsNanos[this.nextIndex];
+            this.intervalsNanos[this.nextIndex] = safeDelta;
+            this.nextIndex = (this.nextIndex + 1) % this.intervalsNanos.length;
+            this.totalNanos += safeDelta - replaced;
+            this.dropped++;
+        }
+
+        FrameTimeSummary finish() {
+            this.active = false;
+            return this.summary();
+        }
+
+        FrameTimeSummary summary() {
+            if (this.count <= 0) {
+                return FrameTimeSummary.EMPTY;
+            }
+            long[] sorted = new long[this.count];
+            System.arraycopy(this.intervalsNanos, 0, sorted, 0, this.count);
+            Arrays.sort(sorted);
+            double meanFps = this.totalNanos > 0.0
+                ? (this.count * 1.0e9) / this.totalNanos : 0.0;
+            return new FrameTimeSummary(
+                this.count,
+                percentileMs(sorted, 0.50),
+                percentileMs(sorted, 0.95),
+                percentileMs(sorted, 0.99),
+                sorted[sorted.length - 1] / 1.0e6,
+                meanFps);
+        }
+
+        int droppedIntervals() {
+            return this.dropped;
+        }
+
+        int count() {
+            return this.count;
+        }
+
+        /**
+         * Nearest-rank percentile on ascending nanosecond intervals, returned
+         * in milliseconds. The fraction is clamped to [0, 1] and the rank index
+         * to a valid slot so empty, NaN or out-of-range inputs never throw.
+         */
+        static double percentileMs(long[] sortedNanos, double fraction) {
+            if (sortedNanos == null || sortedNanos.length == 0) {
+                return 0.0;
+            }
+            double q = Double.isFinite(fraction)
+                ? Math.max(0.0, Math.min(1.0, fraction)) : 0.0;
+            int rank = (int) Math.ceil(q * sortedNanos.length);
+            int index = Math.max(0, Math.min(sortedNanos.length - 1, rank - 1));
+            return sortedNanos[index] / 1.0e6;
+        }
+    }
+
+    /** Immutable frame-time summary; EMPTY represents an unavailable window. */
+    record FrameTimeSummary(int count, double p50Ms, double p95Ms, double p99Ms,
+            double maxMs, double meanFps) {
+        static final FrameTimeSummary EMPTY =
+            new FrameTimeSummary(0, 0.0, 0.0, 0.0, 0.0, 0.0);
+
+        boolean isEmpty() {
+            return this.count <= 0;
         }
     }
 

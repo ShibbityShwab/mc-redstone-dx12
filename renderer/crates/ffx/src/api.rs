@@ -59,6 +59,8 @@ pub const FFX_API_CREATE_CONTEXT_DESC_TYPE_BACKEND_DX12: u64 = 0x0000_0002;
 pub const FFX_API_CREATE_CONTEXT_DESC_TYPE_UPSCALE: u64 = 0x0001_0000;
 pub const FFX_API_CREATE_CONTEXT_DESC_TYPE_UPSCALE_VERSION: u64 = 0x0001_000b;
 pub const FFX_API_DISPATCH_DESC_TYPE_UPSCALE: u64 = 0x0001_0001;
+/// `FFX_API_CONFIGURE_DESC_TYPE_UPSCALE_KEYVALUE` (`ffx_upscale.h:167`).
+pub const FFX_API_CONFIGURE_DESC_TYPE_UPSCALE_KEYVALUE: u64 = 0x0001_0007;
 
 pub const FFX_API_MESSAGE_TYPE_ERROR: u32 = 0;
 
@@ -69,6 +71,16 @@ pub const FFX_UPSCALE_ENABLE_DEPTH_INFINITE: u32 = 1 << 4;
 pub const FFX_UPSCALE_ENABLE_AUTO_EXPOSURE: u32 = 1 << 5;
 pub const FFX_UPSCALE_ENABLE_DEBUG_CHECKING: u32 = 1 << 7;
 pub const FFX_UPSCALE_ENABLE_NON_LINEAR_COLORSPACE: u32 = 1 << 8;
+pub const FFX_UPSCALE_ENABLE_DEBUG_VISUALIZATION: u32 = 1 << 9;
+pub const FFX_UPSCALE_FLAG_DRAW_DEBUG_VIEW: u32 = 1 << 0;
+
+/// `FfxApiConfigureUpscaleKey` (`ffx_upscale.h:176-183`). The SDK's float keys carry their value
+/// through `ffxConfigureDescUpscaleKeyValue.ptr`; `u64` is unused for these five keys.
+pub const FFX_API_CONFIGURE_UPSCALE_KEY_FVELOCITYFACTOR: u64 = 0;
+pub const FFX_API_CONFIGURE_UPSCALE_KEY_FREACTIVENESSSCALE: u64 = 1;
+pub const FFX_API_CONFIGURE_UPSCALE_KEY_FSHADINGCHANGESCALE: u64 = 2;
+pub const FFX_API_CONFIGURE_UPSCALE_KEY_FACCUMULATIONADDEDPERFRAME: u64 = 3;
+pub const FFX_API_CONFIGURE_UPSCALE_KEY_FMINDISOCCLUSIONACCUMULATION: u64 = 4;
 
 /// `FFX_UPSCALER_VERSION` for SDK 4.1.2 (`upscalers/include/ffx_upscale.h:31-36`).
 pub const FFX_UPSCALER_VERSION: u32 = (4 << 22) | (1 << 12) | 2;
@@ -341,6 +353,20 @@ pub struct DispatchDescUpscale {
     pub flags: u32,
 }
 
+/// `ffxConfigureDescUpscaleKeyValue` (`ffx_upscale.h:168-174`).
+///
+/// The SDK field `u64` is named `value` here to avoid colliding with the primitive type name;
+/// the layout is unchanged. A float key passes `ptr` to a four-byte `f32` that stays live for the
+/// duration of `ffxConfigure`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct ConfigureDescUpscaleKeyValue {
+    pub header: FfxApiHeader,
+    pub key: u64,
+    pub value: u64,
+    pub ptr: *mut c_void,
+}
+
 /// `ffxQueryDescGetVersions`.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
@@ -400,6 +426,21 @@ pub const FFX_API_QUERY_DESC_TYPE_DENOISER_GPU_MEMORY_USAGE: u64 = 0x0005_0082;
 /// `FfxApiCreateContextDenoiserFlags` (`ffx_denoiser.h:554-560`).
 pub const FFX_DENOISER_ENABLE_DEBUGGING: u32 = 1 << 0;
 pub const FFX_DENOISER_ENABLE_VALIDATION: u32 = 1 << 1;
+
+/// `FfxApiConfigureDenoiserKey` (`ffx_denoiser.h:562-585`).
+pub const FFX_API_CONFIGURE_DENOISER_KEY_CROSS_BILATERAL_NORMAL_STRENGTH: u64 = 1;
+pub const FFX_API_CONFIGURE_DENOISER_KEY_STABILITY_BIAS: u64 = 2;
+pub const FFX_API_CONFIGURE_DENOISER_KEY_MAX_RADIANCE: u64 = 3;
+pub const FFX_API_CONFIGURE_DENOISER_KEY_RADIANCE_CLIP_STD_K: u64 = 4;
+pub const FFX_API_CONFIGURE_DENOISER_KEY_GAUSSIAN_KERNEL_RELAXATION: u64 = 5;
+pub const FFX_API_CONFIGURE_DENOISER_KEY_DISOCCLUSION_THRESHOLD: u64 = 6;
+pub const FFX_API_CONFIGURE_DENOISER_KEY_DEBUG_VIEW_LINEAR_DEPTH_BOUNDS: u64 = 7;
+
+/// `FFX_API_DENOISER_DEBUG_VIEW_MAX_VIEWPORTS` and `FfxApiDenoiserDebugViewMode`
+/// (`ffx_denoiser.h:324-352,587-593`).
+pub const FFX_API_DENOISER_DEBUG_VIEW_MAX_VIEWPORTS: u32 = 12;
+pub const FFX_API_DENOISER_DEBUG_VIEW_MODE_OVERVIEW: u32 = 0;
+pub const FFX_API_DENOISER_DEBUG_VIEW_MODE_FULLSCREEN_VIEWPORT: u32 = 1;
 
 /// `FfxApiDenoiserSignalFlags` (`ffx_denoiser.h:595-612`).
 pub const FFX_DENOISER_SIGNAL_NONE: u32 = 0;
@@ -563,6 +604,21 @@ pub struct DispatchDescDenoiser {
     pub render_size: FfxApiDimensions2D,
     pub frame_index: u32,
     pub flags: u32,
+}
+
+/// `ffxDispatchDescDenoiserDebugView` (`ffx_denoiser.h:330-352`).
+///
+/// Valid only when the context was created with [`FFX_DENOISER_ENABLE_DEBUGGING`]. The live host
+/// keeps the validation-only mode (`DX12_RT_DENOISE_VALIDATE=1`); this descriptor is available
+/// for callers that dispatch a provider debug visualization.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct DispatchDescDenoiserDebugView {
+    pub header: FfxApiHeader,
+    pub output: FfxApiResource,
+    pub output_size: FfxApiDimensions2D,
+    pub mode: u32,
+    pub viewport_index: u32,
 }
 
 /// `ffxDispatchDescDenoiserDominantLight` (`ffx_denoiser.h:415-436`).
@@ -1241,6 +1297,57 @@ mod tests {
         assert_eq!(FFX_DENOISER_SIGNAL_DOMINANT_LIGHT_VISIBILITY, 1 << 3);
         assert_eq!(FFX_DENOISER_DISPATCH_RESET, 1 << 0);
         assert_eq!(FFX_DENOISER_DISPATCH_NON_ENCODED_ALBEDO, 1 << 1);
+    }
+
+    #[test]
+    fn the_tuning_descriptors_and_keys_match_the_sdk_headers() {
+        // FSR 4.1.2 `ffx_upscale.h:167-183`. The five upscaler tuning keys pass a float through
+        // `ptr`; `value` is the SDK's `u64` slot.
+        assert_eq!(FFX_API_CONFIGURE_DESC_TYPE_UPSCALE_KEYVALUE, 0x0001_0007);
+        assert_eq!(FFX_API_CONFIGURE_UPSCALE_KEY_FVELOCITYFACTOR, 0);
+        assert_eq!(FFX_API_CONFIGURE_UPSCALE_KEY_FREACTIVENESSSCALE, 1);
+        assert_eq!(FFX_API_CONFIGURE_UPSCALE_KEY_FSHADINGCHANGESCALE, 2);
+        assert_eq!(FFX_API_CONFIGURE_UPSCALE_KEY_FACCUMULATIONADDEDPERFRAME, 3);
+        assert_eq!(
+            FFX_API_CONFIGURE_UPSCALE_KEY_FMINDISOCCLUSIONACCUMULATION,
+            4
+        );
+        assert_eq!(size_of::<ConfigureDescUpscaleKeyValue>(), 40);
+        assert_eq!(offset_of!(ConfigureDescUpscaleKeyValue, key), 16);
+        assert_eq!(offset_of!(ConfigureDescUpscaleKeyValue, value), 24);
+        assert_eq!(offset_of!(ConfigureDescUpscaleKeyValue, ptr), 32);
+
+        // Denoiser 1.2.1 `ffx_denoiser.h:562-585`: keys 1..7, six floats and one float-bounds.
+        assert_eq!(
+            FFX_API_CONFIGURE_DENOISER_KEY_CROSS_BILATERAL_NORMAL_STRENGTH,
+            1
+        );
+        assert_eq!(FFX_API_CONFIGURE_DENOISER_KEY_STABILITY_BIAS, 2);
+        assert_eq!(FFX_API_CONFIGURE_DENOISER_KEY_MAX_RADIANCE, 3);
+        assert_eq!(FFX_API_CONFIGURE_DENOISER_KEY_RADIANCE_CLIP_STD_K, 4);
+        assert_eq!(FFX_API_CONFIGURE_DENOISER_KEY_GAUSSIAN_KERNEL_RELAXATION, 5);
+        assert_eq!(FFX_API_CONFIGURE_DENOISER_KEY_DISOCCLUSION_THRESHOLD, 6);
+        assert_eq!(
+            FFX_API_CONFIGURE_DENOISER_KEY_DEBUG_VIEW_LINEAR_DEPTH_BOUNDS,
+            7
+        );
+        assert_eq!(size_of::<QueryDescDenoiserGetDefaultKeyValue>(), 40);
+        assert_eq!(offset_of!(QueryDescDenoiserGetDefaultKeyValue, key), 16);
+        assert_eq!(offset_of!(QueryDescDenoiserGetDefaultKeyValue, count), 24);
+        assert_eq!(offset_of!(QueryDescDenoiserGetDefaultKeyValue, data), 32);
+
+        // `ffxDispatchDescDenoiserDebugView`: header 16 + resource 48 + size 8 + mode 4 + index 4.
+        assert_eq!(FFX_API_DENOISER_DEBUG_VIEW_MAX_VIEWPORTS, 12);
+        assert_eq!(FFX_API_DENOISER_DEBUG_VIEW_MODE_OVERVIEW, 0);
+        assert_eq!(FFX_API_DENOISER_DEBUG_VIEW_MODE_FULLSCREEN_VIEWPORT, 1);
+        assert_eq!(size_of::<DispatchDescDenoiserDebugView>(), 80);
+        assert_eq!(offset_of!(DispatchDescDenoiserDebugView, output), 16);
+        assert_eq!(offset_of!(DispatchDescDenoiserDebugView, output_size), 64);
+        assert_eq!(offset_of!(DispatchDescDenoiserDebugView, mode), 72);
+        assert_eq!(
+            offset_of!(DispatchDescDenoiserDebugView, viewport_index),
+            76
+        );
     }
 
     #[test]

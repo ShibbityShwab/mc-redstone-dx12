@@ -40,6 +40,7 @@ use crate::guarded;
 use crate::loader::{
     FfxLibrary, ProviderVersion, UpscaleContext, VersionInfo, provider_id_text, versions_text,
 };
+use crate::provider_tuning::{Fsr4Tuning, apply_fsr4_tuning_with};
 
 /// The conservative capability-probe size `fsr4IsAvailable` used (`fsr4_upscale.cpp:797`).
 pub const PROBE_MAX_RENDER: (u32, u32) = (1920, 1080);
@@ -225,6 +226,8 @@ pub struct DispatchStats {
 /// The FSR4 state machine. One per process (held by the JNI bridge), never one per frame.
 pub struct Fsr4Runtime {
     config: Fsr4Config,
+    /// Environment-selected FSR4 provider key/value overrides, read once in [`Self::new`].
+    tuning: Fsr4Tuning,
     config_explicit: bool,
     env_enabled: bool,
     library: Option<FfxLibrary>,
@@ -259,8 +262,19 @@ impl Fsr4Runtime {
             upscaler.as_deref().unwrap_or("(unset)"),
             fsr4.as_deref().unwrap_or("(unset)")
         ));
+        let (tuning, tuning_warnings) = Fsr4Tuning::from_env();
+        for warning in &tuning_warnings {
+            evidence(format!("[dx12-fsr] tuning: {warning}"));
+        }
+        if !tuning.is_empty() {
+            evidence(format!(
+                "[dx12-fsr] tuning requested (opt-in): {}",
+                tuning.summary()
+            ));
+        }
         Self {
             config: Fsr4Config::default(),
+            tuning,
             config_explicit: false,
             env_enabled,
             library: None,
@@ -509,6 +523,7 @@ impl Fsr4Runtime {
             }
         };
         let millis = started.elapsed().as_secs_f64() * 1000.0;
+        let context_raw = context.raw();
         self.provider = context.provider.clone();
         if let Some(provider) = &self.provider {
             evidence(format!(
@@ -528,7 +543,27 @@ impl Fsr4Runtime {
         self.context = Some(context);
         self.create_error = None;
         self.needs_reset = true;
+        self.apply_tuning_to_context(context_raw);
         Ok(true)
+    }
+
+    /// Apply the environment-selected FSR4 key/value overrides to a freshly created context.
+    ///
+    /// With no `DX12_FSR4_*` tuning variable set this is a no-op: no `ffxConfigure` call and no
+    /// provider-visible change. Each supplied key is attempted exactly once per context; a
+    /// rejected key is logged with its provider error and leaves upscaling enabled.
+    fn apply_tuning_to_context(&mut self, context: api::FfxContext) {
+        if self.tuning.is_empty() {
+            return;
+        }
+        let Some(library) = self.library.as_ref() else {
+            evidence("[dx12-fsr] tuning skipped: runtime library is not loaded");
+            return;
+        };
+        let report = apply_fsr4_tuning_with(&self.tuning, |_, desc| {
+            library.configure(context, &desc.header)
+        });
+        evidence(format!("[dx12-fsr] tuning applied: {}", report.summary()));
     }
 
     /// `fsr4Dispatch`: build the descriptor, run through the SEH shim, keep the reset latch.

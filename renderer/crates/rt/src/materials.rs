@@ -3,10 +3,17 @@
 //!
 //! The oracle keeps three separate CPU stores in `jni_bridge_p5.cpp`: the block table
 //! (`gBlockMaterials`), the per-node 16³ grids (`gSectionMaterials`) and the GPU mirrors
-//! (`gMaterialGpu`). The Rust port keeps one [`MaterialStore`] and derives the GPU snapshot
-//! (table, table hash, flags, flat grids, section hash) from it on every mutation — the same
-//! rebuild the oracle performs in `uploadMaterialTableGpu`/`uploadSectionGridsGpu`, but with one
+//! (`gMaterialGpu`). The Rust port keeps one [`MaterialStore`] and maintains the GPU snapshot
+//! (table, table hash, flags, flat grids, section hash) incrementally in place — the same layouts
+//! the oracle produces in `uploadMaterialTableGpu`/`uploadSectionGridsGpu`, but with one
 //! authoritative copy instead of four that can drift.
+//!
+//! Mutations touch only what changed: a table update rebuilds the table, flags and table hash
+//! (never the per-section grids); an existing section's grid update patches that section's 4096
+//! cells in place; adding/removing a section splices that section's cells and re-hashes the
+//! section table. This replaces the earlier whole-snapshot rebuild inside every `set_grid`, which
+//! visited `sections * 4096` cells per uploaded section (the measured material snapshot storm:
+//! 15.95 billion cell visits in one session, see `docs/audits-2026-12-20/dx12-perf-audit.md`).
 //!
 //! # Layouts (identical to `jni_bridge_p5.cpp` and the oracle G-buffer shader)
 //!
@@ -75,7 +82,9 @@ impl BlockMaterial {
 /// The GPU-ready snapshot of the material store.
 ///
 /// All arrays are in the layouts the G-buffer shader declares; counts are the SRV element counts.
-/// The store rebuilds this on every mutation (the oracle rebuilds both GPU mirrors on upload too).
+/// The store keeps this current incrementally on every mutation: table fields change on table
+/// updates, grid fields on grid updates. The bytes are identical to a full rebuild of the same
+/// logical state.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct MaterialSnapshot {
     /// Monotonic revision of the store that produced this snapshot.
@@ -163,6 +172,9 @@ pub struct MaterialStore {
     rows: Vec<BlockMaterial>,
     /// Cell ids per node (`SectionPos.asLong`), each exactly [`GRID_CELLS`] entries.
     grids: HashMap<i64, Vec<u32>>,
+    /// The keys of `grids` in ascending order: the snapshot's section-major order and the
+    /// section hash's grid indices.
+    section_nodes: Vec<i64>,
     snapshot: MaterialSnapshot,
     revision: u64,
     /// One-shot evidence latch for the first grid self-check.
@@ -185,7 +197,7 @@ impl MaterialStore {
         if count == 0 {
             // The oracle clears the table first, then returns for a non-positive count.
             self.rows.clear();
-            self.rebuild();
+            self.rebuild_table();
             return true;
         }
         let mut rows = Vec::with_capacity(count);
@@ -197,7 +209,7 @@ impl MaterialStore {
             });
         }
         self.rows = rows;
-        self.rebuild();
+        self.rebuild_table();
         true
     }
 
@@ -206,29 +218,82 @@ impl MaterialStore {
         if ids.len() < GRID_CELLS {
             return false;
         }
-        let cells = ids[..GRID_CELLS]
-            .iter()
-            .map(|id| *id as u32)
-            .collect::<Vec<_>>();
-        self.grids.insert(node, cells);
-        self.rebuild();
+        match self.grids.get_mut(&node) {
+            Some(grid) => {
+                for (destination, id) in grid.iter_mut().zip(&ids[..GRID_CELLS]) {
+                    *destination = *id as u32;
+                }
+                let index = self
+                    .section_nodes
+                    .binary_search(&node)
+                    .expect("grid key is listed in section_nodes");
+                let cells = self.grids.get(&node).expect("grid key exists");
+                self.snapshot.grids[index * GRID_CELLS..(index + 1) * GRID_CELLS]
+                    .copy_from_slice(cells);
+            }
+            None => {
+                let cells = ids[..GRID_CELLS]
+                    .iter()
+                    .map(|id| *id as u32)
+                    .collect::<Vec<_>>();
+                let index = match self.section_nodes.binary_search(&node) {
+                    Ok(_) => unreachable!("grid without section_nodes entry"),
+                    Err(index) => index,
+                };
+                self.section_nodes.insert(index, node);
+                self.grids.insert(node, cells);
+                let at = index * GRID_CELLS;
+                self.snapshot
+                    .grids
+                    .splice(at..at, self.grids[&node].iter().copied());
+                self.snapshot.grid_sections = self.section_nodes.len() as u32;
+                self.snapshot.grid_cells = (self.section_nodes.len() * GRID_CELLS) as u32;
+                self.snapshot.section_hash_slots = SECTION_HASH_SLOTS as u32;
+                Self::rebuild_section_hash(&self.section_nodes, &mut self.snapshot.section_hash);
+            }
+        }
+        self.bump_revision();
+        redstone_diag::counter!("rt.material.rebuild.cells").add(GRID_CELLS as u64);
         true
     }
 
     /// Drop one node's grid (`dx12RtRemoveSection` / scene reset).
     pub fn remove_grid(&mut self, node: i64) -> bool {
-        let removed = self.grids.remove(&node).is_some();
-        if removed {
-            self.rebuild();
+        if self.grids.remove(&node).is_none() {
+            return false;
         }
-        removed
+        let index = self
+            .section_nodes
+            .binary_search(&node)
+            .expect("grid key is listed in section_nodes");
+        self.section_nodes.remove(index);
+        let at = index * GRID_CELLS;
+        self.snapshot.grids.drain(at..at + GRID_CELLS);
+        let sections = self.section_nodes.len();
+        self.snapshot.grid_sections = sections as u32;
+        self.snapshot.grid_cells = (sections * GRID_CELLS) as u32;
+        if sections == 0 {
+            self.snapshot.section_hash.clear();
+            self.snapshot.section_hash_slots = 0;
+        } else {
+            Self::rebuild_section_hash(&self.section_nodes, &mut self.snapshot.section_hash);
+        }
+        self.bump_revision();
+        redstone_diag::counter!("rt.material.rebuild.cells").add(GRID_CELLS as u64);
+        true
     }
 
     /// Clear the table and every grid (scene reset).
     pub fn clear(&mut self) {
         self.rows.clear();
         self.grids.clear();
-        self.rebuild();
+        self.section_nodes.clear();
+        self.revision = self.revision.wrapping_add(1);
+        self.snapshot = MaterialSnapshot {
+            revision: self.revision,
+            ..MaterialSnapshot::default()
+        };
+        redstone_diag::counter!("rt.materials.revision").inc();
     }
 
     /// Number of table rows (`dx12RtxMaterialsCount`).
@@ -342,33 +407,42 @@ impl MaterialStore {
         ));
     }
 
-    fn rebuild(&mut self) {
+    /// Bump the store revision and keep the snapshot's revision in lockstep.
+    fn bump_revision(&mut self) {
         self.revision = self.revision.wrapping_add(1);
-        let mut snapshot = MaterialSnapshot {
-            revision: self.revision,
-            table_rows: self.rows.len() as u32,
-            flag_count: self.rows.len() as u32,
-            ..MaterialSnapshot::default()
-        };
+        self.snapshot.revision = self.revision;
+        redstone_diag::counter!("rt.materials.revision").inc();
+    }
+
+    /// Rebuild only the table-derived snapshot fields (table, hash, flags, counts).
+    ///
+    /// The grid arrays, section counts and section hash are untouched: table uploads happen once
+    /// per session and must not copy a single section cell.
+    fn rebuild_table(&mut self) {
+        let mut table = Vec::new();
+        let mut flags = Vec::new();
+        let mut table_hash = Vec::new();
+        let mut glass_rows = 0u32;
+        let mut table_hash_slots = 0u32;
         if !self.rows.is_empty() {
-            snapshot.table_hash_slots = TABLE_HASH_SLOTS as u32;
-            snapshot.table = Vec::with_capacity(self.rows.len() * 4);
-            snapshot.flags = Vec::with_capacity(self.rows.len());
-            snapshot.table_hash = vec![0; TABLE_HASH_SLOTS * 4];
+            table_hash_slots = TABLE_HASH_SLOTS as u32;
+            table = Vec::with_capacity(self.rows.len() * 4);
+            flags = Vec::with_capacity(self.rows.len());
+            table_hash = vec![0; TABLE_HASH_SLOTS * 4];
             for (row_index, row) in self.rows.iter().enumerate() {
-                snapshot.table.push(row.block_id);
-                snapshot.table.push(row.rgb[0].to_bits());
-                snapshot.table.push(row.rgb[1].to_bits());
-                snapshot.table.push(row.rgb[2].to_bits());
-                snapshot.flags.push(row.flags);
+                table.push(row.block_id);
+                table.push(row.rgb[0].to_bits());
+                table.push(row.rgb[1].to_bits());
+                table.push(row.rgb[2].to_bits());
+                flags.push(row.flags);
                 if row.is_glass() {
-                    snapshot.glass_rows += 1;
+                    glass_rows += 1;
                 }
                 // The table hash is built last so the first row wins on a duplicate id.
                 let mut slot =
                     row.block_id.wrapping_mul(HASH_MULTIPLIER) as usize & (TABLE_HASH_SLOTS - 1);
                 loop {
-                    let entry = &mut snapshot.table_hash[slot * 4..slot * 4 + 4];
+                    let entry = &mut table_hash[slot * 4..slot * 4 + 4];
                     if entry[3] == 0 {
                         entry[0] = row.block_id;
                         entry[1] = row_index as u32;
@@ -379,37 +453,38 @@ impl MaterialStore {
                 }
             }
         }
-        if !self.grids.is_empty() {
-            let mut nodes = self.grids.keys().copied().collect::<Vec<_>>();
-            nodes.sort_unstable();
-            snapshot.grid_sections = nodes.len() as u32;
-            snapshot.grid_cells = (nodes.len() * GRID_CELLS) as u32;
-            snapshot.section_hash_slots = SECTION_HASH_SLOTS as u32;
-            snapshot.grids = Vec::with_capacity(self.grids.len() * GRID_CELLS);
-            snapshot.section_hash = vec![0; SECTION_HASH_SLOTS * 4];
-            for (index, node) in nodes.iter().enumerate() {
-                snapshot
-                    .grids
-                    .extend_from_slice(self.grids.get(node).expect("key listed above"));
-                let lo = (*node as u64 & 0xFFFF_FFFF) as u32;
-                let hi = (*node as u64 >> 32) as u32;
-                let mut slot =
-                    (lo ^ hi.wrapping_mul(HASH_MULTIPLIER)) as usize & (SECTION_HASH_SLOTS - 1);
-                loop {
-                    let entry = &mut snapshot.section_hash[slot * 4..slot * 4 + 4];
-                    if entry[3] == 0 {
-                        entry[0] = lo;
-                        entry[1] = hi;
-                        entry[2] = index as u32;
-                        entry[3] = 1;
-                        break;
-                    }
-                    slot = (slot + 1) & (SECTION_HASH_SLOTS - 1);
+        let snapshot = &mut self.snapshot;
+        snapshot.table = table;
+        snapshot.table_hash = table_hash;
+        snapshot.flags = flags;
+        snapshot.table_rows = self.rows.len() as u32;
+        snapshot.flag_count = self.rows.len() as u32;
+        snapshot.table_hash_slots = table_hash_slots;
+        snapshot.glass_rows = glass_rows;
+        self.bump_revision();
+    }
+
+    /// Rebuild the section hash (`uint4` × [`SECTION_HASH_SLOTS`]) from the sorted section nodes.
+    fn rebuild_section_hash(nodes: &[i64], section_hash: &mut Vec<u32>) {
+        section_hash.clear();
+        section_hash.resize(SECTION_HASH_SLOTS * 4, 0);
+        for (index, node) in nodes.iter().enumerate() {
+            let lo = (*node as u64 & 0xFFFF_FFFF) as u32;
+            let hi = (*node as u64 >> 32) as u32;
+            let mut slot =
+                (lo ^ hi.wrapping_mul(HASH_MULTIPLIER)) as usize & (SECTION_HASH_SLOTS - 1);
+            loop {
+                let entry = &mut section_hash[slot * 4..slot * 4 + 4];
+                if entry[3] == 0 {
+                    entry[0] = lo;
+                    entry[1] = hi;
+                    entry[2] = index as u32;
+                    entry[3] = 1;
+                    break;
                 }
+                slot = (slot + 1) & (SECTION_HASH_SLOTS - 1);
             }
         }
-        self.snapshot = snapshot;
-        redstone_diag::counter!("rt.materials.revision").inc();
     }
 }
 
@@ -546,5 +621,315 @@ mod tests {
         assert_eq!(view.grid_sections, 1);
         assert_eq!(view.revision, store.revision());
         assert_eq!(view.table, store.snapshot().table);
+    }
+
+    /// The pre-incremental whole-snapshot rebuild, kept here as the byte-for-byte oracle the
+    /// incremental store must match after every add, replace, table swap and remove.
+    fn full_rebuild_reference(
+        rows: &[BlockMaterial],
+        grids: &HashMap<i64, Vec<u32>>,
+    ) -> MaterialSnapshot {
+        let mut snapshot = MaterialSnapshot {
+            table_rows: rows.len() as u32,
+            flag_count: rows.len() as u32,
+            ..MaterialSnapshot::default()
+        };
+        if !rows.is_empty() {
+            snapshot.table_hash_slots = TABLE_HASH_SLOTS as u32;
+            snapshot.table = Vec::with_capacity(rows.len() * 4);
+            snapshot.flags = Vec::with_capacity(rows.len());
+            snapshot.table_hash = vec![0; TABLE_HASH_SLOTS * 4];
+            for (row_index, row) in rows.iter().enumerate() {
+                snapshot.table.push(row.block_id);
+                snapshot.table.push(row.rgb[0].to_bits());
+                snapshot.table.push(row.rgb[1].to_bits());
+                snapshot.table.push(row.rgb[2].to_bits());
+                snapshot.flags.push(row.flags);
+                if row.is_glass() {
+                    snapshot.glass_rows += 1;
+                }
+                let mut slot =
+                    row.block_id.wrapping_mul(HASH_MULTIPLIER) as usize & (TABLE_HASH_SLOTS - 1);
+                loop {
+                    let entry = &mut snapshot.table_hash[slot * 4..slot * 4 + 4];
+                    if entry[3] == 0 {
+                        entry[0] = row.block_id;
+                        entry[1] = row_index as u32;
+                        entry[3] = 1;
+                        break;
+                    }
+                    slot = (slot + 1) & (TABLE_HASH_SLOTS - 1);
+                }
+            }
+        }
+        if !grids.is_empty() {
+            let mut nodes = grids.keys().copied().collect::<Vec<_>>();
+            nodes.sort_unstable();
+            snapshot.grid_sections = nodes.len() as u32;
+            snapshot.grid_cells = (nodes.len() * GRID_CELLS) as u32;
+            snapshot.section_hash_slots = SECTION_HASH_SLOTS as u32;
+            snapshot.grids = Vec::with_capacity(grids.len() * GRID_CELLS);
+            snapshot.section_hash = vec![0; SECTION_HASH_SLOTS * 4];
+            for (index, node) in nodes.iter().enumerate() {
+                snapshot
+                    .grids
+                    .extend_from_slice(grids.get(node).expect("key listed above"));
+                let lo = (*node as u64 & 0xFFFF_FFFF) as u32;
+                let hi = (*node as u64 >> 32) as u32;
+                let mut slot =
+                    (lo ^ hi.wrapping_mul(HASH_MULTIPLIER)) as usize & (SECTION_HASH_SLOTS - 1);
+                loop {
+                    let entry = &mut snapshot.section_hash[slot * 4..slot * 4 + 4];
+                    if entry[3] == 0 {
+                        entry[0] = lo;
+                        entry[1] = hi;
+                        entry[2] = index as u32;
+                        entry[3] = 1;
+                        break;
+                    }
+                    slot = (slot + 1) & (SECTION_HASH_SLOTS - 1);
+                }
+            }
+        }
+        snapshot
+    }
+
+    fn without_revision(mut snapshot: MaterialSnapshot) -> MaterialSnapshot {
+        snapshot.revision = 0;
+        snapshot
+    }
+
+    fn assert_matches_full_rebuild(
+        store: &MaterialStore,
+        rows: &[BlockMaterial],
+        grids: &HashMap<i64, Vec<u32>>,
+    ) {
+        let expected = full_rebuild_reference(rows, grids);
+        let actual = without_revision(store.snapshot().clone());
+        assert_eq!(
+            actual,
+            expected,
+            "incremental snapshot differs from a full rebuild (sections={})",
+            grids.len()
+        );
+        assert_eq!(store.snapshot().revision, store.revision());
+    }
+
+    fn row(block_id: u32, rgb: [f32; 3], flags: u32) -> BlockMaterial {
+        BlockMaterial {
+            block_id,
+            rgb,
+            flags,
+        }
+    }
+
+    #[test]
+    fn incremental_updates_match_a_full_rebuild_through_add_replace_and_remove() {
+        let mut store = MaterialStore::new();
+        let mut rows = vec![
+            row(7, [0.5, 0.25, 0.125], 0),
+            row(9, [0.1, 0.2, 0.3], 4),
+            row(7, [0.9, 0.9, 0.9], 6),
+        ];
+        assert!(store.set_table(
+            &[7, 9, 7],
+            &[0.5, 0.25, 0.125, 0.1, 0.2, 0.3, 0.9, 0.9, 0.9],
+            &[0, 4, 6]
+        ));
+        let mut grids: HashMap<i64, Vec<u32>> = HashMap::new();
+        assert_matches_full_rebuild(&store, &rows, &grids);
+
+        // Add sections out of node order so insertion happens at the front, middle and back.
+        for (node, cell, id) in [
+            (section_node(32, 0, 0), 1, 9),
+            (section_node(-16, 0, 0), 2, 7),
+            (section_node(0, 0, 0), 4095, 9),
+            (section_node(16, 16, 32), 3, 7),
+        ] {
+            let ids = ids_with(cell, id);
+            assert!(store.set_grid(node, &ids));
+            grids.insert(
+                node,
+                ids.iter().map(|value| *value as u32).collect::<Vec<_>>(),
+            );
+            assert_matches_full_rebuild(&store, &rows, &grids);
+        }
+
+        // Replace an existing middle section's grid in place.
+        let middle = section_node(-16, 0, 0);
+        let replacement = ids_with(17, 9);
+        assert!(store.set_grid(middle, &replacement));
+        grids.insert(
+            middle,
+            replacement.iter().map(|value| *value as u32).collect(),
+        );
+        assert_matches_full_rebuild(&store, &rows, &grids);
+
+        // Removing the middle section shifts the later grid indices and hash entries.
+        assert!(store.remove_grid(middle));
+        grids.remove(&middle);
+        assert_matches_full_rebuild(&store, &rows, &grids);
+
+        // Removing the first (sorted) section and the last covers both ends of the splice.
+        let first = section_node(-16, 0, 0);
+        let last = section_node(32, 0, 0);
+        assert!(store.remove_grid(last));
+        grids.remove(&last);
+        assert_matches_full_rebuild(&store, &rows, &grids);
+        assert!(!store.remove_grid(first), "already removed");
+        assert_matches_full_rebuild(&store, &rows, &grids);
+
+        // Replacing the table must not alter any grid, section count or section hash.
+        let grids_before = store.snapshot().grids.clone();
+        let section_hash_before = store.snapshot().section_hash.clone();
+        rows = vec![row(1, [1.0, 0.0, 0.5], 1), row(2, [0.25, 0.75, 1.0], 4)];
+        assert!(store.set_table(&[1, 2], &[1.0, 0.0, 0.5, 0.25, 0.75, 1.0], &[1, 4]));
+        assert_eq!(store.snapshot().grids, grids_before);
+        assert_eq!(store.snapshot().section_hash, section_hash_before);
+        assert_matches_full_rebuild(&store, &rows, &grids);
+
+        // Clearing empties every field and the next insert starts from a clean snapshot.
+        store.clear();
+        rows.clear();
+        grids.clear();
+        assert_matches_full_rebuild(&store, &rows, &grids);
+        let ids = ids_with(9, 2);
+        assert!(store.set_grid(section_node(0, 16, 0), &ids));
+        grids.insert(
+            section_node(0, 16, 0),
+            ids.iter().map(|value| *value as u32).collect(),
+        );
+        assert_matches_full_rebuild(&store, &rows, &grids);
+    }
+
+    #[test]
+    fn a_grid_update_does_not_rebuild_the_table_or_other_sections() {
+        let mut store = MaterialStore::new();
+        assert!(store.set_table(
+            &[5, 8, 13],
+            &[0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9],
+            &[0, 4, 2]
+        ));
+        assert!(store.set_grid(section_node(0, 0, 0), &ids_with(0, 5)));
+        assert!(store.set_grid(section_node(16, 0, 0), &ids_with(1, 8)));
+        let table_before = store.snapshot().table.clone();
+        let table_hash_before = store.snapshot().table_hash.clone();
+        let flags_before = store.snapshot().flags.clone();
+        let first_section_before = store.snapshot().grids[..GRID_CELLS].to_vec();
+        let revision_before = store.revision();
+
+        // Updating the second section must not copy the first section or the table arrays.
+        let ids = ids_with(4095, 13);
+        assert!(store.set_grid(section_node(16, 0, 0), &ids));
+        assert_eq!(store.snapshot().table, table_before);
+        assert_eq!(store.snapshot().table_hash, table_hash_before);
+        assert_eq!(store.snapshot().flags, flags_before);
+        assert_eq!(
+            &store.snapshot().grids[..GRID_CELLS],
+            &first_section_before[..]
+        );
+        assert_eq!(store.grid(section_node(16, 0, 0)).expect("grid")[4095], 13);
+        assert_eq!(store.revision(), revision_before + 1);
+        assert_eq!(store.snapshot().revision, store.revision());
+        // Duplicate ids still resolve to the first row in the hash table.
+        assert_eq!(store.lookup_row(5).expect("row").rgb, [0.1, 0.2, 0.3]);
+    }
+
+    #[test]
+    fn hash_entries_stay_consistent_after_every_incremental_grid_change() {
+        let mut store = MaterialStore::new();
+        assert!(store.set_table(&[7, 9, 11, 13, 17], &[0.1; 15], &[0, 4, 0, 4, 0]));
+        let nodes = [
+            section_node(48, 0, 0),
+            section_node(-32, 0, 0),
+            section_node(0, 0, 0),
+            section_node(16, 0, -16),
+            section_node(-16, 16, 16),
+        ];
+        for (index, node) in nodes.iter().enumerate() {
+            assert!(store.set_grid(*node, &ids_with(index * 100, 7)));
+            // Every inserted node is reachable from its oracle hash slot and points at the
+            // section's current sorted index.
+            let mut sorted = store.section_nodes.clone();
+            sorted.sort_unstable();
+            for (expected_index, expected_node) in sorted.iter().enumerate() {
+                let lo = (*expected_node as u64 & 0xFFFF_FFFF) as u32;
+                let hi = (*expected_node as u64 >> 32) as u32;
+                let mut slot =
+                    (lo ^ hi.wrapping_mul(HASH_MULTIPLIER)) as usize & (SECTION_HASH_SLOTS - 1);
+                let mut found = None;
+                for _ in 0..SECTION_HASH_SLOTS {
+                    let entry = &store.snapshot().section_hash[slot * 4..slot * 4 + 4];
+                    if entry[3] == 0 {
+                        break;
+                    }
+                    if entry[0] == lo && entry[1] == hi {
+                        found = Some(entry[2] as usize);
+                        break;
+                    }
+                    slot = (slot + 1) & (SECTION_HASH_SLOTS - 1);
+                }
+                assert_eq!(
+                    found,
+                    Some(expected_index),
+                    "node {expected_node} hash index after inserting {node}"
+                );
+                assert_eq!(
+                    &store.snapshot().grids
+                        [expected_index * GRID_CELLS..(expected_index + 1) * GRID_CELLS],
+                    store.grid(*expected_node).expect("grid"),
+                    "grid slice order must follow sorted nodes"
+                );
+            }
+        }
+        // Removing a front section renumbers every remaining hash entry and keeps probes valid.
+        assert!(store.remove_grid(nodes[1]));
+        let sorted = store.section_nodes.clone();
+        for (expected_index, expected_node) in sorted.iter().enumerate() {
+            let lo = (*expected_node as u64 & 0xFFFF_FFFF) as u32;
+            let hi = (*expected_node as u64 >> 32) as u32;
+            let mut slot =
+                (lo ^ hi.wrapping_mul(HASH_MULTIPLIER)) as usize & (SECTION_HASH_SLOTS - 1);
+            let mut found = None;
+            for _ in 0..SECTION_HASH_SLOTS {
+                let entry = &store.snapshot().section_hash[slot * 4..slot * 4 + 4];
+                if entry[3] == 0 {
+                    break;
+                }
+                if entry[0] == lo && entry[1] == hi {
+                    found = Some(entry[2] as usize);
+                    break;
+                }
+                slot = (slot + 1) & (SECTION_HASH_SLOTS - 1);
+            }
+            assert_eq!(found, Some(expected_index));
+        }
+    }
+
+    #[test]
+    fn duplicate_ids_after_an_incremental_table_replacement_point_at_the_first_row() {
+        let mut store = MaterialStore::new();
+        assert!(store.set_table(&[7], &[0.1, 0.2, 0.3], &[0]));
+        assert!(store.set_grid(0, &ids_with(0, 7)));
+        let grids_before = store.snapshot().grids.clone();
+        assert!(store.set_table(
+            &[7, 7, 9, 7],
+            &[0.6, 0.5, 0.4, 0.9, 0.8, 0.7, 0.2, 0.3, 0.4, 0.0, 0.0, 0.0],
+            &[0, 4, 0, 4]
+        ));
+        assert_eq!(store.snapshot().grids, grids_before);
+        assert_eq!(store.lookup_row(7).expect("row").rgb, [0.6, 0.5, 0.4]);
+        let slot = 7u32.wrapping_mul(HASH_MULTIPLIER) as usize & (TABLE_HASH_SLOTS - 1);
+        assert_eq!(
+            &store.snapshot().table_hash[slot * 4..slot * 4 + 4],
+            &[7, 0, 0, 1]
+        );
+        // 9 goes into the next free slot after the colliding chain, not over the first row.
+        let mut probe = 9u32.wrapping_mul(HASH_MULTIPLIER) as usize & (TABLE_HASH_SLOTS - 1);
+        while store.snapshot().table_hash[probe * 4] != 9 {
+            assert_eq!(store.snapshot().table_hash[probe * 4 + 3], 1);
+            probe = (probe + 1) & (TABLE_HASH_SLOTS - 1);
+        }
+        assert_eq!(store.snapshot().table_hash[probe * 4 + 1], 2);
     }
 }

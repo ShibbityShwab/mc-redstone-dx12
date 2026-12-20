@@ -20,8 +20,12 @@ import java.util.List;
  * main/water TLASes and writes four linear signals. Native code consumes those four signals
  * through a dedicated AMD Ray Regeneration 1.2.1 path-trace context (direct/indirect diffuse and
  * direct/indirect specular) and writes the denoised signals back over the same textures. The
- * composite here keeps the existing world-colour copy as the texture/geometry/entity carrier and
- * uses the path-traced diffuse, indirect/local-light and specular energy to drive an
+ * signals are <b>first-bounce-albedo-free</b> (denoising.md 5.1.1): the path shader removes the
+ * first-bounce diffuse albedo and scalar specular F0 from the four RGB signals and carries that
+ * guide in the preserved direct-signal alpha channels (packed; see {@code DecodePrimaryGuide}).
+ * The composite re-applies the guide once after RR, before summing or tinting. The composite
+ * keeps the existing world-colour copy as the texture/geometry/entity carrier and uses the
+ * re-modulated path-traced diffuse, indirect/local-light and specular energy to drive an
  * exposure-calibrated gain, coloured GI tint, ambient fill and specular highlights. Materials are
  * still per-block averages rather than per-hit texture/normal maps; entities are primary AABB
  * proxies. On path-trace failure the caller falls through to the untouched hybrid chain.
@@ -68,6 +72,48 @@ final class Dx12PathTracePass {
             return saturate((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14));
         }
 
+        // AMD RR 1.2.1 albedo-free contract (path-trace route): the first-bounce guide is
+        // carried through the preserved direct-signal alpha channels while RR denoises the RGB
+        // signals. DirectDiffuse.a = low half word, DirectSpecular.a = high half word of a
+        // 31-bit payload (diffuse R8 | G8<<8 | B8<<16 | scalar F0 7 bits << 24); payload 0
+        // (both direct alphas 0) = primary sky/uncovered. Half codes use the zero word or
+        // exponent 1..30 only. Mirror of the encoder in rt_path_trace.hlsl and of the CPU
+        // helpers in path_trace.rs.
+        static const uint GUIDE_CODE_COUNT = 61440u;
+        static const uint GUIDE_HALF_CODES = 30720u;
+
+        uint GuideCodeFromWord(uint word)
+        {
+            if (word == 0u) return 0u;
+            uint sign = word & 0x8000u;
+            uint exponent = (word >> 10u) & 31u;
+            uint mantissa = word & 1023u;
+            return 1u + ((sign != 0u) ? GUIDE_HALF_CODES : 0u)
+                + ((exponent - 1u) << 10u) + mantissa;
+        }
+
+        uint GuideCodeFromValue(float v)
+        {
+            return GuideCodeFromWord(f32tof16(v) & 0xFFFFu);
+        }
+
+        // Decodes the packed first-bounce guide. Returns false for the sky sentinel; on a
+        // covered pixel diffuseAlbedo = BaseColor * (1 - metalness) and specularF0 is the
+        // scalar reflectance the path shader removed from direct/indirect specular.
+        bool DecodePrimaryGuide(float lowValue, float highValue,
+                                out float3 diffuseAlbedo, out float specularF0)
+        {
+            uint payload = GuideCodeFromValue(highValue) * GUIDE_CODE_COUNT
+                + GuideCodeFromValue(lowValue);
+            diffuseAlbedo = float3(0.0, 0.0, 0.0);
+            specularF0 = 0.0;
+            if (payload == 0u) return false;
+            diffuseAlbedo = float3(payload & 255u, (payload >> 8u) & 255u,
+                                   (payload >> 16u) & 255u) / 255.0;
+            specularF0 = ((payload >> 24u) & 127u) / 127.0;
+            return true;
+        }
+
         float4 main(float4 position : SV_POSITION, float2 uv : TEXCOORD0) : SV_TARGET
         {
             uint2 p = (uint2)max(position.xy, float2(0.0, 0.0));
@@ -78,13 +124,19 @@ final class Dx12PathTracePass {
             float4 id = IndirectDiffuse.Load(int3(p, 0));
             float4 ds = DirectSpecular.Load(int3(p, 0));
             float4 is = IndirectSpecular.Load(int3(p, 0));
-            float coverage = saturate(dd.a);
+            float3 diffuseAlbedo;
+            float specularF0;
+            bool covered = DecodePrimaryGuide(dd.a, ds.a, diffuseAlbedo, specularF0);
+            float coverage = covered ? 1.0 : 0.0;
 
             // Stage-B guided preview: the hybrid world colour carries raster textures, entities,
             // water colour and sky. Path-traced signals supply calibrated lighting/reflection
             // evidence instead of replacing those pixels with neutral-proxy path radiance.
-            float3 diffuse = NonNeg(dd.rgb + id.rgb);
-            float3 specular = NonNeg(ds.rgb + is.rgb);
+            // Re-apply the first-bounce guide AFTER RR (denoising.md 5.1.1): the signals are
+            // albedo-free, so multiply each bucket by its decoded first-bounce reflectance
+            // before summing. This also reconstructs the raw (non-RR) signal when RR did not run.
+            float3 diffuse = NonNeg(dd.rgb + id.rgb) * diffuseAlbedo;
+            float3 specular = NonNeg(ds.rgb + is.rgb) * specularF0;
             float diffuseLum = Luma(diffuse);
             float specLum = Luma(specular);
             float indirectLum = Luma(NonNeg(id.rgb));
@@ -192,8 +244,12 @@ final class Dx12PathTracePass {
 
     private Dx12GpuTexture[] targets = new Dx12GpuTexture[4];
     private Dx12GpuTextureView[] views = new Dx12GpuTextureView[4];
-    private Dx12GpuTexture linearTexture;
-    private Dx12GpuTextureView linearView;
+    private final Dx12GpuTexture[] linearTextures = new Dx12GpuTexture[2];
+    private final Dx12GpuTextureView[] linearViews = new Dx12GpuTextureView[2];
+    /** Buffer the current frame composites into; never the history buffer it samples. */
+    private int linearWriteIndex;
+    /** Buffer holding the most recently completed frame, used as history when continuous. */
+    private int linearHistoryIndex = 1;
     private int width;
     private int height;
     private Dx12GpuBuffer constantsBuffer;
@@ -205,13 +261,10 @@ final class Dx12PathTracePass {
     private int historyFormat = -1;
     private long tonemapPipeline;
     private int tonemapFormat = -1;
-    private Dx12GpuTexture historyTexture;
-    private Dx12GpuTextureView historyView;
     private int historyWidth;
     private int historyHeight;
     private int historyTargetFormat = -1;
     private boolean historyValid;
-    private boolean historyCopyBroken;
     private boolean historyLoggedFirstUse;
     private int lastHistoryFrame = Integer.MIN_VALUE;
     private float lastCamX, lastCamY, lastCamZ;
@@ -237,7 +290,11 @@ final class Dx12PathTracePass {
     }
 
     private void ensureTargets(int w, int h) {
-        if (targets[0] != null && width == w && height == h) {
+        if (width == w && height == h
+            && targets[0] != null && targets[1] != null
+            && targets[2] != null && targets[3] != null
+            && views[0] != null && views[1] != null
+            && views[2] != null && views[3] != null) {
             return;
         }
         closeTargets();
@@ -256,48 +313,58 @@ final class Dx12PathTracePass {
                 GpuFormat.RGBA16_FLOAT, w, h, 1, 1);
             views[i] = new Dx12GpuTextureView(targets[i], 0, 1);
         }
-        linearTexture = new Dx12GpuTexture(
-            GpuTexture.USAGE_TEXTURE_BINDING | GpuTexture.USAGE_RENDER_ATTACHMENT,
-            "rt-path-trace linear hdr", GpuFormat.RGBA16_FLOAT, w, h, 1, 1);
-        linearView = new Dx12GpuTextureView(linearTexture, 0, 1);
+        ensureHistory(w, h);
         System.err.println("[rt-path-trace] Stage-C linear-HDR preview targets created " + w + "x" + h
-            + " signals=4 (RGBA16F) + linear RGBA16F accumulation target");
+            + " signals=4 (RGBA16F) + linear RGBA16F ping-pong targets");
         System.err.flush();
     }
 
     private void closeHistory() {
-        if (historyView != null) {
-            historyView.close();
-            historyView = null;
-        }
-        if (historyTexture != null) {
-            historyTexture.close();
-            historyTexture = null;
+        for (int i = 0; i < linearTextures.length; i++) {
+            if (linearViews[i] != null) {
+                linearViews[i].close();
+                linearViews[i] = null;
+            }
+            if (linearTextures[i] != null) {
+                linearTextures[i].close();
+                linearTextures[i] = null;
+            }
         }
         historyWidth = 0;
         historyHeight = 0;
         historyTargetFormat = -1;
         historyValid = false;
+        linearWriteIndex = 0;
+        linearHistoryIndex = 1;
     }
 
-    private void ensureHistory(Frame f) {
+    private void ensureHistory(int w, int h) {
         int fmt = GpuFormat.RGBA16_FLOAT.ordinal();
-        if (historyTexture != null && historyWidth == f.width && historyHeight == f.height
-            && historyTargetFormat == fmt) {
+        if (linearTextures[0] != null && linearTextures[1] != null
+            && linearViews[0] != null && linearViews[1] != null
+            && historyWidth == w && historyHeight == h && historyTargetFormat == fmt) {
             return;
         }
         closeHistory();
-        historyTexture = new Dx12GpuTexture(GpuTexture.USAGE_TEXTURE_BINDING,
-            "rt-path-trace linear history", GpuFormat.RGBA16_FLOAT, f.width, f.height, 1, 1);
-        historyView = new Dx12GpuTextureView(historyTexture, 0, 1);
-        historyWidth = f.width;
-        historyHeight = f.height;
+        for (int i = 0; i < linearTextures.length; i++) {
+            linearTextures[i] = new Dx12GpuTexture(
+                GpuTexture.USAGE_TEXTURE_BINDING | GpuTexture.USAGE_RENDER_ATTACHMENT,
+                "rt-path-trace linear hdr " + i, GpuFormat.RGBA16_FLOAT, w, h, 1, 1);
+            linearViews[i] = new Dx12GpuTextureView(linearTextures[i], 0, 1);
+        }
+        historyWidth = w;
+        historyHeight = h;
         historyTargetFormat = fmt;
+        linearWriteIndex = 0;
+        linearHistoryIndex = 1;
         historyValid = false;
     }
 
     private boolean historyContinuous(Frame f) {
-        if (!historyValid || historyCopyBroken || historyTexture == null || historyView == null) {
+        if (!historyValid
+            || linearTextures[0] == null || linearTextures[1] == null
+            || linearViews[0] == null || linearViews[1] == null
+            || linearWriteIndex == linearHistoryIndex) {
             return false;
         }
         if (historyWidth != f.width || historyHeight != f.height
@@ -472,8 +539,11 @@ final class Dx12PathTracePass {
         }
         ensureConstants();
         ensureTargets(f.width, f.height);
-        ensureHistory(f);
+        ensureHistory(f.width, f.height);
         writeConstants(f);
+        boolean wantHistory = historyContinuous(f);
+        // A failed or discontinuous frame must not leave the prior buffer eligible as history.
+        historyValid = false;
         int offset = Math.floorMod(f.frameIndex, CONST_RING) * CONST_SLOT;
         boolean ok;
         try {
@@ -502,7 +572,6 @@ final class Dx12PathTracePass {
                 + " (four-signal path trace; denoised by native AMD RR when guides are ready)");
             System.err.flush();
         }
-        boolean wantHistory = historyContinuous(f);
         int texfmt = GpuFormat.RGBA16_FLOAT.ordinal();
         long pipeline = compositePipeline(texfmt, wantHistory);
         if (pipeline == 0L && wantHistory) {
@@ -528,8 +597,11 @@ final class Dx12PathTracePass {
             }
             return false;
         }
+        int writeIndex = linearWriteIndex;
+        int historyIndex = linearHistoryIndex;
         // Pass 1: linear-light guided composite (+ optional linear-HDR history) -> RGBA16F.
-        Dx12Native.dx12BeginRenderPass(ctx, new long[]{linearTexture.handle()}, new int[]{0},
+        Dx12Native.dx12BeginRenderPass(ctx, new long[]{linearTextures[writeIndex].handle()},
+            new int[]{0},
             new byte[]{0}, null, 0L, 0, (byte) 0, 0.0, 0, 0, f.width, f.height);
         try {
             Dx12Native.dx12SetPipeline(ctx, pipeline, false);
@@ -542,34 +614,13 @@ final class Dx12PathTracePass {
             refs.add(new Dx12ShaderPackRenderer.Dx12TextureRef(targets[2], views[2], texfmt, 3));
             refs.add(new Dx12ShaderPackRenderer.Dx12TextureRef(targets[3], views[3], texfmt, 3));
             if (wantHistory) {
-                refs.add(new Dx12ShaderPackRenderer.Dx12TextureRef(historyTexture, historyView,
-                    texfmt, 3));
+                refs.add(new Dx12ShaderPackRenderer.Dx12TextureRef(
+                    linearTextures[historyIndex], linearViews[historyIndex], texfmt, 3));
             }
             Dx12ShaderPackRenderer.pushDescriptors(ctx, refs, f.uniformBuffer, f.uniformSlot);
             Dx12Native.dx12Draw(ctx, 3, 1, 0, 0);
         } finally {
             Dx12Native.dx12EndRenderPass(ctx);
-        }
-        if (!historyCopyBroken && historyTexture != null) {
-            try {
-                Dx12Native.dx12CopyTextureToTexture(ctx, linearTexture.handle(), historyTexture.handle(),
-                    0, 0, 0, 0, 0, 0, f.width, f.height);
-                historyValid = true;
-                rememberPose(f);
-                if (wantHistory && !historyLoggedFirstUse) {
-                    historyLoggedFirstUse = true;
-                    System.err.println("[rt-path-trace] Stage-C linear-HDR preview history active: "
-                        + f.width + "x" + f.height
-                        + " (camera-continuous, relative HDR clamp, 0.65 history mix)");
-                    System.err.flush();
-                }
-            } catch (Throwable t) {
-                historyCopyBroken = true;
-                historyValid = false;
-                System.err.println("[rt-path-trace] preview history copy failed; "
-                    + "continuing without temporal history: " + t);
-                System.err.flush();
-            }
         }
         // Pass 2: exposure + ACES fit + sRGB encode -> the caller's display colour target.
         Dx12Native.dx12BeginRenderPass(ctx, new long[]{color.handle()}, new int[]{0},
@@ -577,17 +628,33 @@ final class Dx12PathTracePass {
         try {
             Dx12Native.dx12SetPipeline(ctx, tonemap, false);
             Dx12ShaderPackRenderer.pushDescriptors(ctx, List.of(
-                new Dx12ShaderPackRenderer.Dx12TextureRef(linearTexture, linearView, texfmt, 3)),
+                new Dx12ShaderPackRenderer.Dx12TextureRef(
+                    linearTextures[writeIndex], linearViews[writeIndex], texfmt, 3)),
                 f.uniformBuffer, f.uniformSlot);
             Dx12Native.dx12Draw(ctx, 3, 1, 0, 0);
         } finally {
             Dx12Native.dx12EndRenderPass(ctx);
+        }
+        // The rendered buffer becomes next frame's history; the old history becomes next
+        // frame's write target. Remember the pose even on a history-less frame so a following
+        // stationary frame can blend against the buffer rendered here.
+        linearWriteIndex = historyIndex;
+        linearHistoryIndex = writeIndex;
+        historyValid = true;
+        rememberPose(f);
+        if (wantHistory && !historyLoggedFirstUse) {
+            historyLoggedFirstUse = true;
+            System.err.println("[rt-path-trace] Stage-C linear-HDR preview history active: "
+                + f.width + "x" + f.height
+                + " (camera-continuous, relative HDR clamp, 0.65 history mix)");
+            System.err.flush();
         }
         composites++;
         return true;
     }
 
     private void closeTargets() {
+        closeHistory();
         for (int i = 0; i < views.length; i++) {
             if (views[i] != null) {
                 views[i].close();
@@ -597,14 +664,6 @@ final class Dx12PathTracePass {
                 targets[i].close();
                 targets[i] = null;
             }
-        }
-        if (linearView != null) {
-            linearView.close();
-            linearView = null;
-        }
-        if (linearTexture != null) {
-            linearTexture.close();
-            linearTexture = null;
         }
     }
 
@@ -635,7 +694,6 @@ final class Dx12PathTracePass {
         compositeFormat = -1;
         historyFormat = -1;
         tonemapFormat = -1;
-        historyCopyBroken = false;
         historyLoggedFirstUse = false;
         lastHistoryFrame = Integer.MIN_VALUE;
         width = 0;
