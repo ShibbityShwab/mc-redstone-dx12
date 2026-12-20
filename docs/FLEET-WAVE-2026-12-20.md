@@ -192,3 +192,39 @@ New docs: `renderer/docs/P-020d-CUTOUT.md`; new bench scenarios
 `max-quality-nrc-bridge-div2.json`, `max-quality-nrc-bridge-div1-full.json`; NRC A/B captures in
 `bench/matrix-fleet-nrc-normalized-*`, `matrix-fleet-nrc-div2-*`, `matrix-fleet-nrc-div1-full2-*`,
 `matrix-fleet-nrc-default-on-*`.
+
+## Goal round 3 — filtered atlas sampling + path-trace upload cache
+
+- **P-020c trilinear atlas filtering (shader + CPU mirrors):** DXC confirmed hardware `ddx/ddy`
+  are illegal in DXR `lib_6_3`, so `atlas-filtering` implemented explicit screen-space UV
+  derivative estimates feeding the D3D Tex2D LOD formula. Primary hits project camera ray
+  differentials through the surface tangent plane; secondary/AnyHit hits use a ray-cone footprint
+  (`origin footprint + t*pixelAngle`) carried in the 24-byte payload's previously reserved word
+  (`atlas_footprint`). `GetDimensions` supplies atlas size/mips; manual 2×2 bilinear at two mip
+  levels, clamping each tap, per-tap piecewise sRGB decode before blending, alpha linear; top-left
+  UV/no V flip preserved. The same filtered sample feeds base colour, RR guide albedo and the
+  AnyHit cutout test (cutoff 0.5). CPU mirrors/tests for mip dims, LOD from derivatives/footprint,
+  bilinear taps, trilinear weights, tangent/primary/camera-pixel-angle footprints, sRGB-vs-blend
+  ordering and NaN/degenerate cases; ignored GPU probe oracle updated. Residual: isotropic only
+  (no anisotropic filtering), density assumption 16 texels/block, AnyHit LOD approximate; not run
+  under GPU validation/DRED.
+- **X-030.7 path-trace light/entity upload cache:** `LightStore` carries a content revision;
+  `LightGridKey` keys a reusable `LightGridCache` by revision + exact camera bits + grid layout.
+  `build_grid` writes directly into final `[counts|indices]` layout (no temp 16 KiB + 384 KiB Vecs
+  /join copy). `PathTracePipeline` keeps per-descriptor-set light/entity upload keys;
+  `upload_lights_cached` / `upload_entity_boxes_cached` skip map/write when unchanged for that set
+  (3 sets), entity boxes write directly into mapped buffer with zero-fill for shrink/empty, and
+  zero-light path skips both maps with no rebuild/allocation. Native `rt_dispatch_path_trace` uses
+  the reusable payload instead of `build_grid(...).cloned()` (~408 KiB clone + ~0.8 MB/frame
+  scratch removed when lights>0; with lights=0 no light build/map). `SetEntityBoxes` bumps a
+  revision only on sanitized data change. Counters added: `rt.lights.{rebuilds,uploads,uploaded_bytes,skipped,zero}`,
+  `rt.entity_boxes.{uploads,uploaded_bytes,skipped}`. Tests: redstone-rt **184 passed** (incl.
+  lights/cache/per-set tests), native check OK. Residual: exact camera bits mean moving camera
+  still uploads each frame (no allocations, but no skip); radiance path call-site clone remains
+  (outside scope); no in-world GPU timer measurement yet.
+- **Runtime check `fleet-filter-perf`:** DLL `3fc3317ab1d443b0`, `pathTrace=710/716`,
+  `nrcPath=710/710`, reflections 0/0, **33.0 rendered fps** at native 2560×1440 (down from 36.3
+  with the pre-filter build in single-run A/B — trilinear taps + AnyHit cost included), masks raw
+  .9800 / resolved .9440, clean capture
+  [evidence/fleet-trilinear-perf-20261220.png](evidence/fleet-trilinear-perf-20261220.png) and live
+  [evidence/fleet-round3-live-20261220.webp](evidence/fleet-round3-live-20261220.webp).

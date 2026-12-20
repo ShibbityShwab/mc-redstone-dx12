@@ -75,7 +75,8 @@
 //       adapter (Dx12GpuTextureView of AtlasIds.BLOCKS); NULL when unavailable
 //   Hit groups (P-020d): HitGroup (ClosestHit only) for SOLID and the water TLAS, and
 //       CutoutHitGroup (CutoutAnyHit + ClosestHit) selected by cutout instance descriptors.
-//       The AnyHit alpha-tests CUTOUT terrain against BlockAtlas alpha at the interpolated UV.
+//       The AnyHit alpha-tests CUTOUT terrain against the filtered BlockAtlas alpha at the
+//       interpolated UV (same filtered sample as the base-colour path, cutoff 0.5).
 //   b1 PathTraceHitAttributeCounts: uint4(main instance count, water instance count,
 //       atlas bound 0/1, atlas SRV linearizes on read 0/1) root constants
 //   u0..u3 the four RGBA16F signal targets
@@ -92,6 +93,9 @@
 // Half-float codes with exponent 1..30 only: 30 exponents x 1024 mantissas x 2 signs.
 #define RT_PATH_GUIDE_CODE_COUNT 61440u
 #define RT_PATH_GUIDE_HALF_CODES 30720u
+// AnyHit has no legal derivative op in lib_6_3; its primary-ray mip hint approximates the
+// Minecraft atlas density as 16 mip-0 texels per world-unit block face.
+#define RT_PATH_ATLAS_TEXELS_PER_BLOCK 16.0
 
 cbuffer PathTraceConstants : register(b0)
 {
@@ -160,7 +164,8 @@ StructuredBuffer<HitAttributeRecord> WaterHitAttributes : register(t9);
 StructuredBuffer<HitAttributeInstance> WaterHitAttributeInstances : register(t10);
 // Minecraft block atlas (P-020c). UVs are Minecraft baked-quad atlas UVs: top-left origin,
 // +u right, +v down, already normalised to the stitched atlas. D3D12 `Load` row 0 is the top
-// row, so the V axis is used as-is (no flip). Only mip 0 is read (per-texel, nearest).
+// row, so the V axis is used as-is (no flip). No sampler is bound: the shader filters the
+// full mip chain manually with GetDimensions + Load (see Block-atlas filtering below).
 Texture2D<float4> BlockAtlas : register(t11);
 RWTexture2D<float4> OutDirectDiffuse : register(u0);
 RWTexture2D<float4> OutIndirectDiffuse : register(u1);
@@ -171,6 +176,9 @@ RWTexture2D<float4> OutIndirectSpecular : register(u3);
 //   ClosestHit: instance = InstanceID() + 1, primitive_index = PrimitiveIndex(),
 //               barycentrics = attr.barycentrics, t = RayTCurrent()
 //   Miss:       instance = 0, other fields 0, t = 0
+//   atlas_footprint: input world-space pixel footprint at the ray origin for CutoutAnyHit
+//               (unchanged by ClosestHit/Miss). < 0 means "primary camera ray, use only the
+//               ray-cone growth in AnyHit"; >= 0 is the footprint at the launching vertex.
 // A shadow ray starts at t = -1 and SKIP_CLOSEST_HIT_SHADER:
 //   unblocked -> Miss sets t = 0 (visible)
 //   blocked   -> neither export runs, t stays -1 (occluded)
@@ -182,7 +190,7 @@ struct PathPayload
     uint primitive_index;   // byte 4
     float2 barycentrics;    // byte 8 (DXR b1, b2)
     float t;                // byte 16
-    uint reserved;          // byte 20 (sizeof = 24)
+    float atlas_footprint;  // byte 20: AnyHit origin footprint (< 0 = primary ray); sizeof = 24
 };
 
 // Fresh payload for a surface/shadow trace: instance/primitive/barycentrics zero, t = -1 so a
@@ -194,7 +202,7 @@ PathPayload MakePayload()
     payload.primitive_index = 0u;
     payload.barycentrics = float2(0.0, 0.0);
     payload.t = -1.0;
-    payload.reserved = 0u;
+    payload.atlas_footprint = -1.0;
     return payload;
 }
 
@@ -405,33 +413,167 @@ float3 AtlasSrgbToLinear(float3 c)
     return lerp(low, high, step(0.04045, c));
 }
 
-// Minecraft atlas UV -> mip-0 texel coordinate. Top-left origin, +v down: D3D12 `Load` row 0
-// is the top row, so no V flip. UVs are clamped to the atlas and floored to the containing
-// texel (nearest, per-texel lookup; no mip/animation filtering yet).
-int2 AtlasTexelCoord(float2 uv, uint width, uint height)
+// ===========================================================================
+// Block-atlas filtering (P-020c quality follow-up)
+// ===========================================================================
+// No sampler is bound to `t11`; every tap is an explicit `Texture2D.Load`:
+//   * UVs are clamped to [0,1] (never wrapped), top-left origin, +v down, no V flip;
+//   * the mip level is the D3D Tex2D LOD formula on screen-space UV derivatives:
+//       rho = max(length(duvDx * size), length(duvDy * size))
+//       lod = log2(max(rho, 1)), clamped to [0, mipCount - 1]
+//     where `size` and `mipCount` come from `BlockAtlas.GetDimensions` (zero or NaN
+//     derivative footprint selects mip 0, +Inf selects the last mip). DXR lib_6_3 forbids
+//     derivative ops (`ddx`/`ddy`) in every ray-tracing stage, so the UV derivatives are
+//     estimated explicitly from screen-space ray footprints:
+//       - primary hits: camera ray differentials (CameraRight/CameraUp * 2*tanHalf/size)
+//         projected onto the surface tangent plane and converted to UV using Minecraft's
+//         density of 16 mip-0 texels per world-unit block (`AtlasPrimaryFootprint`);
+//       - secondary hits and AnyHit: a ray-cone world footprint (origin footprint +
+//         RayTCurrent() * camera pixel angle) with the same 16-texels-per-block density;
+//   * each mip level is a manual bilinear filter over four `Load` taps whose indices are
+//     clamped to that mip's extent (clamp addressing, never wrap);
+//   * the exact sRGB EOTF is applied to every RGB tap BEFORE the bilinear/trilinear blend
+//     (the RGBA8_UNORM atlas texels are sRGB-encoded); alpha stays linear and is blended raw;
+//   * trilinear blends the two adjacent mip levels with the fractional LOD.
+
+// Clamp the atlas UV to [0,1]. Any NaN component selects (0,0) instead of propagating NaN;
+// +/-Inf clamps to the corresponding edge. No wrap: a UV of 1.0 stays at the last texel.
+float2 AtlasClampUv(float2 uv)
 {
-    const float2 clamped = saturate(uv);
-    const int2 maximum = int2((int)width - 1, (int)height - 1);
-    return clamp(int2(floor(clamped * float2((float)width, (float)height))),
-                 int2(0, 0), maximum);
+    if (any(isnan(uv))) return float2(0.0, 0.0);
+    return clamp(uv, float2(0.0, 0.0), float2(1.0, 1.0));
+}
+
+// Size of a mip level: max(1, floor(size / 2^mip)), matching D3D's mip dimension rule.
+float2 AtlasMipDimensions(uint width, uint height, uint mip)
+{
+    return float2((float)max(width >> mip, 1u), (float)max(height >> mip, 1u));
+}
+
+// D3D Tex2D LOD formula on explicit UV derivatives, clamped to the available mip chain.
+// Zero/NaN derivatives -> mip 0; +Inf -> the last mip.
+float AtlasMipLodFromDerivatives(float2 duvDx, float2 duvDy, uint width, uint height,
+                                 uint mipCount)
+{
+    if (width == 0u || height == 0u || mipCount == 0u) return 0.0;
+    const float2 size = float2((float)width, (float)height);
+    const float rho = max(length(duvDx * size), length(duvDy * size));
+    const float maxLod = (float)(mipCount - 1u);
+    if (!(rho > 0.0)) return 0.0; // zero or NaN footprint
+    if (isinf(rho)) return maxLod;
+    return clamp(log2(rho), 0.0, maxLod);
+}
+
+// Mip LOD from an isotropic world-space pixel footprint at the hit (longer screen axis).
+// The Minecraft atlas density (16 mip-0 texels per world-unit block) converts the footprint
+// to an estimated normalized-UV screen derivative magnitude; the D3D rho formula above then
+// maps it to the clamped mip level. Zero/negative/NaN footprint -> mip 0; +Inf -> last mip.
+float AtlasMipLodFromFootprint(float worldFootprint, uint width, uint height, uint mipCount)
+{
+    if (width == 0u || height == 0u || mipCount == 0u) return 0.0;
+    if (!(worldFootprint > 0.0)) return 0.0;
+    const float texelFootprint = worldFootprint * RT_PATH_ATLAS_TEXELS_PER_BLOCK;
+    const float2 duvDx = float2(texelFootprint / (float)width, 0.0);
+    return AtlasMipLodFromDerivatives(duvDx, float2(0.0, 0.0), width, height, mipCount);
+}
+
+// One atlas tap at `texel` on `mip`: index clamped to the mip extent, RGB sRGB-decoded per
+// tap unless the SRV format already linearizes on read (b1.w == 1), alpha left linear.
+float4 AtlasLoadLinear(int2 texel, uint mip, int2 maximum)
+{
+    const float4 tap = BlockAtlas.Load(int3(clamp(texel, int2(0, 0), maximum), (int)mip));
+    const float3 rgb = saturate(tap.rgb);
+    return float4((HitAttributeInstanceCounts.w == 0u) ? AtlasSrgbToLinear(rgb) : rgb,
+                  saturate(tap.a));
+}
+
+// Manual bilinear filter at one mip level. `uv` is clamped first; texel centres sit at
+// (i + 0.5) / mipSize, so the sample position is uv * mipSize - 0.5. The four taps are
+// clamped independently to [0, mipSize - 1] (standard clamp addressing, no wrap), and the
+// already-linear RGB and raw alpha are blended with the same bilinear weights.
+float4 AtlasBilinear(float2 uv, uint width, uint height, uint mip)
+{
+    const float2 size = AtlasMipDimensions(width, height, mip);
+    const float2 texelPos = AtlasClampUv(uv) * size - 0.5;
+    const float2 base = floor(texelPos);
+    const float2 f = texelPos - base;
+    const int2 i0 = int2(base);
+    const int2 maximum = int2((int)size.x - 1, (int)size.y - 1);
+    const float4 t00 = AtlasLoadLinear(int2(i0.x, i0.y), mip, maximum);
+    const float4 t10 = AtlasLoadLinear(int2(i0.x + 1, i0.y), mip, maximum);
+    const float4 t01 = AtlasLoadLinear(int2(i0.x, i0.y + 1), mip, maximum);
+    const float4 t11 = AtlasLoadLinear(int2(i0.x + 1, i0.y + 1), mip, maximum);
+    return lerp(lerp(t00, t10, f.x), lerp(t01, t11, f.x), f.y);
+}
+
+// Trilinear sample at an explicit LOD. The LOD is sanitized here (NaN/negative -> 0,
+// +Inf -> last mip), so callers may pass raw derivative or ray-cone estimates. With a
+// single-level atlas (mipCount == 1) this is exactly the bilinear mip-0 sample.
+float4 AtlasSampleFiltered(float2 uv, float lod, uint width, uint height, uint mipCount)
+{
+    const float maxLod = (float)(max(mipCount, 1u) - 1u);
+    if (!(lod >= 0.0)) lod = 0.0;
+    const float clampedLod = min(lod, maxLod);
+    const uint mip0 = (uint)floor(clampedLod);
+    const uint mip1 = min(mip0 + 1u, (uint)maxLod);
+    const float blend = clampedLod - (float)mip0;
+    const float4 s0 = AtlasBilinear(uv, width, height, mip0);
+    if (mip1 == mip0 || blend <= 0.0) return s0;
+    const float4 s1 = AtlasBilinear(uv, width, height, mip1);
+    return lerp(s0, s1, blend);
+}
+
+// Camera pixel angular size (world footprint per pixel at unit distance).
+float AtlasCameraPixelAngle()
+{
+    const float angleX = 2.0 * abs(CameraRight.w) / max(Viewport.x, 1.0);
+    const float angleY = 2.0 * abs(CameraUp.w) / max(Viewport.y, 1.0);
+    return max(angleX, angleY);
+}
+
+// World-space footprint across one camera pixel of a ray differential `dD` for the ray
+// direction `D` hitting a plane of normal `N` at distance `t`. Differentiating the plane
+// constraint N.(O + t D) = const gives dP = t * (dD - D * (N.dD)/(N.D)); the denominator
+// is clamped away from zero so grazing rays do not explode the footprint.
+float AtlasTangentFootprint(float3 D, float3 dD, float3 N, float t)
+{
+    const float ndd = dot(N, D);
+    const float ndDelta = dot(N, dD);
+    const float denom = (abs(ndd) < 0.05) ? (ndd >= 0.0 ? 0.05 : -0.05) : ndd;
+    const float3 dP = t * (dD - D * (ndDelta / denom));
+    return length(dP);
+}
+
+// Primary-hit screen footprint from the camera ray differentials: linear perspective gives
+// dD/dpixel = CameraRight * 2*tanHalfX/width and -CameraUp * 2*tanHalfY/height.
+float AtlasPrimaryFootprint(float3 D, float3 N, float t)
+{
+    const float3 dDdx = CameraRight.xyz * (2.0 * abs(CameraRight.w) / max(Viewport.x, 1.0));
+    const float3 dDdy = -CameraUp.xyz * (2.0 * abs(CameraUp.w) / max(Viewport.y, 1.0));
+    return max(AtlasTangentFootprint(D, dDdx, N, t),
+               AtlasTangentFootprint(D, dDdy, N, t));
 }
 
 // Sample the stitched block atlas for a valid hit-attribute UV and return linear RGB times the
-// per-face RGB tint as diffuse albedo. Returns false (keep the caller's block-average albedo,
-// then apply only the tint) when the attributes are absent or no atlas SRV is bound.
-bool SampleAtlasAlbedo(HitAttributesSample attributes, out float3 albedo)
+// per-face RGB tint as diffuse albedo. `atlasFootprint` is the world-space pixel footprint at
+// the hit from the ray-differential/ray-cone estimate. Returns false (keep the caller's
+// block-average albedo, then apply only the tint) when the attributes are absent, no atlas SRV
+// is bound or the atlas has zero dimensions.
+bool SampleAtlasAlbedo(HitAttributesSample attributes, float atlasFootprint, out float3 albedo)
 {
     albedo = float3(0.0, 0.0, 0.0);
     if (!attributes.valid || HitAttributeInstanceCounts.z == 0u) return false;
     uint atlasWidth;
     uint atlasHeight;
-    BlockAtlas.GetDimensions(atlasWidth, atlasHeight);
+    uint atlasMips;
+    BlockAtlas.GetDimensions(0, atlasWidth, atlasHeight, atlasMips);
     if (atlasWidth == 0u || atlasHeight == 0u) return false;
-    const int2 texel = AtlasTexelCoord(attributes.uv, atlasWidth, atlasHeight);
-    const float4 atlasTexel = BlockAtlas.Load(int3(texel, 0));
-    float3 rgb = saturate(atlasTexel.rgb);
-    if (HitAttributeInstanceCounts.w == 0u) rgb = AtlasSrgbToLinear(rgb);
-    albedo = saturate(rgb * saturate(attributes.rgb));
+    atlasMips = max(atlasMips, 1u);
+    const float atlasLod = AtlasMipLodFromFootprint(
+        atlasFootprint, atlasWidth, atlasHeight, atlasMips);
+    const float4 sample = AtlasSampleFiltered(
+        attributes.uv, atlasLod, atlasWidth, atlasHeight, atlasMips);
+    albedo = saturate(saturate(sample.rgb) * saturate(attributes.rgb));
     return true;
 }
 
@@ -442,8 +584,13 @@ bool SampleAtlasAlbedo(HitAttributesSample attributes, out float3 albedo)
 // AnyHit alpha test for the cutout hit group. Only CUTOUT terrain instances select this hit
 // group; SOLID geometry keeps its opaque BLAS flag and the closest-hit-only HitGroup, so its
 // texels (whose packed alpha may be 0) are never tested. A missing atlas or missing hit-attribute
-// sidecar has no alpha to test and keeps the pre-P-020d opaque fallback.
-bool CutoutAlphaPasses(uint instancePlusOne, uint primitiveIndex, float2 barycentrics)
+// sidecar has no alpha to test and keeps the opaque fallback. The alpha comes from the SAME
+// filtered trilinear sample as the base-colour path (`AtlasSampleFiltered`). The world-space
+// footprint at the hit is the ray-gen origin footprint hint in PathPayload plus the ray-cone
+// growth RayTCurrent() * camera pixel angle; a primary ray has no origin hint (< 0) and uses
+// only the ray-cone term. Derivatives are not valid in an AnyHit shader.
+bool CutoutAlphaPasses(uint instancePlusOne, uint primitiveIndex, float2 barycentrics,
+                       float atlasFootprintHint)
 {
     if (HitAttributeInstanceCounts.z == 0u) return true;
     const HitAttributesSample attributes = SampleHitAttributes(
@@ -451,19 +598,26 @@ bool CutoutAlphaPasses(uint instancePlusOne, uint primitiveIndex, float2 barycen
     if (!attributes.valid) return true;
     uint atlasWidth;
     uint atlasHeight;
-    BlockAtlas.GetDimensions(atlasWidth, atlasHeight);
+    uint atlasMips;
+    BlockAtlas.GetDimensions(0, atlasWidth, atlasHeight, atlasMips);
     if (atlasWidth == 0u || atlasHeight == 0u) return true;
-    const int2 texel = AtlasTexelCoord(attributes.uv, atlasWidth, atlasHeight);
-    const float alpha = saturate(BlockAtlas.Load(int3(texel, 0)).a);
+    atlasMips = max(atlasMips, 1u);
+    float footprint = max(RayTCurrent(), 0.0) * AtlasCameraPixelAngle();
+    if (atlasFootprintHint >= 0.0) footprint += atlasFootprintHint;
+    const float atlasLod = AtlasMipLodFromFootprint(
+        footprint, atlasWidth, atlasHeight, atlasMips);
+    const float alpha = AtlasSampleFiltered(
+        attributes.uv, atlasLod, atlasWidth, atlasHeight, atlasMips).a;
     return alpha >= RT_PATH_CUTOUT_ALPHA_CUTOFF;
 }
 
 // Atlas-sampled albedo when available; otherwise the exact previous per-face tint of the
-// block-average material lookup (no atlas -> unchanged fallback).
-void ResolveAtlasAlbedo(HitAttributesSample attributes, inout float3 albedo)
+// block-average material lookup (no atlas -> unchanged fallback). `atlasFootprint` is the
+// world-space pixel footprint at the hit; primary and secondary hits share this exact path.
+void ResolveAtlasAlbedo(HitAttributesSample attributes, float atlasFootprint, inout float3 albedo)
 {
     float3 sampled;
-    if (SampleAtlasAlbedo(attributes, sampled))
+    if (SampleAtlasAlbedo(attributes, atlasFootprint, sampled))
         albedo = sampled;
     else if (attributes.valid)
         albedo = saturate(albedo * saturate(attributes.rgb));
@@ -963,9 +1117,10 @@ bool SampleGgxHalfVector(float3 N, float roughness, float u1, float u2, out floa
 // ---------------------------------------------------------------------------
 // Direct lighting: next-event estimation at sampled sun direction + block lights
 // ---------------------------------------------------------------------------
-bool TraceShadow(float3 origin, float3 direction, float tmax)
+bool TraceShadow(float3 origin, float3 direction, float tmax, float atlasFootprintHint)
 {
     PathPayload payload = MakePayload();
+    payload.atlas_footprint = atlasFootprintHint;
     RayDesc ray;
     ray.Origin = origin;
     ray.Direction = direction;
@@ -999,7 +1154,7 @@ float3 SampleSunDirection(float3 S, float cosMax, float u1, float u2)
 // Diffuse-only local block lights (the prototype does not spend rays on
 // analytic GGX highlights from every grid light). Formula and grid are the
 // existing rt_lighting.hlsl conventions.
-float3 LocalBlockLight(float3 P, float3 N, inout uint rng)
+float3 LocalBlockLight(float3 P, float3 N, float atlasFootprintHint, inout uint rng)
 {
     float3 sum = float3(0.0, 0.0, 0.0);
     const uint total = (uint)max(Counts.y, 0.0);
@@ -1033,14 +1188,14 @@ float3 LocalBlockLight(float3 P, float3 N, inout uint rng)
         const float3 e = colInt.rgb * colInt.w * att * ndl;
         const float t = sqrt(d2) - 1e-3;
         if (t <= 0.0) continue;
-        if (TraceShadow(P + N * RT_PATH_SHADOW_BIAS, L, t))
+        if (TraceShadow(P + N * RT_PATH_SHADOW_BIAS, L, t, atlasFootprintHint))
             sum += e;
     }
     return sum;
 }
 
 void AddDirect(float3 P, float3 N, float3 V, float3 albedo, float roughness,
-               float3 f0, bool includeLocal, inout uint rng,
+               float3 f0, bool includeLocal, float atlasFootprintHint, inout uint rng,
                out float3 dDiffuse, out float3 dSpecular)
 {
     dDiffuse = float3(0.0, 0.0, 0.0);
@@ -1065,7 +1220,7 @@ void AddDirect(float3 P, float3 N, float3 V, float3 albedo, float roughness,
     {
         const float3 shadowOrigin = P + N * RT_PATH_SHADOW_BIAS;
         if (TraceShadow(shadowOrigin, L,
-                        max(PathParams.y, RT_PATH_TMAX_DEFAULT)))
+                        max(PathParams.y, RT_PATH_TMAX_DEFAULT), atlasFootprintHint))
         {
             dDiffuse += albedo * (1.0 / RT_PATH_PI) * sunIrradiance * ndl;
             const float spec = DirectSpecular(N, V, L, roughness, f0.x);
@@ -1074,7 +1229,7 @@ void AddDirect(float3 P, float3 N, float3 V, float3 albedo, float roughness,
     }
     if (includeLocal)
     {
-        const float3 local = LocalBlockLight(P, N, rng);
+        const float3 local = LocalBlockLight(P, N, atlasFootprintHint, rng);
         dDiffuse += albedo * (1.0 / RT_PATH_PI) * local;
     }
 }
@@ -1084,7 +1239,8 @@ void AddDirect(float3 P, float3 N, float3 V, float3 albedo, float roughness,
 // The first-bounce guide removed here (albedo, f0.x) is packed into the direct alpha side
 // channel by EncodePrimaryGuide and re-applied after RR in Dx12PathTracePass.COMPOSITE_PS.
 void AddDirectPrimary(float3 P, float3 N, float3 V, float roughness, bool includeLocal,
-                      inout uint rng, out float3 dDiffuse, out float3 dSpecular)
+                      float atlasFootprintHint, inout uint rng, out float3 dDiffuse,
+                      out float3 dSpecular)
 {
     dDiffuse = float3(0.0, 0.0, 0.0);
     dSpecular = float3(0.0, 0.0, 0.0);
@@ -1099,7 +1255,7 @@ void AddDirectPrimary(float3 P, float3 N, float3 V, float roughness, bool includ
     {
         const float3 shadowOrigin = P + N * RT_PATH_SHADOW_BIAS;
         if (TraceShadow(shadowOrigin, L,
-                        max(PathParams.y, RT_PATH_TMAX_DEFAULT)))
+                        max(PathParams.y, RT_PATH_TMAX_DEFAULT), atlasFootprintHint))
         {
             dDiffuse += (1.0 / RT_PATH_PI) * sunIrradiance * ndl;
             dSpecular += sunIrradiance * ndl * DirectSpecularWithoutF0(N, V, L, roughness);
@@ -1107,7 +1263,7 @@ void AddDirectPrimary(float3 P, float3 N, float3 V, float roughness, bool includ
     }
     if (includeLocal)
     {
-        const float3 local = LocalBlockLight(P, N, rng);
+        const float3 local = LocalBlockLight(P, N, atlasFootprintHint, rng);
         dDiffuse += (1.0 / RT_PATH_PI) * local;
     }
 }
@@ -1132,6 +1288,7 @@ void PathTraceRayGen()
     const float4 worldH = mul(CameraInvViewProj, float4(ndc, 1.0, 1.0));
     const float3 primary = normalize(worldH.xyz / max(worldH.w, 1e-6) - rayOrigin);
     const float tmax = max(PathParams.y, RT_PATH_TMAX_DEFAULT);
+    const float pixelAngle = AtlasCameraPixelAngle();
 
     uint rng = (uint)pix.x * 1973u + (uint)pix.y * 9277u
         + (uint)max(CameraForward.w, 0.0) * 26699u
@@ -1200,6 +1357,10 @@ void PathTraceRayGen()
     float primarySpecularF0 = 0.0;
     // First-continuation ray hit distance for the indirect signal alphas (0 = miss / no ray).
     float firstContinuationDistance = 0.0;
+    // World-space screen-pixel footprint at the current shading vertex. It is the AnyHit
+    // origin footprint for the next ray from this vertex, and secondary-hit LODs grow it by
+    // `hitDistance * pixelAngle` along the ray (primary AnyHit uses the ray-cone-only branch).
+    float surfaceFootprint = 0.0;
     if (useWater)
     {
         // Stage-C water/glass transport: dielectric Fresnel split between an outward reflection
@@ -1219,6 +1380,7 @@ void PathTraceRayGen()
         const float3 waterFallback = isGlass ? BlockFaceNormal(P, primary)
                                              : float3(0.0, 1.0, 0.0);
         N = ResolveHitNormal(waterAttributes, P, primary, waterFallback);
+        surfaceFootprint = AtlasPrimaryFootprint(primary, N, primaryT);
         const float dielectricF0 = DielectricF0(ior);
         const float cosI = saturate(dot(N, -primary));
         const float F = clamp(FresnelSchlick(dielectricF0, cosI), 0.0, 1.0);
@@ -1227,11 +1389,11 @@ void PathTraceRayGen()
         // without (1-F). Re-applying (F, 1-F) after RR reproduces the Fresnel split exactly.
         primaryDiffuseAlbedo = float3(1.0 - F, 1.0 - F, 1.0 - F);
         primarySpecularF0 = F;
-
         // Reflection ray into the opaque scene / sky.
         {
             const float3 R = reflect(primary, N);
             PathPayload rp = MakePayload();
+            rp.atlas_footprint = surfaceFootprint;
             RayDesc rr;
             rr.Origin = P + N * RT_PATH_BIAS;
             rr.Direction = R;
@@ -1250,9 +1412,11 @@ void PathTraceRayGen()
                 float3 albR, f0R, emR;
                 float roughR;
                 LoadMaterial(Pr, rp.instance, albR, roughR, f0R, emR);
-                ResolveAtlasAlbedo(reflectionAttributes, albR);
+                const float reflectionFootprint = surfaceFootprint + rp.t * pixelAngle;
+                ResolveAtlasAlbedo(reflectionAttributes, reflectionFootprint, albR);
                 float3 ddR, dsR;
-                AddDirect(Pr, Nr, -R, albR, roughR, f0R, true, rng, ddR, dsR);
+                AddDirect(Pr, Nr, -R, albR, roughR, f0R, true,
+                          reflectionFootprint, rng, ddR, dsR);
                 radiance = ddR + dsR + emR;
             }
             directSpecular += radiance;
@@ -1312,6 +1476,7 @@ void PathTraceRayGen()
                 exitDistance = maxThickness;
 
             PathPayload tp = MakePayload();
+            tp.atlas_footprint = surfaceFootprint;
             RayDesc tr;
             tr.Origin = exitOrigin;
             tr.Direction = exitDirection;
@@ -1330,9 +1495,11 @@ void PathTraceRayGen()
                 float3 albT, f0T, emT;
                 float roughT;
                 LoadMaterial(Pt, tp.instance, albT, roughT, f0T, emT);
-                ResolveAtlasAlbedo(transmissionAttributes, albT);
+                const float transmissionFootprint = surfaceFootprint + tp.t * pixelAngle;
+                ResolveAtlasAlbedo(transmissionAttributes, transmissionFootprint, albT);
                 float3 ddT, dsT;
-                AddDirect(Pt, Nt, -exitDirection, albT, roughT, f0T, true, rng, ddT, dsT);
+                AddDirect(Pt, Nt, -exitDirection, albT, roughT, f0T, true,
+                          transmissionFootprint, rng, ddT, dsT);
                 radiance = ddT + dsT + emT;
             }
             else
@@ -1367,8 +1534,9 @@ void PathTraceRayGen()
         const HitAttributesSample primaryAttributes = SampleHitAttributes(
             primaryInstance, opaque.primitive_index, opaque.barycentrics, false);
         N = ResolveHitNormal(primaryAttributes, P, primary, BlockFaceNormal(P, primary));
+        surfaceFootprint = AtlasPrimaryFootprint(primary, N, primaryT);
         LoadMaterial(P, primaryInstance, albedo, roughness, f0, emission);
-        ResolveAtlasAlbedo(primaryAttributes, albedo);
+        ResolveAtlasAlbedo(primaryAttributes, surfaceFootprint, albedo);
         primaryAttenuation = HitAttributeAttenuation(primaryAttributes);
     }
     primaryDiffuseAlbedo = albedo;
@@ -1377,7 +1545,7 @@ void PathTraceRayGen()
     primarySpecularF0 = f0.x;
     // Primary emission is additive and must not be multiplied by the first-bounce guide after
     // RR, so it is intentionally not added to any RR signal (see the header comment).
-    AddDirectPrimary(P, N, -primary, roughness, true, rng,
+    AddDirectPrimary(P, N, -primary, roughness, true, surfaceFootprint, rng,
                      directDiffuse, directSpecular);
     directDiffuse *= primaryAttenuation;
     directSpecular *= primaryAttenuation;
@@ -1444,6 +1612,7 @@ void PathTraceRayGen()
         // Offset the secondary origin along the geometric normal.
         const float3 nextOrigin = P + N * RT_PATH_BIAS;
         PathPayload next = MakePayload();
+        next.atlas_footprint = surfaceFootprint;
         RayDesc nextRay;
         nextRay.Origin = nextOrigin;
         nextRay.Direction = L;
@@ -1470,10 +1639,11 @@ void PathTraceRayGen()
         N = ResolveHitNormal(bounceAttributes, P, L, BlockFaceNormal(P, L));
         float3 bounceEmission;
         LoadMaterial(P, next.instance, albedo, roughness, f0, bounceEmission);
-        ResolveAtlasAlbedo(bounceAttributes, albedo);
+        surfaceFootprint += next.t * pixelAngle;
+        ResolveAtlasAlbedo(bounceAttributes, surfaceFootprint, albedo);
         specularOnly = false;
         float3 dd, ds;
-        AddDirect(P, N, V, albedo, roughness, f0, true, rng, dd, ds);
+        AddDirect(P, N, V, albedo, roughness, f0, true, surfaceFootprint, rng, dd, ds);
         const float3 radiance = throughput * (dd + ds + bounceEmission);
         if (firstLobe == 0) indirectDiffuse += radiance;
         else indirectSpecular += radiance;
@@ -1500,7 +1670,6 @@ void ClosestHit(inout PathPayload payload, in BuiltInTriangleIntersectionAttribu
     payload.primitive_index = PrimitiveIndex();
     payload.barycentrics = attr.barycentrics;
     payload.t = RayTCurrent();
-    payload.reserved = 0u;
 }
 
 // P-020d cutout hit group AnyHit: reject transparent CUTOUT texels so the ray continues to the
@@ -1508,7 +1677,8 @@ void ClosestHit(inout PathPayload payload, in BuiltInTriangleIntersectionAttribu
 [shader("anyhit")]
 void CutoutAnyHit(inout PathPayload payload, in BuiltInTriangleIntersectionAttributes attr)
 {
-    if (!CutoutAlphaPasses(InstanceID() + 1u, PrimitiveIndex(), attr.barycentrics))
+    if (!CutoutAlphaPasses(InstanceID() + 1u, PrimitiveIndex(), attr.barycentrics,
+                           payload.atlas_footprint))
         IgnoreHit();
 }
 
@@ -1519,5 +1689,4 @@ void Miss(inout PathPayload payload)
     payload.primitive_index = 0u;
     payload.barycentrics = float2(0.0, 0.0);
     payload.t = 0.0;
-    payload.reserved = 0u;
 }

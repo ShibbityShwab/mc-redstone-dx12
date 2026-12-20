@@ -894,7 +894,7 @@ fn analytic_cpu_model_pins_synthetic_primary_counts() {
 /// RGBA8 2x2 cutout test atlas: white RGB (so only the face tint colours the card) and alpha
 /// that exercises both sides of the 0.5 cutoff. Row 0 (v < 0.5) has 127 (reject) / 128 (accept);
 /// row 1 (v >= 0.5) has 0 (reject) / 255 (accept). D3D12 row 0 is the top row and the shader
-/// loads mip 0 without a V flip.
+/// filters the single mip level with manual bilinear `Load` taps, top-left origin, no V flip.
 const CUTOUT_ATLAS_RGBA: [u8; 16] = [
     255, 255, 255, 127, // row 0, x=0: alpha 127/255 < 0.5 -> rejected
     255, 255, 255, 128, // row 0, x=1: alpha 128/255 >= 0.5 -> accepted
@@ -1037,9 +1037,8 @@ fn dispatch_and_read(
     ])
 }
 
-/// CPU oracle for the leaf card: primary rays that hit the z=8 quad return the interpolated UV;
-/// the atlas alpha byte at that UV decides whether the cutout hit is opaque.
-fn cutout_card_at_pixel(constants: &PathTraceConstants, x: u32, y: u32) -> Option<(u32, u32)> {
+/// CPU oracle for the leaf card: primary rays that hit the z=8 quad return the interpolated UV.
+fn cutout_card_at_pixel(constants: &PathTraceConstants, x: u32, y: u32) -> Option<[f32; 2]> {
     let origin = [
         constants.camera_pos[0],
         constants.camera_pos[1],
@@ -1067,8 +1066,22 @@ fn cutout_card_at_pixel(constants: &PathTraceConstants, x: u32, y: u32) -> Optio
     if !(4.0..=12.0).contains(&px) || !(1.0..=5.0).contains(&py) {
         return None;
     }
-    let uv = [(px - 4.0) / 8.0, (py - 1.0) / 4.0];
-    path_trace::atlas_texel_coord(uv, 2, 2)
+    Some([(px - 4.0) / 8.0, (py - 1.0) / 4.0])
+}
+
+/// CPU mirror of the shader's filtered cutout alpha for the 2x2, one-mip test atlas: manual
+/// bilinear `Load` taps (mip 0 only, because `GetDimensions` reports a single level), alpha
+/// stays linear, UV clamped, top-left origin without a V flip.
+fn cutout_atlas_alpha(uv: [f32; 2]) -> f32 {
+    let Some(taps) = path_trace::atlas_bilinear_taps(uv, 2, 2, 0) else {
+        return 0.0;
+    };
+    let mut alpha = 0.0f32;
+    for (texel, weight) in taps.texels.iter().zip(taps.weights) {
+        let byte = CUTOUT_ATLAS_RGBA[((texel.1 * 2 + texel.0) as usize) * 4 + 3];
+        alpha += (f32::from(byte) / 255.0) * weight;
+    }
+    alpha.clamp(0.0, 1.0)
 }
 
 fn guides_close(a: Option<([f32; 3], f32)>, b: Option<([f32; 3], f32)>) -> bool {
@@ -1086,11 +1099,12 @@ fn guides_close(a: Option<([f32; 3], f32)>, b: Option<([f32; 3], f32)>) -> bool 
 /// Adds one CUTOUT card in front of the SOLID box with a 2x2 test atlas (white RGB; alpha
 /// 127/128 in one row and 0/255 in the other; green per-face tint). The same camera is dispatched
 /// against the baseline SOLID+water scene and the cutout scene, both with the atlas bound.
-/// Expected: pixels whose interpolated UV lands on alpha 0/127 pass through and match the
-/// baseline exactly; pixels landing on alpha 128/255 are opaque card hits and carry the green
-/// guide albedo. This exercises the cutout hit group, the AnyHit cutoff boundary, and the
-/// primary-ray pass-through. It does not measure a sun/local-shadow count (the source-contract
-/// test pins that the shadow TraceRay lost FORCE_OPAQUE).
+/// Expected: the filtered alpha at the interpolated UV (manual bilinear over the four clamped
+/// mip-0 texels) decides the CUTOUT test; alpha < 0.5 passes through and matches the baseline,
+/// alpha >= 0.5 is an opaque card hit carrying the green guide albedo. This exercises the cutout
+/// hit group, the AnyHit cutoff boundary, the filtered alpha path and primary-ray pass-through.
+/// It does not measure a sun/local-shadow count (the source-contract test pins that the shadow
+/// TraceRay lost FORCE_OPAQUE).
 #[test]
 #[ignore = "GPU lease required: builds a cutout card TLAS, uploads a 2x2 atlas SRV and dispatches the path tracer"]
 fn path_trace_cutout_card_alpha_is_sampled_by_the_anyhit_group() {
@@ -1155,13 +1169,13 @@ fn path_trace_cutout_card_alpha_is_sampled_by_the_anyhit_group() {
                 green_card_pixels += 1;
             }
             match cutout_card_at_pixel(&constants, x, y) {
-                Some((tx, ty)) => {
-                    let alpha = CUTOUT_ATLAS_RGBA[((ty * 2 + tx) as usize) * 4 + 3];
-                    if path_trace::cutout_alpha_byte_passes(alpha) {
+                Some(uv) => {
+                    let alpha = cutout_atlas_alpha(uv);
+                    if path_trace::cutout_alpha_passes(alpha) {
                         card_accepts += 1;
                         assert!(
                             green,
-                            "accepted cutout texel at ({x},{y}) alpha={alpha} texel=({tx},{ty}) \
+                            "accepted cutout texel at ({x},{y}) filtered alpha={alpha} uv={uv:?} \
                              must show the green card guide, got {cut_guide:?}"
                         );
                         assert!(
@@ -1175,7 +1189,7 @@ fn path_trace_cutout_card_alpha_is_sampled_by_the_anyhit_group() {
                         }
                         assert!(
                             !green,
-                            "rejected cutout texel at ({x},{y}) alpha={alpha} must not show the card"
+                            "rejected cutout texel at ({x},{y}) filtered alpha={alpha} must not show the card"
                         );
                     }
                 }

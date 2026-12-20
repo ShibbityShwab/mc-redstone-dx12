@@ -211,6 +211,66 @@ pub const PATH_TRACE_MATERIAL_RING: usize = 3;
 pub const PATH_TRACE_MATERIAL_RING_WAIT: std::time::Duration =
     std::time::Duration::from_millis(250);
 
+/// Per-descriptor-set cache of the last upload key written into that set's buffers.
+///
+/// Each descriptor ring set has its own copy of the light/grid/entity buffers (an earlier
+/// in-flight `DispatchRays` may still read the set it was recorded against), so a key is only
+/// valid for the set it was uploaded to. Rotating to another set misses once and then hits.
+#[derive(Debug, Clone)]
+struct PerSetUploadKeys<K: Copy + PartialEq> {
+    slots: [Option<K>; LIGHT_SETS],
+}
+
+impl<K: Copy + PartialEq> PerSetUploadKeys<K> {
+    fn new() -> Self {
+        Self {
+            slots: [None; LIGHT_SETS],
+        }
+    }
+
+    /// Whether `set` still holds content uploaded under `key`.
+    fn should_upload(&self, set: u32, key: K) -> bool {
+        self.slots[set as usize % LIGHT_SETS] != Some(key)
+    }
+
+    /// Record a successful upload of `key` into `set`.
+    fn record(&mut self, set: u32, key: K) {
+        self.slots[set as usize % LIGHT_SETS] = Some(key);
+    }
+
+    /// Forget what `set` holds (an uncached write or a failed upload).
+    fn invalidate(&mut self, set: u32) {
+        self.slots[set as usize % LIGHT_SETS] = None;
+    }
+
+    #[cfg(test)]
+    fn cached(&self, set: u32) -> Option<K> {
+        self.slots[set as usize % LIGHT_SETS]
+    }
+}
+
+/// Cache key for one entity-box upload.
+///
+/// The revision comes from the native entity-box store and changes only when its sanitized
+/// content changes; the box count is included so a length change always invalidates.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EntityBoxUploadKey {
+    /// Native entity-box content revision.
+    pub revision: u64,
+    /// Boxes carried by the upload (after capacity clamping).
+    pub count: usize,
+}
+
+impl EntityBoxUploadKey {
+    /// Build a key for `revision` with `boxes` box records (16 floats each).
+    pub fn new(revision: u64, boxes: &[f32]) -> Self {
+        Self {
+            revision,
+            count: (boxes.len() / ENTITY_BOX_FLOATS as usize).min(ENTITY_BOX_CAPACITY as usize),
+        }
+    }
+}
+
 /// Per-slot bookkeeping of the path-trace material upload ring.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct MaterialUploadSlotState {
@@ -1310,6 +1370,10 @@ pub struct PathTracePipeline {
     material_ring: MaterialUploadRingState,
     /// Scoped dynamic entity/particle AABB proxy buffer, one per descriptor ring set (`t6`).
     entity_boxes: [Buffer; LIGHT_SETS],
+    /// Last light/grid key successfully written into each descriptor set's buffers.
+    light_uploaded: PerSetUploadKeys<crate::lights::LightGridKey>,
+    /// Last entity-box key successfully written into each descriptor set's buffer.
+    entity_uploaded: PerSetUploadKeys<EntityBoxUploadKey>,
     /// Zeroed 112 B hit-attribute record bound at `t7`/`t9` when a family has no snapshot.
     attribute_empty_data: Buffer,
     /// Zeroed 16 B hit-attribute instance entry bound at `t8`/`t10` when a family has no snapshot.
@@ -1397,6 +1461,8 @@ impl PathTracePipeline {
             material_empty,
             material_ring: MaterialUploadRingState::new(),
             entity_boxes,
+            light_uploaded: PerSetUploadKeys::new(),
+            entity_uploaded: PerSetUploadKeys::new(),
             attribute_empty_data,
             attribute_empty_instances,
             material_count: 0,
@@ -1482,28 +1548,71 @@ impl PathTracePipeline {
         &self.attribute_empty_instances
     }
 
-    /// Upload up to [`ENTITY_BOX_CAPACITY`] proxy boxes into the current ring set's `t6` buffer.
+    /// Write the entity-box buffer for ring set `index` directly through its mapped memory.
+    ///
     /// The flat input has 16 floats per box in the shader layout; extra boxes are dropped and
-    /// non-finite floats become zero. The count header is written every call so stale boxes from
-    /// an earlier frame cannot be picked when the new upload is smaller.
-    pub fn upload_entity_boxes(&mut self, set: u32, boxes: &[f32]) -> Result<usize, DxrError> {
-        let index = set as usize % LIGHT_SETS;
-        let mut words = vec![0.0_f32; ENTITY_BOX_BUFFER_FLOATS];
-        let count = (boxes.len() / ENTITY_BOX_FLOATS as usize).min(ENTITY_BOX_CAPACITY as usize);
-        words[0] = count as f32;
-        let copy_floats = count * ENTITY_BOX_FLOATS as usize;
-        for (dst, src) in words[4..4 + copy_floats].iter_mut().zip(boxes.iter()) {
-            *dst = if src.is_finite() { *src } else { 0.0 };
-        }
+    /// non-finite floats become zero. The whole buffer is zero-filled first so a smaller upload
+    /// cannot expose stale boxes and the count header is zero when the input is empty.
+    fn write_entity_boxes(
+        &mut self,
+        index: usize,
+        boxes: &[f32],
+        count: usize,
+    ) -> Result<(), DxrError> {
         let buffer = &mut self.entity_boxes[index];
         {
             let mut mapped = buffer.map(MapAccess::Write, 0, ENTITY_BOX_BUFFER_BYTES)?;
-            for (destination, value) in mapped.as_mut_slice().chunks_exact_mut(4).zip(words.iter())
-            {
-                destination.copy_from_slice(&value.to_le_bytes());
+            let bytes = mapped.as_mut_slice();
+            bytes.fill(0);
+            bytes[0..4].copy_from_slice(&(count as f32).to_le_bytes());
+            let copy_floats = count * ENTITY_BOX_FLOATS as usize;
+            for (slot, source) in boxes.iter().take(copy_floats).enumerate() {
+                let value = if source.is_finite() { *source } else { 0.0 };
+                let offset = (4 + slot) * 4;
+                bytes[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
             }
         }
         buffer.unmap();
+        redstone_diag::counter!("rt.entity_boxes.uploads").inc();
+        redstone_diag::counter!("rt.entity_boxes.uploaded_bytes").add(ENTITY_BOX_BUFFER_BYTES);
+        Ok(())
+    }
+
+    /// Upload up to [`ENTITY_BOX_CAPACITY`] proxy boxes into the current ring set's `t6` buffer.
+    ///
+    /// This uncached entry point writes unconditionally (and invalidates the set's cache key), so
+    /// direct callers always observe their input. The frame path uses
+    /// [`Self::upload_entity_boxes_cached`].
+    pub fn upload_entity_boxes(&mut self, set: u32, boxes: &[f32]) -> Result<usize, DxrError> {
+        let index = set as usize % LIGHT_SETS;
+        let count = (boxes.len() / ENTITY_BOX_FLOATS as usize).min(ENTITY_BOX_CAPACITY as usize);
+        self.entity_uploaded.invalidate(set);
+        self.write_entity_boxes(index, boxes, count)?;
+        Ok(count)
+    }
+
+    /// Upload the entity boxes only when `key` differs from what ring set `set` already holds.
+    ///
+    /// An empty input still writes once per set (count header zero, stale boxes cleared), then
+    /// subsequent unchanged empty frames skip the allocation-free map-free fast path.
+    pub fn upload_entity_boxes_cached(
+        &mut self,
+        set: u32,
+        boxes: &[f32],
+        key: EntityBoxUploadKey,
+    ) -> Result<usize, DxrError> {
+        let count = (boxes.len() / ENTITY_BOX_FLOATS as usize).min(ENTITY_BOX_CAPACITY as usize);
+        let key = EntityBoxUploadKey {
+            revision: key.revision,
+            count,
+        };
+        if !self.entity_uploaded.should_upload(set, key) {
+            redstone_diag::counter!("rt.entity_boxes.skipped").inc();
+            return Ok(count);
+        }
+        let index = set as usize % LIGHT_SETS;
+        self.write_entity_boxes(index, boxes, count)?;
+        self.entity_uploaded.record(set, key);
         Ok(count)
     }
 
@@ -1660,21 +1769,12 @@ impl PathTracePipeline {
         Ok(())
     }
 
-    /// Write one frame's packed light list + candidate grid into set `set`'s UPLOAD buffers.
-    ///
-    /// Mirrors [`RadiancePipeline::upload_lights`]; the constants block's `counts.y` must match
-    /// [`Self::light_count`] at dispatch time.
-    pub fn upload_lights(
+    /// Write the packed light list + candidate grid into ring set `index`'s UPLOAD buffers.
+    fn write_light_payload(
         &mut self,
-        set: u32,
+        index: usize,
         payload: &crate::lights::LightPayload,
     ) -> Result<(), DxrError> {
-        if payload.count == 0 || payload.data.is_empty() || payload.grid.is_empty() {
-            self.light_count = 0;
-            self.grid_stored = 0;
-            return Ok(());
-        }
-        let index = set as usize % LIGHT_SETS;
         {
             let mut mapped =
                 self.lights[index].map(MapAccess::Write, 0, (payload.data.len() * 4) as u64)?;
@@ -1693,6 +1793,65 @@ impl PathTracePipeline {
             }
         }
         self.grid[index].unmap();
+        redstone_diag::counter!("rt.lights.uploads").inc();
+        redstone_diag::counter!("rt.lights.uploaded_bytes")
+            .add(((payload.data.len() + payload.grid.len()) * 4) as u64);
+        Ok(())
+    }
+
+    /// Write one frame's packed light list + candidate grid into set `set`'s UPLOAD buffers.
+    ///
+    /// This uncached entry point writes unconditionally (and invalidates the set's cache key);
+    /// mirrors [`RadiancePipeline::upload_lights`]. The constants block's `counts.y` must match
+    /// [`Self::light_count`] at dispatch time.
+    pub fn upload_lights(
+        &mut self,
+        set: u32,
+        payload: &crate::lights::LightPayload,
+    ) -> Result<(), DxrError> {
+        if payload.count == 0 || payload.data.is_empty() || payload.grid.is_empty() {
+            self.light_count = 0;
+            self.grid_stored = 0;
+            redstone_diag::counter!("rt.lights.skipped").inc();
+            return Ok(());
+        }
+        let index = set as usize % LIGHT_SETS;
+        self.light_uploaded.invalidate(set);
+        self.write_light_payload(index, payload)?;
+        self.light_count = payload.count;
+        self.grid_stored = payload.stored;
+        Ok(())
+    }
+
+    /// Upload the light payload only when `key` differs from what ring set `set` already holds.
+    ///
+    /// `key = None` (or an empty payload) is the zero-light fast path: no map, no key comparison
+    /// beyond resetting the evidence counts. The shader reads `Counts.y = 0` and returns before
+    /// touching either buffer, so earlier in-flight contents are never observed.
+    pub fn upload_lights_cached(
+        &mut self,
+        set: u32,
+        payload: &crate::lights::LightPayload,
+        key: Option<crate::lights::LightGridKey>,
+    ) -> Result<(), DxrError> {
+        if payload.count == 0 || payload.data.is_empty() || payload.grid.is_empty() || key.is_none()
+        {
+            self.light_count = 0;
+            self.grid_stored = 0;
+            redstone_diag::counter!("rt.lights.zero").inc();
+            redstone_diag::counter!("rt.lights.skipped").inc();
+            return Ok(());
+        }
+        let key = key.expect("checked above");
+        if !self.light_uploaded.should_upload(set, key) {
+            self.light_count = payload.count;
+            self.grid_stored = payload.stored;
+            redstone_diag::counter!("rt.lights.skipped").inc();
+            return Ok(());
+        }
+        let index = set as usize % LIGHT_SETS;
+        self.write_light_payload(index, payload)?;
+        self.light_uploaded.record(set, key);
         self.light_count = payload.count;
         self.grid_stored = payload.stored;
         Ok(())
@@ -1882,6 +2041,64 @@ mod tests {
                 "-DRT_SKY_DEPTH_EPS=3e-4".to_owned(),
             ]
         );
+    }
+
+    #[test]
+    fn per_set_upload_keys_skip_only_the_set_that_already_holds_the_key() {
+        let mut keys = PerSetUploadKeys::<u64>::new();
+        assert_eq!(LIGHT_SETS, 3, "three descriptor ring sets");
+        assert!(keys.should_upload(0, 10));
+        assert!(keys.should_upload(1, 10));
+        assert!(keys.should_upload(2, 10));
+        keys.record(0, 10);
+        assert!(!keys.should_upload(0, 10), "same set and same key skips");
+        assert!(
+            keys.should_upload(1, 10),
+            "an untouched set must still receive the upload"
+        );
+        assert!(
+            keys.should_upload(0, 11),
+            "a revision change invalidates the set"
+        );
+        keys.record(1, 10);
+        keys.record(2, 10);
+        assert!(!keys.should_upload(2, 10));
+        // A new revision goes to each set once, then the next cycle hits all three.
+        for set in 0..LIGHT_SETS as u32 {
+            assert!(keys.should_upload(set, 12));
+            keys.record(set, 12);
+        }
+        for set in 0..LIGHT_SETS as u32 {
+            assert!(!keys.should_upload(set, 12));
+        }
+        // Set selection wraps modulo the ring size, matching the buffer indexing.
+        assert_eq!(keys.cached(3), keys.cached(0));
+        keys.invalidate(0);
+        assert!(keys.should_upload(0, 12));
+        assert_eq!(keys.cached(0), None);
+        assert!(
+            !keys.should_upload(1, 12),
+            "invalidating one set leaves the others"
+        );
+    }
+
+    #[test]
+    fn entity_box_upload_keys_track_revision_count_and_capacity() {
+        let empty = EntityBoxUploadKey::new(0, &[]);
+        assert_eq!(empty.count, 0);
+        assert_ne!(empty, EntityBoxUploadKey::new(1, &[]), "revision change");
+        let one = EntityBoxUploadKey::new(0, &[0.0; 16]);
+        assert_eq!(one.count, 1);
+        assert_ne!(empty, one, "box count change");
+        assert_ne!(
+            one,
+            EntityBoxUploadKey::new(1, &[0.0; 16]),
+            "revision change"
+        );
+        let full = EntityBoxUploadKey::new(3, &vec![0.0; 32 * 16]);
+        assert_eq!(full.count, 32);
+        let over = EntityBoxUploadKey::new(3, &vec![0.0; 40 * 16]);
+        assert_eq!(over, full, "keys are clamped to the proxy capacity");
     }
 
     #[test]

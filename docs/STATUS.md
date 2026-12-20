@@ -85,6 +85,14 @@ now **default ON** (`fleet-nrc-default-on`, `nrcPath=646/646`, 36.3 fps, clean c
 `DX12_NRC_PATH_BRIDGE=0`). Final DLL `bbfafd7f0c89f2b5`, live client running max-quality all-on.
 Details: [FLEET-WAVE-2026-12-20.md](FLEET-WAVE-2026-12-20.md) and
 [renderer/docs/NRC-PATH-BRIDGE-TUNING.md](../renderer/docs/NRC-PATH-BRIDGE-TUNING.md).
+**Goal round 3:** atlas sampling upgraded to explicit-derivative trilinear filtering (camera
+ray-differential + ray-cone footprint, per-tap sRGB decode; `ddx/ddy` confirmed illegal in DXR
+lib_6_3) and path-trace light/entity uploads cached per descriptor set with direct grid layout (no
+408 KiB payload clone, zero-light fast path). Final DLL `3fc3317ab1d443b0`, live max-quality run
+33.0 rendered fps, `pathTrace=710/716`, `nrcPath=710/710`, clean capture
+[fleet-round3-live-20261220.webp](evidence/fleet-round3-live-20261220.webp); Rust workspace and
+Java green (redstone-rt 184). Remaining: LabPBR `_n`/`_s` per-texel maps, real TLAS entity/particle
+geometry, full dielectric/optical transport, F-014 UI, GPU timestamps.
 Default-hybrid no-regression: after pinning LOD off in the bench shipped-profile, a focused
 direct smoke measured 103.9 fps (p50 9.44 ms, p99 12.64 ms, windowFocused=true, masks within ~1.5%).
 Automated factory smoke rows were marked `windowFocused=false` by the new telemetry and were

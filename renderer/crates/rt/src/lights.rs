@@ -60,6 +60,9 @@ pub struct LightStore {
     max: i32,
     data: Vec<f32>,
     count: usize,
+    /// Monotonic content revision. Bumped only when the stored light list actually changes so
+    /// repeating the same `set` every frame does not invalidate the grid/upload cache.
+    revision: u64,
 }
 
 impl Default for LightStore {
@@ -76,6 +79,7 @@ impl LightStore {
             max: 0,
             data: vec![0.0; MAX_LIGHTS * FLOATS_PER_LIGHT],
             count: 0,
+            revision: 0,
         }
     }
 
@@ -129,21 +133,35 @@ impl LightStore {
             self.clear();
             return 0;
         }
-        self.data[..stored * FLOATS_PER_LIGHT]
-            .copy_from_slice(&packed[..stored * FLOATS_PER_LIGHT]);
+        let floats = stored * FLOATS_PER_LIGHT;
+        let incoming = &packed[..floats];
+        if self.count == stored && self.data[..floats] == *incoming {
+            return stored;
+        }
+        self.data[..floats].copy_from_slice(incoming);
         self.count = stored;
+        self.revision = self.revision.wrapping_add(1);
         stored
     }
 
     /// `rtxLightsClear`: drop every light.
     pub fn clear(&mut self) {
+        if self.count == 0 && self.data.iter().all(|value| *value == 0.0) {
+            return;
+        }
         self.count = 0;
         self.data.fill(0.0);
+        self.revision = self.revision.wrapping_add(1);
     }
 
     /// Stored lights (`gRtxLightCount`).
     pub const fn count(&self) -> usize {
         self.count
+    }
+
+    /// Monotonic content revision for upload-cache invalidation.
+    pub const fn revision(&self) -> u64 {
+        self.revision
     }
 
     /// The packed light records.
@@ -160,8 +178,35 @@ impl LightStore {
         if !self.enabled || self.count == 0 {
             return None;
         }
+        let mut payload = LightPayload::default();
+        self.build_grid_into(camera, &mut payload);
+        Some(payload)
+    }
+
+    /// Cache key for the packed light list and camera-centred grid at `camera`.
+    ///
+    /// The camera is quantised to its exact IEEE-754 bit pattern rather than a coarse cell: the
+    /// shader computes the lookup cell from the exact `CameraPos` uniform, so a coarser key would
+    /// return a stale grid near a cell boundary. A stationary camera therefore hits; any movement
+    /// that can change the grid (or the shader's lookup) misses.
+    pub fn grid_key(&self, camera: [f32; 3]) -> Option<LightGridKey> {
+        if !self.enabled || self.count == 0 {
+            return None;
+        }
+        Some(LightGridKey::new(self.revision, camera))
+    }
+
+    /// Rebuild `payload` in place, reusing its `data`/`grid` allocations.
+    ///
+    /// The output is byte-identical to [`Self::build_grid`]; the caller must only invoke this
+    /// while the store is enabled and non-empty.
+    fn build_grid_into(&self, camera: [f32; 3], payload: &mut LightPayload) {
         let count = self.count;
-        let mut data = vec![0.0f32; DATA_FLOATS];
+        let data = &mut payload.data;
+        if data.len() != DATA_FLOATS {
+            data.resize(DATA_FLOATS, 0.0);
+        }
+        data.fill(0.0);
         for (index, light) in self.data[..count * FLOATS_PER_LIGHT]
             .chunks_exact(FLOATS_PER_LIGHT)
             .enumerate()
@@ -177,8 +222,14 @@ impl LightStore {
             out[7] = light[6];
         }
 
-        let mut counts = vec![0u32; GRID_COUNT];
-        let mut indices = vec![0u32; GRID_COUNT * CELL_CAP];
+        // The grid is written straight into its final layout: `[0, GRID_COUNT)` counts followed
+        // by `GRID_COUNT * CELL_CAP` candidate indices. This replaces the two temporary Vecs and
+        // the copy that used to join them.
+        let grid = &mut payload.grid;
+        if grid.len() != GRID_UINTS {
+            grid.resize(GRID_UINTS, 0);
+        }
+        grid.fill(0);
         let mut stored = 0u32;
         for (light_index, light) in self.data[..count * FLOATS_PER_LIGHT]
             .chunks_exact(FLOATS_PER_LIGHT)
@@ -202,26 +253,126 @@ impl LightStore {
                         let Some(cell) = cell_index(cx, cy, cz) else {
                             continue;
                         };
-                        let at = counts[cell] as usize;
+                        let at = grid[cell] as usize;
                         if at >= CELL_CAP {
                             continue;
                         }
-                        indices[cell * CELL_CAP + at] = light_index as u32;
-                        counts[cell] = (at + 1) as u32;
+                        grid[GRID_INDEX_BASE + cell * CELL_CAP + at] = light_index as u32;
+                        grid[cell] = (at + 1) as u32;
                         stored += 1;
                     }
                 }
             }
         }
-        let mut grid = Vec::with_capacity(GRID_UINTS);
-        grid.extend_from_slice(&counts);
-        grid.extend_from_slice(&indices);
-        Some(LightPayload {
-            data,
-            grid,
-            count: count as u32,
-            stored,
-        })
+        payload.count = count as u32;
+        payload.stored = stored;
+    }
+}
+
+/// Cache key for one packed light upload.
+///
+/// A key changes when the light-store content revision changes, when the exact camera position
+/// changes, or when the grid layout parameters compiled into this build change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LightGridKey {
+    /// [`LightStore::revision`] the payload was built from.
+    pub revision: u64,
+    /// Exact camera-position bits (see [`LightStore::grid_key`] for why this is not coarser).
+    pub camera_bits: [u32; 3],
+    /// Grid cells per axis.
+    pub cells: i32,
+    /// Blocks per grid cell.
+    pub cell_size: i32,
+    /// Candidate capacity per cell.
+    pub cell_cap: usize,
+    /// First candidate-index word in `LightGrid`.
+    pub index_base: usize,
+}
+
+impl LightGridKey {
+    /// Build the key for `revision` and the exact camera position `camera`.
+    pub fn new(revision: u64, camera: [f32; 3]) -> Self {
+        Self {
+            revision,
+            camera_bits: [
+                camera[0].to_bits(),
+                camera[1].to_bits(),
+                camera[2].to_bits(),
+            ],
+            cells: GRID_CELLS,
+            cell_size: CELL_SIZE,
+            cell_cap: CELL_CAP,
+            index_base: GRID_INDEX_BASE,
+        }
+    }
+}
+
+/// Reusable CPU payload cache for the path-trace light upload.
+///
+/// The buffers are allocated once and rebuilt in place only when [`LightStore::grid_key`]
+/// changes. While the store is empty/disabled the cache reports `None` without rebuilding or
+/// allocating, which is the `lights=0` fast path.
+#[derive(Debug, Default)]
+pub struct LightGridCache {
+    payload: LightPayload,
+    key: Option<LightGridKey>,
+    rebuilds: u64,
+    hits: u64,
+}
+
+impl LightGridCache {
+    /// An empty cache with no payload allocations.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The most recently built payload. Its `count` is zero while the store is empty.
+    pub fn payload(&self) -> &LightPayload {
+        &self.payload
+    }
+
+    /// Key of the payload currently held, or `None` while the store is empty/disabled.
+    pub fn key(&self) -> Option<LightGridKey> {
+        self.key
+    }
+
+    /// Number of times the cache actually rebuilt the payload.
+    pub fn rebuilds(&self) -> u64 {
+        self.rebuilds
+    }
+
+    /// Number of refreshes that reused the cached payload.
+    pub fn hits(&self) -> u64 {
+        self.hits
+    }
+
+    /// Drop the cached key so the next non-empty refresh rebuilds in place.
+    pub fn invalidate(&mut self) {
+        self.key = None;
+    }
+
+    /// Refresh the cached payload for `store` at `camera`.
+    ///
+    /// Returns the current upload key when the store is enabled and non-empty; `None` is the
+    /// zero-light fast path (no rebuild, no allocation, and [`Self::payload`] reports `count = 0`).
+    pub fn refresh(&mut self, store: &LightStore, camera: [f32; 3]) -> Option<LightGridKey> {
+        let Some(key) = store.grid_key(camera) else {
+            self.key = None;
+            if self.payload.count != 0 || self.payload.stored != 0 {
+                self.payload.count = 0;
+                self.payload.stored = 0;
+            }
+            return None;
+        };
+        if self.key == Some(key) {
+            self.hits += 1;
+            return Some(key);
+        }
+        store.build_grid_into(camera, &mut self.payload);
+        self.key = Some(key);
+        self.rebuilds += 1;
+        redstone_diag::counter!("rt.lights.rebuilds").inc();
+        Some(key)
     }
 }
 
@@ -343,5 +494,223 @@ mod tests {
         assert_eq!(cell_index(15, 15, 15), Some(GRID_COUNT - 1));
         assert_eq!(cell_index(-1, 0, 0), None);
         assert_eq!(cell_index(16, 0, 0), None);
+    }
+
+    #[test]
+    fn the_light_revision_changes_only_with_content() {
+        let mut store = LightStore::new();
+        let tag = store.revision();
+        assert!(store.configure(true, 0));
+        assert_eq!(
+            store.revision(),
+            tag,
+            "enabling alone changes no light data"
+        );
+        let first = light(1.0, 2.0, 3.0, 8.0);
+        let second = light(4.0, 5.0, 6.0, 9.0);
+        let packed = first;
+        assert_eq!(store.set(1, &packed), 1);
+        let after_first = store.revision();
+        assert_ne!(after_first, tag);
+        assert_eq!(store.set(1, &packed), 1);
+        assert_eq!(
+            store.revision(),
+            after_first,
+            "repeating the same packed list must not invalidate the upload cache"
+        );
+        assert_eq!(store.set(1, &second), 1);
+        let after_second = store.revision();
+        assert_ne!(
+            after_second, after_first,
+            "changed light data is a new revision"
+        );
+        assert_eq!(store.set(0, &[]), 0);
+        let after_clear = store.revision();
+        assert_ne!(
+            after_clear, after_second,
+            "clearing the list is a new revision"
+        );
+        assert_eq!(store.set(0, &[]), 0);
+        assert_eq!(
+            store.revision(),
+            after_clear,
+            "clearing an empty list is a no-op"
+        );
+        assert_eq!(store.set(1, &packed), 1);
+        let after_refill = store.revision();
+        assert_ne!(after_refill, after_clear);
+        assert!(store.configure(false, 0));
+        assert_ne!(
+            store.revision(),
+            after_refill,
+            "disabling clears the list and invalidates the cache"
+        );
+        let disabled = store.revision();
+        assert!(!store.configure(false, 0));
+        assert!(store.configure(true, 0));
+        assert_eq!(
+            store.revision(),
+            disabled,
+            "re-enabling an empty list changes no data"
+        );
+    }
+
+    #[test]
+    fn the_grid_cache_reuses_buffers_until_revision_or_camera_changes() {
+        let store = store_with(&[light(10.0, 2.0, 11.0, 12.0)]);
+        let camera = [8.0, 0.0, 8.0];
+        let mut cache = LightGridCache::new();
+        let key = cache.refresh(&store, camera).expect("non-empty key");
+        assert_eq!(key, store.grid_key(camera).expect("key"));
+        assert_eq!(cache.rebuilds(), 1);
+        assert_eq!(cache.hits(), 0);
+        let data_ptr = cache.payload().data.as_ptr();
+        let grid_ptr = cache.payload().grid.as_ptr();
+        let expected = store.build_grid(camera).expect("reference payload");
+        assert_eq!(cache.payload(), &expected);
+
+        assert_eq!(cache.refresh(&store, camera), Some(key));
+        assert_eq!(
+            cache.rebuilds(),
+            1,
+            "same revision and camera reuse the payload"
+        );
+        assert_eq!(cache.hits(), 1);
+        assert_eq!(cache.payload().data.as_ptr(), data_ptr);
+        assert_eq!(cache.payload().grid.as_ptr(), grid_ptr);
+
+        // A camera change invalidates the grid, and the rebuild reuses the same allocations.
+        let moved = cache.refresh(&store, [8.5, 0.0, 8.0]).expect("moved key");
+        assert_ne!(moved, key);
+        assert_eq!(moved.camera_bits[0], 8.5f32.to_bits());
+        assert_eq!(cache.rebuilds(), 2);
+        assert_eq!(cache.payload().data.as_ptr(), data_ptr);
+        assert_eq!(cache.payload().grid.as_ptr(), grid_ptr);
+        assert_eq!(
+            cache.payload(),
+            &store.build_grid([8.5, 0.0, 8.0]).expect("moved reference")
+        );
+
+        // A one-ULP camera change is a distinct key: the grid is built from exact f32 input.
+        let close = f32::from_bits(8.5f32.to_bits() + 1);
+        let ulp = cache.refresh(&store, [close, 0.0, 8.0]).expect("ulp key");
+        assert_ne!(ulp, moved);
+
+        // Moving back is a miss again, because the cache holds the last payload only.
+        assert_eq!(cache.refresh(&store, camera), Some(key));
+        assert_eq!(cache.rebuilds(), 4);
+    }
+
+    #[test]
+    fn the_grid_cache_misses_when_the_light_revision_changes() {
+        let mut store = store_with(&[light(10.0, 2.0, 11.0, 12.0)]);
+        let camera = [8.0, 0.0, 8.0];
+        let mut cache = LightGridCache::new();
+        let first = cache.refresh(&store, camera).expect("first key");
+        assert_eq!(cache.refresh(&store, camera), Some(first));
+        assert_eq!(cache.rebuilds(), 1);
+        assert_eq!(cache.hits(), 1);
+
+        // Same content again: the store revision stays put and the cache still hits.
+        let packed = store.data()[..FLOATS_PER_LIGHT].to_vec();
+        assert_eq!(store.set(1, &packed), 1);
+        assert_eq!(cache.refresh(&store, camera), Some(first));
+        assert_eq!(cache.rebuilds(), 1);
+        assert_eq!(cache.hits(), 2);
+
+        // Different content (only the range changes) invalidates the grid.
+        assert_eq!(store.set(1, &light(10.0, 2.0, 11.0, 4.0)), 1);
+        let second = cache.refresh(&store, camera).expect("second key");
+        assert_ne!(second.revision, first.revision);
+        assert_eq!(cache.rebuilds(), 2);
+        assert_eq!(
+            cache.payload(),
+            &store.build_grid(camera).expect("rebuilt reference")
+        );
+
+        // Changing the count is a revision change too.
+        assert_eq!(
+            store.set(
+                2,
+                &[light(10.0, 2.0, 11.0, 4.0), light(9.0, 1.0, 9.0, 4.0)].concat()
+            ),
+            2
+        );
+        let third = cache.refresh(&store, camera).expect("third key");
+        assert_ne!(third.revision, second.revision);
+        assert_eq!(cache.rebuilds(), 3);
+        assert_eq!(cache.payload().count, 2);
+    }
+
+    #[test]
+    fn the_grid_cache_zero_light_path_neither_builds_nor_allocates() {
+        let mut store = LightStore::new();
+        let camera = [0.0, 0.0, 0.0];
+        let mut cache = LightGridCache::new();
+        assert_eq!(
+            cache.refresh(&store, camera),
+            None,
+            "disabled store fast path"
+        );
+        assert_eq!(cache.rebuilds(), 0);
+        assert_eq!(cache.payload().count, 0);
+        assert!(cache.payload().data.is_empty());
+        assert!(cache.payload().grid.is_empty());
+
+        assert!(store.configure(true, 0));
+        assert_eq!(cache.refresh(&store, camera), None, "zero lights fast path");
+        assert_eq!(cache.rebuilds(), 0);
+        assert!(cache.payload().data.is_empty());
+        assert!(cache.payload().grid.is_empty());
+
+        // Populate, then clear: the cached allocation is retained but no new build happens and
+        // the payload reports count/stored = 0 so the caller's upload takes the empty path.
+        store.set(1, &light(1.0, 2.0, 3.0, 8.0));
+        assert!(cache.refresh(&store, camera).is_some());
+        assert_eq!(cache.rebuilds(), 1);
+        let data_capacity = cache.payload().data.capacity();
+        let grid_capacity = cache.payload().grid.capacity();
+        store.set(0, &[]);
+        assert_eq!(cache.refresh(&store, camera), None);
+        assert_eq!(cache.rebuilds(), 1, "clearing does not rebuild the grid");
+        assert_eq!(cache.payload().count, 0);
+        assert_eq!(cache.payload().stored, 0);
+        assert_eq!(cache.payload().data.capacity(), data_capacity);
+        assert_eq!(cache.payload().grid.capacity(), grid_capacity);
+        // The stale buffers are never uploaded while empty; refilling rebuilds in place.
+        store.set(1, &light(1.0, 2.0, 3.0, 8.0));
+        assert!(cache.refresh(&store, camera).is_some());
+        assert_eq!(cache.rebuilds(), 2);
+        assert_eq!(cache.payload().count, 1);
+        assert_eq!(cache.payload().data.capacity(), data_capacity);
+        assert_eq!(cache.payload().grid.capacity(), grid_capacity);
+    }
+
+    #[test]
+    fn the_grid_key_pins_the_layout_and_exact_camera() {
+        let base = LightGridKey::new(7, [1.0, 2.0, 3.0]);
+        assert_eq!(base.cells, 16);
+        assert_eq!(base.cell_size, 8);
+        assert_eq!(base.cell_cap, 24);
+        assert_eq!(base.index_base, 4096);
+        assert_eq!(
+            base.camera_bits,
+            [1.0f32.to_bits(), 2.0f32.to_bits(), 3.0f32.to_bits()]
+        );
+        assert_ne!(
+            base,
+            LightGridKey::new(8, [1.0, 2.0, 3.0]),
+            "revision changed"
+        );
+        assert_ne!(
+            base,
+            LightGridKey::new(7, [f32::from_bits(1.0f32.to_bits() + 1), 2.0, 3.0]),
+            "one-ULP camera change"
+        );
+        assert_ne!(
+            base,
+            LightGridKey::new(7, [1.0, 2.0, 4.0]),
+            "camera cell changed"
+        );
     }
 }

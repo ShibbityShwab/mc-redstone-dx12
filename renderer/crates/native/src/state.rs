@@ -1489,6 +1489,12 @@ pub(crate) struct Session {
     pub(crate) rt_path_trace_rr_outputs: Option<([Texture; 4], u32, u32)>,
     /// Scoped dynamic entity/particle proxy boxes uploaded by Java only while `rt_path_trace=1`.
     pub(crate) path_trace_entity_boxes: Vec<f32>,
+    /// Content revision of `path_trace_entity_boxes`; bumped only when the sanitized packed
+    /// proxy data actually changes so an unchanged per-frame push skips the GPU upload.
+    pub(crate) path_trace_entity_revision: u64,
+    /// Reusable CPU payload for the path-trace light list + camera-centred candidate grid.
+    /// Rebuilt in place only when the light-store revision or exact camera position changes.
+    pub(crate) path_trace_light_cache: redstone_rt::lights::LightGridCache,
     /// Last `Dx12GpuTextureView` handle pushed by `dx12RtPathTraceSetAtlasSrv` (0 = none). The
     /// handle is resolved to its persistent SRV at dispatch time; a stale/closed view simply
     /// resolves to `None` and keeps the block-average fallback.
@@ -1613,6 +1619,8 @@ impl Session {
             rt_path_trace: None,
             rt_path_trace_rr_outputs: None,
             path_trace_entity_boxes: Vec::new(),
+            path_trace_entity_revision: 0,
+            path_trace_light_cache: redstone_rt::lights::LightGridCache::new(),
             path_trace_atlas_view: 0,
             path_trace_atlas_logged: 0,
             path_trace_atlas_warned: false,
@@ -3801,11 +3809,28 @@ impl Bridge {
     fn rt_path_trace_set_entity_boxes(&mut self, boxes: Vec<f32>) -> Result<(), BridgeError> {
         let session = self.ensure_session_mut()?;
         let max_floats = redstone_rt::rtpso::ENTITY_BOX_CAPACITY as usize * 16;
-        session.path_trace_entity_boxes = boxes
-            .into_iter()
-            .take(max_floats)
-            .map(|value| if value.is_finite() { value } else { 0.0 })
-            .collect();
+        let capped = &boxes[..boxes.len().min(max_floats)];
+        // Compare the sanitized incoming data against the retained Vec before touching it, so a
+        // repeated upload with the same proxies neither allocates nor bumps the upload revision.
+        let mut changed = session.path_trace_entity_boxes.len() != capped.len();
+        if !changed {
+            for (current, raw) in session.path_trace_entity_boxes.iter().zip(capped.iter()) {
+                let value = if raw.is_finite() { *raw } else { 0.0 };
+                if current.to_bits() != value.to_bits() {
+                    changed = true;
+                    break;
+                }
+            }
+        }
+        if changed {
+            session.path_trace_entity_boxes.clear();
+            session.path_trace_entity_boxes.extend(
+                capped
+                    .iter()
+                    .map(|value| if value.is_finite() { *value } else { 0.0 }),
+            );
+            session.path_trace_entity_revision = session.path_trace_entity_revision.wrapping_add(1);
+        }
         Ok(())
     }
 
@@ -3902,10 +3927,12 @@ impl Bridge {
             rt_path_trace,
             rt,
             lights,
+            path_trace_light_cache,
             gbuffer,
             capture,
             rt_path_trace_rr_outputs,
             path_trace_entity_boxes,
+            path_trace_entity_revision,
             ..
         } = session;
         let Some(pipeline) = rt_path_trace.as_mut() else {
@@ -3946,16 +3973,28 @@ impl Bridge {
                 ),
             );
         }
-        let payload = lights.build_grid([camera_x, camera_y, camera_z]);
-        let payload = payload.as_ref().cloned().unwrap_or_default();
-        if let Err(error) = pipeline.upload_lights(set, &payload) {
+        // Rebuild the packed light list + camera-centred grid only when the light-store content
+        // revision or the exact camera position changed, and keep the payload in the reusable
+        // cache (no per-frame `LightPayload` clone). The zero-light path returns `None` without
+        // building or allocating.
+        let camera = [camera_x, camera_y, camera_z];
+        let light_key = path_trace_light_cache.refresh(lights, camera);
+        if let Err(error) =
+            pipeline.upload_lights_cached(set, path_trace_light_cache.payload(), light_key)
+        {
             redstone_diag::log(
                 Level::Warn,
                 format!("[dx12-native] dx12RtDispatchPathTrace: light upload failed: {error}"),
             );
             return Ok(false);
         }
-        if let Err(error) = pipeline.upload_entity_boxes(set, path_trace_entity_boxes) {
+        let entity_key = redstone_rt::rtpso::EntityBoxUploadKey::new(
+            *path_trace_entity_revision,
+            path_trace_entity_boxes,
+        );
+        if let Err(error) =
+            pipeline.upload_entity_boxes_cached(set, path_trace_entity_boxes, entity_key)
+        {
             redstone_diag::log(
                 Level::Warn,
                 format!(

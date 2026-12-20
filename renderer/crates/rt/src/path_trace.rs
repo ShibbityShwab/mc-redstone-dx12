@@ -105,8 +105,9 @@ pub struct PathPayloadLayout {
     pub barycentrics: [f32; 2],
     /// `RayTCurrent()`.
     pub t: f32,
-    /// Reserved padding word, written as zero so the struct is a multiple of 8 bytes (24 B).
-    pub reserved: u32,
+    /// World-space screen-pixel footprint at the ray origin for `CutoutAnyHit`; a negative
+    /// value marks a primary camera ray (AnyHit uses only the ray-cone growth term).
+    pub atlas_footprint: f32,
 }
 
 const _: () = assert!(
@@ -462,7 +463,8 @@ pub fn format_is_srgb(format: DXGI_FORMAT) -> bool {
 /// Minecraft's baked-quad UVs have a top-left origin with +v pointing down the sprite; D3D12
 /// texture row 0 is the top row and `Load` uses `(x, y)` with the same row order, so there is
 /// NO V flip. UVs are clamped to the atlas, then scaled by the atlas dimensions and floored to
-/// the containing texel (nearest, per-texel lookup on mip 0).
+/// the containing texel. This nearest-texel helper is the CPU reference for the old mip-0
+/// lookup; the shader samples with the filtered trilinear path below.
 pub fn atlas_texel_coord(uv: [f32; 2], width: u32, height: u32) -> Option<(u32, u32)> {
     if width == 0 || height == 0 || !uv[0].is_finite() || !uv[1].is_finite() {
         return None;
@@ -472,6 +474,231 @@ pub fn atlas_texel_coord(uv: [f32; 2], width: u32, height: u32) -> Option<(u32, 
     let x = (u * width as f32).floor().min((width - 1) as f32) as u32;
     let y = (v * height as f32).floor().min((height - 1) as f32) as u32;
     Some((x, y))
+}
+
+/// Minecraft's stitched block atlas density assumed by the screen-space footprint estimate:
+/// 16 mip-0 texels per world-unit block face (mirrors `RT_PATH_ATLAS_TEXELS_PER_BLOCK`).
+pub const ATLAS_TEXELS_PER_BLOCK: f32 = 16.0;
+
+/// CPU mirror of the shader's `AtlasClampUv`: any NaN component selects `(0, 0)`, otherwise
+/// clamp to `[0, 1]` (no wrap, `+/-Inf` clamps to the corresponding edge).
+pub fn atlas_clamp_uv(uv: [f32; 2]) -> [f32; 2] {
+    if uv[0].is_nan() || uv[1].is_nan() {
+        return [0.0, 0.0];
+    }
+    [uv[0].clamp(0.0, 1.0), uv[1].clamp(0.0, 1.0)]
+}
+
+/// CPU mirror of `AtlasMipDimensions`: `max(1, floor(size / 2^mip))` per axis.
+pub fn atlas_mip_dimensions(width: u32, height: u32, mip: u32) -> (u32, u32) {
+    (
+        width.checked_shr(mip).unwrap_or(0).max(1),
+        height.checked_shr(mip).unwrap_or(0).max(1),
+    )
+}
+
+/// CPU mirror of `AtlasMipLodFromDerivatives`: the D3D Tex2D LOD formula
+/// `rho = max(length(duv_dx * size), length(duv_dy * size))`, `lod = log2(max(rho, 1))`,
+/// clamped to `[0, mip_count - 1]`. Zero or NaN `rho` selects mip 0; `+Inf` selects the
+/// last mip.
+pub fn atlas_mip_lod_from_derivatives(
+    duv_dx: [f32; 2],
+    duv_dy: [f32; 2],
+    width: u32,
+    height: u32,
+    mip_count: u32,
+) -> f32 {
+    if width == 0 || height == 0 || mip_count == 0 {
+        return 0.0;
+    }
+    let length = |d: [f32; 2]| {
+        let x = d[0] * width as f32;
+        let y = d[1] * height as f32;
+        (x * x + y * y).sqrt()
+    };
+    let rho = length(duv_dx).max(length(duv_dy));
+    let max_lod = (mip_count - 1) as f32;
+    if !(rho > 0.0) {
+        return 0.0;
+    }
+    if rho.is_infinite() {
+        return max_lod;
+    }
+    rho.log2().clamp(0.0, max_lod)
+}
+
+/// CPU mirror of `AtlasMipLodFromFootprint`: convert an isotropic world-space pixel footprint
+/// at the hit into an estimated normalized-UV screen derivative using the 16-texels-per-block
+/// Minecraft density, then apply the D3D LOD formula. Zero/negative/NaN -> mip 0; `+Inf` ->
+/// the last mip.
+pub fn atlas_mip_lod_from_footprint(
+    world_footprint: f32,
+    width: u32,
+    height: u32,
+    mip_count: u32,
+) -> f32 {
+    if width == 0 || height == 0 || mip_count == 0 || !(world_footprint > 0.0) {
+        return 0.0;
+    }
+    let texel_footprint = world_footprint * ATLAS_TEXELS_PER_BLOCK;
+    atlas_mip_lod_from_derivatives(
+        [texel_footprint / width as f32, 0.0],
+        [0.0, 0.0],
+        width,
+        height,
+        mip_count,
+    )
+}
+
+/// Four clamped bilinear taps and their weights for one mip level, mirroring `AtlasBilinear`.
+///
+/// Order is `(x0,y0), (x0+1,y0), (x0,y0+1), (x0+1,y0+1)`, i.e. top-left, top-right,
+/// bottom-left, bottom-right. Tap indices are clamped to `[0, mipSize - 1]` (clamp
+/// addressing, never wrap); top-left origin with `+v` down, so no V flip.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AtlasBilinearTaps {
+    pub texels: [(u32, u32); 4],
+    pub weights: [f32; 4],
+}
+
+/// CPU mirror of the four-tap bilinear filter in `AtlasBilinear` at one mip level. Returns
+/// `None` only when the atlas has zero width/height.
+pub fn atlas_bilinear_taps(
+    uv: [f32; 2],
+    width: u32,
+    height: u32,
+    mip: u32,
+) -> Option<AtlasBilinearTaps> {
+    if width == 0 || height == 0 {
+        return None;
+    }
+    let (mip_width, mip_height) = atlas_mip_dimensions(width, height, mip);
+    let clamped = atlas_clamp_uv(uv);
+    let texel_x = clamped[0] * mip_width as f32 - 0.5;
+    let texel_y = clamped[1] * mip_height as f32 - 0.5;
+    let base_x = texel_x.floor();
+    let base_y = texel_y.floor();
+    let fx = texel_x - base_x;
+    let fy = texel_y - base_y;
+    let x0 = base_x as i64;
+    let y0 = base_y as i64;
+    let max_x = i64::from(mip_width) - 1;
+    let max_y = i64::from(mip_height) - 1;
+    let clamp_x = |value: i64| value.clamp(0, max_x) as u32;
+    let clamp_y = |value: i64| value.clamp(0, max_y) as u32;
+    Some(AtlasBilinearTaps {
+        texels: [
+            (clamp_x(x0), clamp_y(y0)),
+            (clamp_x(x0 + 1), clamp_y(y0)),
+            (clamp_x(x0), clamp_y(y0 + 1)),
+            (clamp_x(x0 + 1), clamp_y(y0 + 1)),
+        ],
+        weights: [
+            (1.0 - fx) * (1.0 - fy),
+            fx * (1.0 - fy),
+            (1.0 - fx) * fy,
+            fx * fy,
+        ],
+    })
+}
+
+/// CPU mirror of the mip selection and blend factor in `AtlasSampleFiltered`:
+/// returns `(mip0, mip1, blend)` with `mip0 = floor(clamped_lod)`, `mip1 = min(mip0 + 1,
+/// max_mip)` and `blend = clamped_lod - mip0`. NaN/negative LOD -> mip 0; `+Inf` -> last mip
+/// with zero blend.
+pub fn atlas_trilinear_weights(lod: f32, mip_count: u32) -> (u32, u32, f32) {
+    let max_mip = mip_count.saturating_sub(1);
+    if !(lod >= 0.0) {
+        // Mirrors `AtlasSampleFiltered`: NaN/negative LOD is sanitized to 0 before selection.
+        let mip0 = 0u32;
+        let mip1 = (mip0 + 1).min(max_mip);
+        return (mip0, mip1, 0.0);
+    }
+    let clamped_lod = lod.min(max_mip as f32);
+    let mip0 = (clamped_lod.floor() as u32).min(max_mip);
+    let mip1 = (mip0 + 1).min(max_mip);
+    let blend = if mip1 == mip0 {
+        0.0
+    } else {
+        (clamped_lod - mip0 as f32).max(0.0)
+    };
+    (mip0, mip1, blend)
+}
+
+/// World-space footprint across one pixel of a ray differential `ddirection` for the ray
+/// direction `direction` hitting a plane of normal `normal` at distance `t`. Mirrors
+/// `AtlasTangentFootprint`: `dP = t * (dD - D * (N.dD)/(N.D))`, denominator clamped to
+/// `0.05` away from zero for grazing rays.
+pub fn atlas_tangent_footprint(
+    direction: [f32; 3],
+    ddirection: [f32; 3],
+    normal: [f32; 3],
+    t: f32,
+) -> f32 {
+    let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let ndd = dot(normal, direction);
+    let nd_delta = dot(normal, ddirection);
+    let denom = if ndd.abs() < 0.05 {
+        if ndd >= 0.0 { 0.05 } else { -0.05 }
+    } else {
+        ndd
+    };
+    let mut dp = [0.0f32; 3];
+    for axis in 0..3 {
+        dp[axis] = t * (ddirection[axis] - direction[axis] * (nd_delta / denom));
+    }
+    (dp[0] * dp[0] + dp[1] * dp[1] + dp[2] * dp[2]).sqrt()
+}
+
+/// CPU mirror of `AtlasPrimaryFootprint`: camera ray differentials across one pixel
+/// (`CameraRight * 2*tanHalfX/width`, `-CameraUp * 2*tanHalfY/height`) projected onto the
+/// surface tangent plane; the larger of the two screen axes is the primary footprint.
+pub fn atlas_primary_footprint(
+    direction: [f32; 3],
+    normal: [f32; 3],
+    t: f32,
+    camera_right: [f32; 4],
+    camera_up: [f32; 4],
+    viewport_width: f32,
+    viewport_height: f32,
+) -> f32 {
+    let scale_x = 2.0 * camera_right[3].abs() / viewport_width.max(1.0);
+    let scale_y = 2.0 * camera_up[3].abs() / viewport_height.max(1.0);
+    let ddx = [
+        camera_right[0] * scale_x,
+        camera_right[1] * scale_x,
+        camera_right[2] * scale_x,
+    ];
+    let ddy = [
+        -camera_up[0] * scale_y,
+        -camera_up[1] * scale_y,
+        -camera_up[2] * scale_y,
+    ];
+    atlas_tangent_footprint(direction, ddx, normal, t)
+        .max(atlas_tangent_footprint(direction, ddy, normal, t))
+}
+
+/// CPU mirror of `AtlasCameraPixelAngle`: the larger angular pixel size on either screen axis.
+pub fn atlas_camera_pixel_angle(
+    camera_right: [f32; 4],
+    camera_up: [f32; 4],
+    viewport_width: f32,
+    viewport_height: f32,
+) -> f32 {
+    let angle_x = 2.0 * camera_right[3].abs() / viewport_width.max(1.0);
+    let angle_y = 2.0 * camera_up[3].abs() / viewport_height.max(1.0);
+    angle_x.max(angle_y)
+}
+
+/// CPU mirror of the `CutoutAlphaPasses` footprint: the primary ray-cone growth
+/// `max(ray_t, 0) * pixel_angle`, plus the ray-gen origin footprint hint when it is
+/// non-negative (secondary/shadow rays).
+pub fn atlas_cutout_footprint(footprint_hint: f32, ray_t: f32, pixel_angle: f32) -> f32 {
+    let mut footprint = ray_t.max(0.0) * pixel_angle;
+    if footprint_hint >= 0.0 {
+        footprint += footprint_hint;
+    }
+    footprint
 }
 
 /// CPU mirror of the shader's piecewise sRGB EOTF (`AtlasSrgbToLinear` in `rt_path_trace.hlsl`).
@@ -1580,7 +1807,7 @@ mod tests {
             "float DirectSpecularWithoutF0(",
             "if (bounce > 0) weight *= FresnelSchlick(f0.x, vdoth);",
             "if (bounce > 0) throughput *= albedo / max(1.0 - pSpec, 1e-4);",
-            "AddDirectPrimary(P, N, -primary, roughness, true, rng,",
+            "AddDirectPrimary(P, N, -primary, roughness, true, surfaceFootprint, rng,",
             "primaryDiffuseAlbedo = albedo;",
             "primarySpecularF0 = f0.x;",
             "EncodePrimaryGuide(primaryDiffuseAlbedo, primarySpecularF0, guideLow, guideHigh);",
@@ -1851,14 +2078,14 @@ mod tests {
         assert_eq!(std::mem::offset_of!(PathPayloadLayout, primitive_index), 4);
         assert_eq!(std::mem::offset_of!(PathPayloadLayout, barycentrics), 8);
         assert_eq!(std::mem::offset_of!(PathPayloadLayout, t), 16);
-        assert_eq!(std::mem::offset_of!(PathPayloadLayout, reserved), 20);
+        assert_eq!(std::mem::offset_of!(PathPayloadLayout, atlas_footprint), 20);
 
         let payload = PathPayloadLayout {
             instance_plus_one: 7,
             primitive_index: 11,
             barycentrics: [0.25, 0.5],
             t: 3.5,
-            reserved: 0,
+            atlas_footprint: -1.0,
         };
         // SAFETY: `payload` is a live, plain-old-data value and the slice covers exactly its bytes.
         let bytes = unsafe {
@@ -1872,7 +2099,7 @@ mod tests {
         assert_eq!(&bytes[8..12], &0.25f32.to_le_bytes());
         assert_eq!(&bytes[12..16], &0.5f32.to_le_bytes());
         assert_eq!(&bytes[16..20], &3.5f32.to_le_bytes());
-        assert_eq!(&bytes[20..24], &0u32.to_le_bytes());
+        assert_eq!(&bytes[20..24], &(-1.0f32).to_le_bytes());
 
         let shader =
             redstone_shaders::source(redstone_shaders::ShaderId::RtPathTrace).replace("\r\n", "\n");
@@ -1882,13 +2109,13 @@ mod tests {
             "uint primitive_index;",
             "float2 barycentrics;",
             "float t;",
-            "uint reserved;",
+            "float atlas_footprint;",
             "PathPayload MakePayload()",
             "payload.instance = InstanceID() + 1u;",
             "payload.primitive_index = PrimitiveIndex();",
             "payload.barycentrics = attr.barycentrics;",
             "payload.t = RayTCurrent();",
-            "payload.reserved = 0u;",
+            "payload.atlas_footprint = -1.0;",
         ] {
             assert!(
                 shader.contains(token),
@@ -1958,25 +2185,40 @@ mod tests {
             "float HitAttributeAttenuation(HitAttributesSample attributes)",
             "if (!attributes.valid) return 1.0;",
             "return saturate(attributes.brightness) * light;",
-            // Atlas sampling helpers: GetDimensions + mip-0 Load, no V flip, sRGB EOTF only when
-            // the SRV format does not linearize on read, linear RGB x per-face tint.
+            // Atlas filtering helpers: GetDimensions(width, height, mips) + manual trilinear
+            // Load taps, UV clamp (no wrap, no V flip), per-tap sRGB EOTF only when the SRV
+            // format does not linearize on read, linear RGB x per-face tint. The mip is chosen
+            // from explicit screen-space footprint estimates (DXR lib_6_3 forbids ddx/ddy).
             "float3 AtlasSrgbToLinear(float3 c)",
-            "int2 AtlasTexelCoord(float2 uv, uint width, uint height)",
-            "bool SampleAtlasAlbedo(HitAttributesSample attributes, out float3 albedo)",
-            "void ResolveAtlasAlbedo(HitAttributesSample attributes, inout float3 albedo)",
+            "float2 AtlasClampUv(float2 uv)",
+            "float2 AtlasMipDimensions(uint width, uint height, uint mip)",
+            "float AtlasMipLodFromDerivatives(float2 duvDx, float2 duvDy, uint width, uint height,",
+            "float AtlasMipLodFromFootprint(float worldFootprint, uint width, uint height, uint mipCount)",
+            "float AtlasCameraPixelAngle()",
+            "float AtlasTangentFootprint(float3 D, float3 dD, float3 N, float t)",
+            "float AtlasPrimaryFootprint(float3 D, float3 N, float t)",
+            "float4 AtlasLoadLinear(int2 texel, uint mip, int2 maximum)",
+            "float4 AtlasBilinear(float2 uv, uint width, uint height, uint mip)",
+            "float4 AtlasSampleFiltered(float2 uv, float lod, uint width, uint height, uint mipCount)",
+            "bool SampleAtlasAlbedo(HitAttributesSample attributes, float atlasFootprint, out float3 albedo)",
+            "void ResolveAtlasAlbedo(HitAttributesSample attributes, float atlasFootprint, inout float3 albedo)",
             "if (!attributes.valid || HitAttributeInstanceCounts.z == 0u) return false;",
-            "BlockAtlas.GetDimensions(atlasWidth, atlasHeight);",
-            "const int2 texel = AtlasTexelCoord(attributes.uv, atlasWidth, atlasHeight);",
-            "const float4 atlasTexel = BlockAtlas.Load(int3(texel, 0));",
-            "if (HitAttributeInstanceCounts.w == 0u) rgb = AtlasSrgbToLinear(rgb);",
-            "albedo = saturate(rgb * saturate(attributes.rgb));",
-            "if (SampleAtlasAlbedo(attributes, sampled))",
+            "BlockAtlas.GetDimensions(0, atlasWidth, atlasHeight, atlasMips);",
+            "const float2 duvDx = float2(texelFootprint / (float)width, 0.0);",
+            "const float atlasLod = AtlasMipLodFromFootprint(",
+            "AtlasSrgbToLinear(rgb) : rgb,",
+            "const float4 s0 = AtlasBilinear(uv, width, height, mip0);",
+            "const float4 s1 = AtlasBilinear(uv, width, height, mip1);",
+            "return lerp(s0, s1, blend);",
+            "saturate(saturate(sample.rgb) * saturate(attributes.rgb))",
+            "if (SampleAtlasAlbedo(attributes, atlasFootprint, sampled))",
             "albedo = saturate(albedo * saturate(attributes.rgb));",
             // Primary shading uses the sampled-then-tinted albedo, geometric normal and baked
             // attenuation, while the block-average lookup and BlockFaceNormal stay the fallback.
             "const HitAttributesSample primaryAttributes = SampleHitAttributes(",
             "N = ResolveHitNormal(primaryAttributes, P, primary, BlockFaceNormal(P, primary));",
-            "ResolveAtlasAlbedo(primaryAttributes, albedo);",
+            "surfaceFootprint = AtlasPrimaryFootprint(primary, N, primaryT);",
+            "ResolveAtlasAlbedo(primaryAttributes, surfaceFootprint, albedo);",
             "primaryAttenuation = HitAttributeAttenuation(primaryAttributes);",
             "directDiffuse *= primaryAttenuation;",
             "directSpecular *= primaryAttenuation;",
@@ -1984,9 +2226,16 @@ mod tests {
             "const HitAttributesSample waterAttributes = SampleHitAttributes(",
             "N = ResolveHitNormal(waterAttributes, P, primary, waterFallback);",
             "LoadMaterial(P, primaryInstance, albedo, roughness, f0, emission);",
-            "ResolveAtlasAlbedo(reflectionAttributes, albR);",
-            "ResolveAtlasAlbedo(transmissionAttributes, albT);",
-            "ResolveAtlasAlbedo(bounceAttributes, albedo);",
+            "ResolveAtlasAlbedo(reflectionAttributes, reflectionFootprint, albR);",
+            "ResolveAtlasAlbedo(transmissionAttributes, transmissionFootprint, albT);",
+            "ResolveAtlasAlbedo(bounceAttributes, surfaceFootprint, albedo);",
+            // Ray-cone footprint propagation and AnyHit origin hints through the payload.
+            "payload.atlas_footprint = atlasFootprintHint;",
+            "rp.atlas_footprint = surfaceFootprint;",
+            "tp.atlas_footprint = surfaceFootprint;",
+            "next.atlas_footprint = surfaceFootprint;",
+            "surfaceFootprint += next.t * pixelAngle;",
+            "AddDirectPrimary(P, N, -primary, roughness, true, surfaceFootprint, rng,",
         ] {
             assert!(
                 shader.contains(token),
@@ -1997,7 +2246,9 @@ mod tests {
         // global normal/attenuation are only overridden for a valid attribute sample.
         assert!(shader.contains("if (!attributes.valid) return 1.0;"));
         assert!(shader.contains("else if (attributes.valid)"));
-        assert!(shader.contains("ResolveAtlasAlbedo(primaryAttributes, albedo);"));
+        assert!(
+            shader.contains("ResolveAtlasAlbedo(primaryAttributes, surfaceFootprint, albedo);")
+        );
 
         // Native dispatch must pass the hit-attribute binding borrowed from the active TLAS slot.
         let native_state = std::fs::read_to_string(concat!(
@@ -2062,6 +2313,260 @@ mod tests {
     }
 
     #[test]
+    fn block_atlas_bilinear_taps_use_texel_centres_edge_clamp_and_no_v_flip() {
+        // Texel centres sit at (i + 0.5) / size, so a UV at a texel centre selects that single
+        // texel (weight 1) and the tap indices are the containing texel and its neighbours.
+        let centre = atlas_bilinear_taps([2.5 / 8.0, 1.5 / 4.0], 8, 4, 0).unwrap();
+        assert_eq!(centre.texels, [(2, 1), (3, 1), (2, 2), (3, 2)]);
+        assert_eq!(centre.weights, [1.0, 0.0, 0.0, 0.0]);
+
+        // A UV exactly between two texel centres blends 50/50 across the shared edge.
+        let edge = atlas_bilinear_taps([3.0 / 8.0, 1.5 / 4.0], 8, 4, 0).unwrap();
+        assert_eq!(edge.texels, [(2, 1), (3, 1), (2, 2), (3, 2)]);
+        assert_eq!(edge.weights, [0.5, 0.5, 0.0, 0.0]);
+
+        // Clamp addressing, never wrap: uv=0 puts half the weight outside texel -1 (clamped
+        // back to 0) and uv=1 clamps the +x/+y tap back to the last texel. `v` grows downward
+        // (top-left origin, no V flip): a larger v selects a larger y.
+        let origin = atlas_bilinear_taps([0.0, 0.0], 8, 4, 0).unwrap();
+        assert_eq!(origin.texels, [(0, 0); 4]);
+        assert_eq!(origin.weights, [0.25, 0.25, 0.25, 0.25]);
+        let far = atlas_bilinear_taps([1.0, 1.0], 8, 4, 0).unwrap();
+        assert_eq!(far.texels, [(7, 3); 4]);
+        let top = atlas_bilinear_taps([0.5, 0.375], 8, 4, 0).unwrap();
+        let below = atlas_bilinear_taps([0.5, 0.625], 8, 4, 0).unwrap();
+        assert!(top.texels[0].1 < below.texels[0].1);
+        // Out-of-range finite UVs clamp to the same samples as the edge.
+        assert_eq!(
+            atlas_bilinear_taps([-5.0, 0.375], 8, 4, 0).unwrap(),
+            atlas_bilinear_taps([0.0, 0.375], 8, 4, 0).unwrap()
+        );
+        assert_eq!(
+            atlas_bilinear_taps([2.0, 0.375], 8, 4, 0).unwrap(),
+            atlas_bilinear_taps([1.0, 0.375], 8, 4, 0).unwrap()
+        );
+        // NaN selects (0,0) in AtlasClampUv instead of propagating; zero dimensions reject.
+        assert_eq!(atlas_clamp_uv([f32::NAN, 0.75]), [0.0, 0.0]);
+        assert_eq!(
+            atlas_clamp_uv([f32::INFINITY, f32::NEG_INFINITY]),
+            [1.0, 0.0]
+        );
+        assert_eq!(
+            atlas_bilinear_taps([f32::NAN, 0.75], 8, 4, 0)
+                .unwrap()
+                .texels,
+            atlas_bilinear_taps([0.0, 0.0], 8, 4, 0).unwrap().texels
+        );
+        assert!(atlas_bilinear_taps([0.5, 0.5], 0, 4, 0).is_none());
+        assert!(atlas_bilinear_taps([0.5, 0.5], 8, 0, 0).is_none());
+
+        // Lower mip dimensions follow max(1, size >> mip); a 1x1 tail clamps every tap to (0,0).
+        assert_eq!(atlas_mip_dimensions(2048, 2048, 0), (2048, 2048));
+        assert_eq!(atlas_mip_dimensions(2048, 2048, 4), (128, 128));
+        assert_eq!(atlas_mip_dimensions(64, 32, 40), (1, 1));
+        let mip1 = atlas_bilinear_taps([0.5, 0.5], 8, 4, 1).unwrap();
+        assert_eq!(mip1.texels, [(1, 0), (2, 0), (1, 1), (2, 1)]);
+        let tail = atlas_bilinear_taps([0.5, 0.5], 8, 4, 4).unwrap();
+        assert_eq!(tail.texels, [(0, 0); 4]);
+        for taps in [centre, edge, origin, far, top, below, mip1, tail] {
+            let sum: f32 = taps.weights.iter().sum();
+            assert!((sum - 1.0).abs() < 1.0e-6, "bilinear weights must sum to 1");
+            assert!(taps.weights.iter().all(|w| *w >= 0.0));
+        }
+    }
+
+    #[test]
+    fn block_atlas_mip_lod_matches_d3d_tex2d_formula_and_handles_degenerate_inputs() {
+        // 2048x2048 with 5 mips (2048, 1024, 512, 256, 128): one texel of screen footprint is
+        // LOD 0, 2 texels LOD 1, 3 texels log2(3), and >= 16 texels clamps to the last mip.
+        let one = 1.0 / 2048.0;
+        assert_eq!(
+            atlas_mip_lod_from_derivatives([one, 0.0], [0.0, 0.0], 2048, 2048, 5),
+            0.0
+        );
+        assert_eq!(
+            atlas_mip_lod_from_derivatives([2.0 * one, 0.0], [0.0, 0.0], 2048, 2048, 5),
+            1.0
+        );
+        assert!(
+            (atlas_mip_lod_from_derivatives([3.0 * one, 0.0], [0.0, 0.0], 2048, 2048, 5)
+                - 3.0f32.log2())
+            .abs()
+                < 1.0e-6
+        );
+        // The LOD uses the larger footprint axis (isotropic trilinear, no anisotropic filter).
+        assert_eq!(
+            atlas_mip_lod_from_derivatives([one, 0.0], [0.0, 4.0 * one], 2048, 2048, 5),
+            2.0
+        );
+        assert_eq!(
+            atlas_mip_lod_from_derivatives([32.0 * one, 0.0], [0.0, 0.0], 2048, 2048, 5),
+            4.0
+        );
+        // Degenerate derivatives: zero and NaN select mip 0; +Inf selects the last mip.
+        assert_eq!(
+            atlas_mip_lod_from_derivatives([0.0, 0.0], [0.0, 0.0], 2048, 2048, 5),
+            0.0
+        );
+        assert_eq!(
+            atlas_mip_lod_from_derivatives(
+                [f32::NAN, f32::NAN],
+                [f32::NAN, f32::NAN],
+                2048,
+                2048,
+                5
+            ),
+            0.0
+        );
+        assert_eq!(
+            atlas_mip_lod_from_derivatives([f32::INFINITY, 0.0], [0.0, 0.0], 2048, 2048, 5),
+            4.0
+        );
+        // Sub-texel footprints clamp to mip 0; empty atlases/mip chains return 0.
+        assert_eq!(
+            atlas_mip_lod_from_derivatives([0.25 * one, 0.0], [0.0, 0.0], 2048, 2048, 5),
+            0.0
+        );
+        assert_eq!(
+            atlas_mip_lod_from_derivatives([one, 0.0], [0.0, 0.0], 0, 2048, 5),
+            0.0
+        );
+        assert_eq!(
+            atlas_mip_lod_from_derivatives([one, 0.0], [0.0, 0.0], 2048, 2048, 0),
+            0.0
+        );
+
+        // World-footprint form: 16 mip-0 texels per block. A 1/16-world-unit footprint is one
+        // texel (LOD 0), 2/16 is LOD 1, 3/16 is log2(3), +Inf clamps to the last mip.
+        assert_eq!(atlas_mip_lod_from_footprint(1.0 / 16.0, 2048, 2048, 5), 0.0);
+        assert_eq!(atlas_mip_lod_from_footprint(2.0 / 16.0, 2048, 2048, 5), 1.0);
+        assert!(
+            (atlas_mip_lod_from_footprint(3.0 / 16.0, 2048, 2048, 5) - 3.0f32.log2()).abs()
+                < 1.0e-6
+        );
+        assert_eq!(atlas_mip_lod_from_footprint(32.0, 2048, 2048, 5), 4.0);
+        assert_eq!(atlas_mip_lod_from_footprint(1.0 / 64.0, 2048, 2048, 5), 0.0);
+        assert_eq!(atlas_mip_lod_from_footprint(0.0, 2048, 2048, 5), 0.0);
+        assert_eq!(atlas_mip_lod_from_footprint(-1.0, 2048, 2048, 5), 0.0);
+        assert_eq!(atlas_mip_lod_from_footprint(f32::NAN, 2048, 2048, 5), 0.0);
+        assert_eq!(
+            atlas_mip_lod_from_footprint(f32::INFINITY, 2048, 2048, 5),
+            4.0
+        );
+        assert_eq!(atlas_mip_lod_from_footprint(1.0 / 16.0, 2048, 0, 5), 0.0);
+    }
+
+    #[test]
+    fn block_atlas_trilinear_weights_blend_adjacent_mips_with_degenerate_guards() {
+        assert_eq!(atlas_trilinear_weights(0.0, 5), (0, 1, 0.0));
+        assert_eq!(atlas_trilinear_weights(0.5, 5), (0, 1, 0.5));
+        let (mip0, mip1, blend) = atlas_trilinear_weights(1.7, 5);
+        assert_eq!((mip0, mip1), (1, 2));
+        assert!((blend - 0.7).abs() < 1.0e-6);
+        let (mip0, mip1, blend) = atlas_trilinear_weights(3.25, 5);
+        assert_eq!((mip0, mip1), (3, 4));
+        assert!((blend - 0.25).abs() < 1.0e-6);
+        // At or beyond the last mip the blend is zero (the sampler early-outs to one mip).
+        assert_eq!(atlas_trilinear_weights(4.0, 5), (4, 4, 0.0));
+        assert_eq!(atlas_trilinear_weights(99.0, 5), (4, 4, 0.0));
+        assert_eq!(atlas_trilinear_weights(f32::INFINITY, 5), (4, 4, 0.0));
+        // Negative/NaN LOD is sanitized to mip 0 with zero blend (mip1 is the next level).
+        assert_eq!(atlas_trilinear_weights(-2.0, 5), (0, 1, 0.0));
+        assert_eq!(atlas_trilinear_weights(f32::NAN, 5), (0, 1, 0.0));
+        // A single-level atlas is exactly mip 0 bilinear; an empty mip count stays at (0,0).
+        assert_eq!(atlas_trilinear_weights(1.7, 1), (0, 0, 0.0));
+        assert_eq!(atlas_trilinear_weights(1.7, 0), (0, 0, 0.0));
+    }
+
+    #[test]
+    fn block_atlas_srgb_decode_happens_per_tap_before_the_linear_blend() {
+        // 2x1 atlas: encoded black at x=0, encoded white at x=1. A UV on the shared texel
+        // boundary (u=0.5) gives 0.5/0.5 bilinear weights.
+        let taps = atlas_bilinear_taps([0.5, 0.5], 2, 1, 0).unwrap();
+        assert_eq!(taps.texels, [(0, 0), (1, 0), (0, 0), (1, 0)]);
+        assert_eq!(taps.weights, [0.5, 0.5, 0.0, 0.0]);
+        let encoded_red = [0.0f32, 1.0, 0.0, 1.0];
+        // Correct order: decode each tap with the exact EOTF, then blend linearly.
+        let decoded_first: f32 = taps
+            .weights
+            .iter()
+            .zip(encoded_red)
+            .map(|(weight, encoded)| weight * atlas_srgb_to_linear(encoded))
+            .sum();
+        assert!(
+            (decoded_first - 0.5).abs() < 1.0e-6,
+            "linear light blend of sRGB black/white taps must be 0.5, got {decoded_first}"
+        );
+        // Wrong order (blend encoded values, then decode) would darken the result to EOTF(0.5).
+        let encoded_avg: f32 = taps
+            .weights
+            .iter()
+            .zip(encoded_red)
+            .map(|(weight, encoded)| weight * encoded)
+            .sum();
+        let decoded_last = atlas_srgb_to_linear(encoded_avg);
+        assert!((decoded_last - 0.21404).abs() < 2.0e-4);
+        assert!(decoded_first > decoded_last + 0.2);
+        // Alpha is linear: the same 0/1 taps blend to 0.5 without any EOTF, and cutout sees 0.5.
+        let alpha = 0.5f32 * 0.0 + 0.5f32 * 1.0;
+        assert!((alpha - 0.5).abs() < 1.0e-6);
+        assert!(cutout_alpha_passes(alpha), "0.5 alpha is inclusive");
+    }
+
+    #[test]
+    fn block_atlas_footprint_math_matches_the_shader_ray_differentials() {
+        // Camera facing the -Z face head-on: the primary pixel footprint equals t * pixelAngle.
+        let right = [1.0f32, 0.0, 0.0, 1.0];
+        let up = [0.0f32, 1.0, 0.0, 1.0];
+        let direction = [0.0f32, 0.0, 1.0];
+        let normal = [0.0f32, 0.0, -1.0];
+        let pixel_angle = atlas_camera_pixel_angle(right, up, 100.0, 100.0);
+        assert!((pixel_angle - 0.02).abs() < 1.0e-7);
+        let facing = atlas_primary_footprint(direction, normal, 10.0, right, up, 100.0, 100.0);
+        assert!((facing - 0.2).abs() < 1.0e-6);
+        assert!((facing - 10.0 * pixel_angle).abs() < 1.0e-6);
+
+        // Grazing hit: the tangent-plane projection grows the footprint by ~1/cos, and the
+        // clamped denominator keeps a parallel ray finite rather than dividing by zero.
+        let grazing_primary =
+            atlas_primary_footprint(direction, [1.0, 0.0, 0.0], 10.0, right, up, 100.0, 100.0);
+        let expected = (0.2f32.powi(2) + 4.0f32.powi(2)).sqrt();
+        assert!(
+            (grazing_primary - expected).abs() < 1.0e-3,
+            "grazing footprint {grazing_primary} != {expected}"
+        );
+        let parallel = atlas_tangent_footprint(direction, [0.02, 0.0, 0.0], [1.0, 0.0, 0.0], 10.0);
+        assert!(parallel.is_finite() && (parallel - expected).abs() < 1.0e-3);
+
+        // AnyHit footprint: primary rays use only the ray-cone term; secondary/shadow rays add
+        // the ray-gen origin footprint hint when it is non-negative.
+        assert!((atlas_cutout_footprint(-1.0, 10.0, 0.02) - 0.2).abs() < 1.0e-6);
+        assert!((atlas_cutout_footprint(0.2, 5.0, 0.02) - 0.3).abs() < 1.0e-6);
+        assert!((atlas_cutout_footprint(f32::NAN, 10.0, 0.02) - 0.2).abs() < 1.0e-6);
+        assert!((atlas_cutout_footprint(0.2, -3.0, 0.02) - 0.2).abs() < 1.0e-6);
+        assert!((atlas_cutout_footprint(0.0, 10.0, 0.02) - 0.2).abs() < 1.0e-6);
+
+        // The source pins the same constants/algorithm as this CPU mirror.
+        let shader =
+            redstone_shaders::source(redstone_shaders::ShaderId::RtPathTrace).replace("\r\n", "\n");
+        for token in [
+            "#define RT_PATH_ATLAS_TEXELS_PER_BLOCK 16.0",
+            "const float3 dDdx = CameraRight.xyz * (2.0 * abs(CameraRight.w) / max(Viewport.x, 1.0));",
+            "const float3 dDdy = -CameraUp.xyz * (2.0 * abs(CameraUp.w) / max(Viewport.y, 1.0));",
+            "const float denom = (abs(ndd) < 0.05) ? (ndd >= 0.0 ? 0.05 : -0.05) : ndd;",
+            "const float3 dP = t * (dD - D * (ndDelta / denom));",
+            "const float2 duvDx = float2(texelFootprint / (float)width, 0.0);",
+            "return clamp(log2(rho), 0.0, maxLod);",
+            "if (!(rho > 0.0)) return 0.0; // zero or NaN footprint",
+        ] {
+            assert!(
+                shader.contains(token),
+                "shader missing atlas footprint token: {token}"
+            );
+        }
+    }
+
+    #[test]
     fn block_atlas_srgb_decode_tint_and_format_flags_match_shader() {
         use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R8G8B8A8_UNORM;
         // Exact piecewise sRGB EOTF endpoints and the 0.5 reference value.
@@ -2114,16 +2619,18 @@ mod tests {
             redstone_shaders::source(redstone_shaders::ShaderId::RtPathTrace).replace("\r\n", "\n");
         for token in [
             "#define RT_PATH_CUTOUT_ALPHA_CUTOFF 0.5",
-            "bool CutoutAlphaPasses(uint instancePlusOne, uint primitiveIndex, float2 barycentrics)",
+            "bool CutoutAlphaPasses(uint instancePlusOne, uint primitiveIndex, float2 barycentrics,\n                       float atlasFootprintHint)",
             "if (HitAttributeInstanceCounts.z == 0u) return true;",
             "const HitAttributesSample attributes = SampleHitAttributes(\n        instancePlusOne, primitiveIndex, barycentrics, false);",
             "if (!attributes.valid) return true;",
-            "BlockAtlas.GetDimensions(atlasWidth, atlasHeight);",
-            "const int2 texel = AtlasTexelCoord(attributes.uv, atlasWidth, atlasHeight);",
-            "const float alpha = saturate(BlockAtlas.Load(int3(texel, 0)).a);",
+            "BlockAtlas.GetDimensions(0, atlasWidth, atlasHeight, atlasMips);",
+            "float footprint = max(RayTCurrent(), 0.0) * AtlasCameraPixelAngle();",
+            "if (atlasFootprintHint >= 0.0) footprint += atlasFootprintHint;",
+            "const float atlasLod = AtlasMipLodFromFootprint(",
+            "const float alpha = AtlasSampleFiltered(\n        attributes.uv, atlasLod, atlasWidth, atlasHeight, atlasMips).a;",
             "return alpha >= RT_PATH_CUTOUT_ALPHA_CUTOFF;",
             "[shader(\"anyhit\")]\nvoid CutoutAnyHit(inout PathPayload payload, in BuiltInTriangleIntersectionAttributes attr)",
-            "if (!CutoutAlphaPasses(InstanceID() + 1u, PrimitiveIndex(), attr.barycentrics))\n        IgnoreHit();",
+            "if (!CutoutAlphaPasses(InstanceID() + 1u, PrimitiveIndex(), attr.barycentrics,\n                           payload.atlas_footprint))\n        IgnoreHit();",
         ] {
             assert!(
                 shader.contains(token),
