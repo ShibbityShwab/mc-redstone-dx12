@@ -1680,11 +1680,15 @@ public final class Dx12RtShadowDriver {
      * to the old renderer instead of black-screening.
      *
      * <p>RR 1.2.1 albedo-free contract (PT-02): the path shader emits first-bounce-albedo-free
-     * signals, carries its primary-hit diffuse/specular guide in the preserved direct-signal
-     * alphas, and {@link Dx12PathTracePass} re-applies that guide after the native four-signal
-     * RR dispatch (and for raw signals when RR was skipped). The guides the native RR context
-     * still receives are the shared raster-derived G-buffer slot built by {@code tryGbuffer};
-     * path-owned guides are separate PT-01 work in {@code state.rs}/{@code rtpso.rs}.
+     * signals and writes its primary-hit diffuse/specular guide to a dedicated full-resolution
+     * RGBA8_UNORM texture (native u6) that RR never touches; {@link Dx12PathTracePass} copies it
+     * into its own preview target via {@code dx12RtPathTraceGuideCopy} and re-applies it after
+     * the native four-signal RR dispatch. The legacy guide packed into the direct-signal alphas
+     * is only a per-frame fallback when the dedicated guide is unavailable: round 16 showed the
+     * RR provider does not carry that in-band payload through its passes. The guides the native
+     * RR context still receives are the shared raster-derived G-buffer slot built by
+     * {@code tryGbuffer}; feeding RR path-owned guides remains separate PT-01 work in
+     * {@code state.rs}/{@code rtpso.rs}.
      */
     private boolean tryPathTrace(long ctx, Dx12GpuTexture color, int colorWidth, int colorHeight,
                                  int slot, Minecraft minecraft,

@@ -4634,6 +4634,79 @@ impl Bridge {
         }
     }
 
+    /// `dx12RtPathTraceGuideCopy`: copy the pipeline-owned dedicated first-bounce guide (`u6`,
+    /// RGBA8_UNORM, written by the path raygen and never read or written by RR) into the Java
+    /// preview pass's own texture on the same command list. Returns `Ok(false)` when no dedicated
+    /// guide exists yet or the copy cannot be recorded; the Java composite then falls back to the
+    /// legacy in-band alpha decoding for that frame.
+    fn rt_path_trace_copy_guide(
+        &mut self,
+        ctx: u64,
+        guide_texture: u64,
+    ) -> Result<bool, BridgeError> {
+        let Bridge {
+            session,
+            encoders,
+            objects,
+            ..
+        } = self;
+        let session = session.as_ref().ok_or(BridgeError::NotInitialized)?;
+        let encoder = require_encoder_mut(encoders, objects, ctx)?;
+        let Some(pipeline) = session.rt_path_trace.as_ref() else {
+            return Ok(false);
+        };
+        let Some(source) = pipeline.primary_guide() else {
+            return Ok(false);
+        };
+        let destination = as_texture(objects.get(guide_texture)?, guide_texture)?;
+        let (width, height) = match path_trace_guide_copy_extent(
+            source.description().width(),
+            source.description().height(),
+            source.description().format().ordinal(),
+            destination.description().width(),
+            destination.description().height(),
+            destination.description().format().ordinal(),
+        ) {
+            Ok(extent) => extent,
+            Err(message) => {
+                redstone_diag::log(
+                    Level::Warn,
+                    format!(
+                        "[dx12-native] dx12RtPathTraceGuideCopy: {message}; legacy guide alphas kept"
+                    ),
+                );
+                return Ok(false);
+            }
+        };
+        // `copy_texture_to_texture` validates the region and transitions the source
+        // (ShaderRead -> CopySource -> Common) and the destination (-> CopyDest -> Common); the
+        // next path-trace dispatch transitions the guide back to UAV, and Java's
+        // pushDescriptors transitions its preview target to ShaderRead before sampling it.
+        if let Err(error) = encoder.context.copy_texture_to_texture(
+            source,
+            destination,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            width,
+            height,
+        ) {
+            redstone_diag::log(
+                Level::Warn,
+                format!(
+                    "[dx12-native] dx12RtPathTraceGuideCopy: copy failed; legacy guide alphas kept: \
+                     {error}"
+                ),
+            );
+            return Ok(false);
+        }
+        counter!("rt.path_trace.guide_copy").inc();
+        Ok(true)
+    }
+
     /// `dx12RtRadianceStats` / `dx12RtReflectionStats`: blocking five-band readback.
     fn rt_band_stats(
         &mut self,
@@ -10385,6 +10458,50 @@ fn resolve_path_trace_atlas(
     })
 }
 
+/// Validate the source/destination pair for `dx12RtPathTraceGuideCopy`. The pipeline-owned
+/// dedicated guide is RGBA8_UNORM (`GpuFormat` ordinal 6) at the path-trace render size; the
+/// Java preview target must be a same-size RGBA8_UNORM texture. Returns the copy extent or an
+/// error message (the caller logs it and keeps the legacy in-band alpha fallback).
+fn path_trace_guide_copy_extent(
+    source_width: u32,
+    source_height: u32,
+    source_format: u32,
+    destination_width: u32,
+    destination_height: u32,
+    destination_format: u32,
+) -> Result<(u32, u32), String> {
+    const RGBA8_UNORM_ORDINAL: u32 = 6;
+    if source_width == 0 || source_height == 0 {
+        return Err(format!(
+            "dedicated guide extents {source_width}x{source_height} are empty"
+        ));
+    }
+    if source_format != RGBA8_UNORM_ORDINAL {
+        return Err(format!(
+            "dedicated guide format ordinal {source_format} is not RGBA8_UNORM"
+        ));
+    }
+    if destination_format != RGBA8_UNORM_ORDINAL
+        || destination_width != source_width
+        || destination_height != source_height
+    {
+        return Err(format!(
+            "preview guide target {destination_width}x{destination_height} \
+             fmt={destination_format} does not match the dedicated guide \
+             {source_width}x{source_height} RGBA8_UNORM"
+        ));
+    }
+    Ok((source_width, source_height))
+}
+
+/// `dx12RtPathTraceGuideCopy`: copy the pipeline-owned dedicated first-bounce guide (`u6`) into
+/// the Java preview pass's own RGBA8_UNORM target on the encoder's open command list. Returns
+/// `false` when no dedicated guide exists or the copy was not recorded; the Java composite then
+/// keeps its legacy in-band alpha decoding for that frame.
+pub(crate) fn rt_path_trace_copy_guide(ctx: u64, guide_texture: u64) -> Result<bool, BridgeError> {
+    with_bridge(|bridge| bridge.rt_path_trace_copy_guide(ctx, guide_texture))
+}
+
 /// `dx12RtPathTraceSetAtlasSrv`: remember the Java block-atlas `Dx12GpuTextureView` handle for
 /// the opt-in path tracer (0 = unavailable). Consumed by the next `dx12RtDispatchPathTrace`.
 pub(crate) fn rt_path_trace_set_atlas_srv(view_handle: u64) -> Result<(), BridgeError> {
@@ -15463,5 +15580,32 @@ mod tests {
             path_trace_rr_output_action(Some((640, 480)), 640, 0),
             Replace
         );
+    }
+
+    #[test]
+    fn path_trace_guide_copy_requires_a_same_size_rgba8_preview_target() {
+        // Dedicated guide (RGBA8_UNORM, ordinal 6) -> Java preview target: only an exact size and
+        // format match may be copied. Everything else keeps the legacy alpha-decoding fallback.
+        assert_eq!(
+            path_trace_guide_copy_extent(1280, 720, 6, 1280, 720, 6),
+            Ok((1280, 720))
+        );
+        assert_eq!(
+            path_trace_guide_copy_extent(1920, 1080, 6, 1920, 1080, 6),
+            Ok((1920, 1080))
+        );
+        for (sw, sh, sf, dw, dh, df) in [
+            (1280, 720, 6, 640, 360, 6),   // size changed
+            (1280, 720, 6, 1280, 721, 6),  // height mismatch
+            (1280, 720, 6, 1280, 720, 10), // preview target is not RGBA8_UNORM
+            (1280, 720, 10, 1280, 720, 6), // source is not the RGBA8_UNORM guide
+            (0, 720, 6, 0, 720, 6),        // empty guide
+            (1280, 0, 6, 1280, 0, 6),      // empty guide
+        ] {
+            assert!(
+                path_trace_guide_copy_extent(sw, sh, sf, dw, dh, df).is_err(),
+                "guide copy must refuse {sw}x{sh} fmt={sf} -> {dw}x{dh} fmt={df}"
+            );
+        }
     }
 }

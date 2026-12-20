@@ -22,15 +22,23 @@
 //     signal RGB values: direct diffuse carries irradiance/pi only, direct specular carries the
 //     GGX lobe without F0, indirect diffuse/specular remove the bounce-0 throughput factor but
 //     keep every later-bounce albedo/F0.
-//   * The removed first-bounce guide is carried IN BAND to the Java preview composite, which
-//     multiplies every denoised signal by it after RR and before combining:
+//   * The removed first-bounce guide is written to a DEDICATED full-resolution RGBA8_UNORM
+//     texture (u6 `OutPrimaryGuide`) that is never read or written by RR:
+//       rgb = linear diffuse albedo (8-bit), a = 128 | round(saturate(F0) * 127) on a covered
+//       primary hit, and the all-zero texel is the sky/uncovered sentinel. The coverage bit 128
+//       makes covered (a >= 128) and sky (a == 0) distinguishable even for a black guide.
+//     Java copies u6 after the native path-trace dispatch (`dx12RtPathTraceGuideCopy`) into its
+//     own preview target and the composite/preview shaders read the guide from that texture.
+//     Round 16 showed that the RR provider does NOT carry the in-band guide through its passes:
+//     direct alpha input is documented as undefined, and most pixels come back with both direct
+//     alphas zero. The alpha side channel below is therefore kept only as a legacy FALLBACK
+//     (RR-skipped raw frames and older DLLs that lack the dedicated guide copy):
 //       DirectDiffuse.a  = low 16-bit half word of the packed guide payload
 //       DirectSpecular.a = high 16-bit half word of the packed guide payload
-//     RR's contract says the direct alpha inputs are undefined and the outputs preserve them.
-//     The payload is 31 bits: diffuse R8 | G8 | B8 | specular F0 scalar (7 bits). Payload 0
+//     The payload is 31 bits: diffuse R8 | G8 | B8<<16 | specular F0 scalar (7 bits)<<24. Payload 0
 //     marks primary sky/uncovered; a covered surface payload is clamped to >= 1. Half words only
 //     use normal codes (exponent 1..30, see `RT_PATH_GUIDE_CODE_COUNT`) or the zero word, so
-//     they round-trip through RGBA16F and RR without denormals or NaN. `path_trace.rs`
+//     they round-trip through RGBA16F without denormals or NaN. `path_trace.rs`
 //     (`primary_guide_payload` / `primary_guide_words` / `primary_guide_from_words`) is the
 //     CPU mirror and the Java composite decodes the same layout in
 //     `Dx12PathTracePass.COMPOSITE_PS`.
@@ -119,6 +127,10 @@
 //   u5 PathGuideAlbedo: RGBA16F, rgb = primary linear diffuse albedo (for a dielectric entry:
 //      the 1-F diffuse-side interface reflectance), a = primary roughness (LabPBR/atlas material
 //      for opaque/proxy hits, the optical-class roughness for water/glass/ice).
+//   u6 PrimaryGuide: RGBA8_UNORM (write as float4), the dedicated full-resolution first-bounce
+//      guide consumed by the Java preview/composite after RR: rgb = linear diffuse albedo,
+//      a = (128 | round(saturate(F0) * 127)) / 255 on a covered primary hit, zero = sky/uncovered.
+//      Written for every pixel on every dispatch; never read or modified by RR.
 // ===========================================================================
 
 #ifndef RT_PATH_LIGHT_MAX
@@ -136,6 +148,8 @@
 // Half-float codes with exponent 1..30 only: 30 exponents x 1024 mantissas x 2 signs.
 #define RT_PATH_GUIDE_CODE_COUNT 61440u
 #define RT_PATH_GUIDE_HALF_CODES 30720u
+// Dedicated RGBA8 guide (u6): alpha = covered bit 128 | 7-bit scalar F0; all-zero = sky.
+#define RT_PATH_GUIDE_COVERED_BIT 128u
 // AnyHit has no legal derivative op in lib_6_3; its primary-ray mip hint approximates the
 // Minecraft atlas density as 16 mip-0 texels per world-unit block face.
 #define RT_PATH_ATLAS_TEXELS_PER_BLOCK 16.0
@@ -263,6 +277,10 @@ RWTexture2D<float4> OutIndirectSpecular : register(u3);
 // every dispatch, independently of the four RR signals; see the bindings header above.
 RWTexture2D<float4> OutGuideNormal : register(u4);
 RWTexture2D<float4> OutGuideAlbedo : register(u5);
+// Dedicated full-resolution first-bounce guide (RGBA8_UNORM): rgb = diffuse albedo (8-bit),
+// a = 128|F0_7 on a covered primary hit, zero = sky/uncovered. Never touched by RR; the Java
+// preview reads a copy of this texture instead of the RR-denoised direct alphas.
+RWTexture2D<float4> OutPrimaryGuide : register(u6);
 
 // Payload convention shared by surface and shadow rays (24 B, inside DXR's 32 B limit):
 //   ClosestHit: instance = InstanceID() + 1, primitive_index = PrimitiveIndex(),
@@ -365,6 +383,21 @@ void EncodePrimaryGuide(float3 diffuseAlbedo, float specularF0, out float lowAlp
     const uint payload = PrimaryGuidePayload(diffuseAlbedo, specularF0);
     lowAlpha = GuideHalfValue(payload % RT_PATH_GUIDE_CODE_COUNT);
     highAlpha = GuideHalfValue(payload / RT_PATH_GUIDE_CODE_COUNT);
+}
+
+// Dedicated RGBA8_UNORM guide (u6) written for every covered primary hit. The alpha byte keeps
+// the 7-bit scalar F0 in bits 0..6 and sets bit 7 as the coverage flag, so a covered hit can
+// never encode as the all-zero sky sentinel even when diffuseAlbedo and F0 are both zero.
+float4 PrimaryGuideDedicated(float3 diffuseAlbedo, float specularF0)
+{
+    const float3 a = saturate(diffuseAlbedo);
+    const uint s = RT_PATH_GUIDE_COVERED_BIT | (uint)round(saturate(specularF0) * 127.0);
+    return float4(a, float(s) / 255.0);
+}
+
+void WritePrimaryGuide(uint2 pix, float3 diffuseAlbedo, float specularF0)
+{
+    OutPrimaryGuide[pix] = PrimaryGuideDedicated(diffuseAlbedo, specularF0);
 }
 
 // ---------------------------------------------------------------------------
@@ -2011,6 +2044,7 @@ void PathTraceRayGen()
         OutIndirectSpecular[pix] = zero;
         OutGuideNormal[pix] = zero;
         OutGuideAlbedo[pix] = zero;
+        OutPrimaryGuide[pix] = zero;
         return;
     }
     const bool useWater = waterHit && (!opaqueHit || wet.t < opaque.t);
@@ -2240,6 +2274,7 @@ void PathTraceRayGen()
         float waterGuideLow;
         float waterGuideHigh;
         EncodePrimaryGuide(primaryDiffuseAlbedo, primarySpecularF0, waterGuideLow, waterGuideHigh);
+        WritePrimaryGuide(pix, primaryDiffuseAlbedo, primarySpecularF0);
         OutDirectDiffuse[pix] = float4(min(max(directDiffuse, 0.0), float3(64.0, 64.0, 64.0)), waterGuideLow);
         OutDirectSpecular[pix] = float4(min(max(directSpecular, 0.0), float3(64.0, 64.0, 64.0)), waterGuideHigh);
         OutIndirectDiffuse[pix] = float4(0.0, 0.0, 0.0, 0.0);
@@ -2407,6 +2442,7 @@ void PathTraceRayGen()
     float guideLow;
     float guideHigh;
     EncodePrimaryGuide(primaryDiffuseAlbedo, primarySpecularF0, guideLow, guideHigh);
+    WritePrimaryGuide(pix, primaryDiffuseAlbedo, primarySpecularF0);
     OutDirectDiffuse[pix] = float4(directDiffuse, guideLow);
     OutIndirectDiffuse[pix] = float4(indirectDiffuse, firstContinuationDistance);
     OutDirectSpecular[pix] = float4(directSpecular, guideHigh);

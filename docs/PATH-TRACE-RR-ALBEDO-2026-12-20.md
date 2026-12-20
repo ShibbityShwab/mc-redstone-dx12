@@ -33,7 +33,7 @@ The path shader now:
   exists (PT-08), the carrier supplies emissive appearance. Emission at later bounce vertices is
   still part of the indirect signals (subsequent-bounce radiance).
 
-## Guide hand-off (why it is in the signal alphas)
+## Guide hand-off (round-16 design; superseded as the primary route by round 17 below)
 
 `Dx12RtShadowDriver.tryGbuffer` calls the native G-buffer, which owns its guide textures; Java
 has no handle to them, and `rtpso.rs`/`state.rs`/`rt_gbuffer.hlsl` (needed to add two path-owned
@@ -108,3 +108,120 @@ shows the decoded diffuseAlbedo and scalar specularF0 guide with a derived metal
 Exact formulas, encoding, history behavior, tests and residual limits are in
 [`PATH-TRACE-PREVIEW-MODES.md`](PATH-TRACE-PREVIEW-MODES.md). Primary emission remains absent
 from the RR signals, so it is absent from the full-primary reconstruction as well.
+
+---
+
+# Round 17 (2026-12-21): root cause of the sparse guide and dedicated-guide fix
+
+Status: implemented and source/CPU-tested (Rust 209 rt + 87 native lib tests, shader catalog
+build with DXC, Java tests, 18 DXC `ps_6_2 -WX` preview variants, `gen_abi.py --check` OK).
+**Not run on a GPU or in the live client in this unit**; runtime validation is the lead's.
+
+## Root cause: (a) FFX Ray Regeneration does not carry the in-band guide
+
+Round 16's runtime `DX12_PT_MATERIAL_DEBUG=1` image over terrain was almost entirely the
+sky/uncovered sentinel, with only small material patches. `DecodePrimaryGuide` returns `false`
+only when both direct alpha half words are exactly zero, so the RR-denoised direct alphas were
+zero over most of the image. The three candidates were checked against source:
+
+1. **Not (b) Java texture/alpha/channel mismatch.** Java's `COMPOSITE_PS` reads `t1` =
+   `targets[0]` (DirectDiffuse) and `t3` = `targets[2]` (DirectSpecular) in the same order the
+   native side writes RR outputs back (`signals_out` `[direct_diffuse, direct_specular,
+   indirect_diffuse, indirect_specular]` copied to `raw_targets` `[dd, ds, id, is]`). The decode
+   is the exact inverse of the encode: `GuideWordFromCode`/`GuideHalfValue` store
+   `f16tof32(word)` and Java recovers `f32tof16`, an identity for all 61,440 normal codes
+   (`primary_guide_side_channel_is_a_normal_half_roundtrip`); the 31-bit payload split
+   `payload % 61440` / `payload / 61440` and Java's `high*61440 + low` match. The legacy
+   encoder/decoder pair itself is sound.
+2. **Not (c) the shader failing to pack broad surfaces.** Every covered primary path writes
+   `EncodePrimaryGuide` into both direct alphas before RR: the opaque/proxy branch at the end of
+   `PathTraceRayGen`, and the water/glass/ice branch before its early return; sky writes both
+   zero. So raw (RR-skipped) frames and RR-unavailable fallbacks decode the guide, and the
+   shader is not the sparse-coverage cause.
+3. **(a) The FFX provider does not preserve/pass through the direct alpha guide.** The only
+   stage between packing and decoding is `rayregen::dispatch_path_trace` →
+   `ffxDispatch` (FFX denoiser, four signals, separate zero-initialised output textures) → copy
+   back over the Java targets. FSDK 2.4 `include/ffx_denoiser.h` documents the direct-signal
+   alpha as *input: Undefined* and only says *output: Preserved*: it does not promise that the
+   implementation reads the input alpha, so a provider is free to ignore it. The observed
+   zeroed direct alphas over most pixels — with only sparse patches retaining a payload — are
+   the signature of the provider not writing/carrying that channel across separate in/out
+   resources. Relying on the in-band alpha was therefore unsound regardless of the header's
+   "output preserved" wording.
+
+## Fix: dedicated full-resolution RGBA8_UNORM primary guide (u6), RR-independent
+
+Layout (`RT_PATH_GUIDE_COVERED_BIT = 128`): `rgb` = linear diffuse albedo (8-bit normalized),
+`a = (128 | round(saturate(F0) * 127)) / 255` on a covered primary hit; the all-zero texel is the
+sky/uncovered sentinel. Bit 7 of the alpha byte is an explicit coverage flag, so a covered black
+guide (`diffuse=0, F0=0`) encodes as `(0,0,0,128)` and can never collide with sky. The diffuse
+8-bit width and scalar F0 7-bit width are identical to the legacy payload (no precision
+regression); what changes is where the guide lives.
+
+- `rt_path_trace.hlsl`: new `RWTexture2D<float4> OutPrimaryGuide : register(u6)`.
+  `PrimaryGuideDedicated` / `WritePrimaryGuide` quantize the guide; both covered primary branches
+  call it; the sky branch writes `OutPrimaryGuide[pix] = zero`. The legacy
+  `EncodePrimaryGuide` + direct-alpha writes are kept byte-for-byte as the fallback.
+- `rtpso.rs`: `PATH_TRACE_GUIDE_PRIMARY_UAV = 6`, `PATH_TRACE_UAV_COUNT = 7`,
+  `PATH_TRACE_DESCRIPTORS = 21` (root UAV table `u0..u6`). `PathTracePipeline` owns a persistent
+  `guide_primary: Option<Texture>` created in `ensure_path_guides` with the u4/u5 NRC pair and
+  recreated only when the render size changes; `primary_guide()` exposes it. Format is
+  `GpuFormat` ordinal 6 = `RGBA8_UNORM` with `TEXTURE_BINDING | UAV`.
+- `path_trace.rs`: binds u6 as a UAV in every dispatch's descriptor set and transitions it
+  `UNORDERED_ACCESS -> SHADER_RESOURCE` with the other guide textures. CPU mirrors
+  `primary_guide_texel` / `primary_guide_from_texel` and
+  `PRIMARY_GUIDE_COVERED_BIT`; tests cover all 128 F0 codes, black-guide coverage, the sentinel
+  for every alpha < 128, and the full shader/Java/native source contract.
+- `native/src/state.rs`: `Bridge::rt_path_trace_copy_guide(ctx, guide_texture)` (new JNI
+  export `dx12RtPathTraceGuideCopy(ctx, guideTex)`, `exports/w4.rs`) validates the destination
+  with `path_trace_guide_copy_extent` (must be same-size RGBA8_UNORM) and records
+  `copy_texture_to_texture` from the pipeline guide into the Java preview target on the same
+  open command list. Returns `true` only when the guide exists and the copy was recorded; any
+  mismatch/error logs and returns `false`, which selects the legacy path for that frame.
+  `dx12RtPathTraceGuideCopy` is an ABI v2 addition; manifest `additions` + `methods`,
+  `data/java-signatures.txt` (205 descriptors) and `renderer/docs/ABI.md` were regenerated
+  (`gen_abi.py --check`: OK, 199 exports, 8 additions).
+- `Dx12PathTracePass`: allocates its own `guideTexture`/`guideView` (RGBA8_UNORM, render size)
+  with the four signal targets; after the native path-trace/RR dispatch it calls
+  `dx12RtPathTraceGuideCopy(ctx, guideTexture.handle())`. On `true`, its composite/preview
+  pipelines are compiled with `#define PT_GUIDE_DEDICATED 1`, the guide is bound at `t5`
+  (Stage-C history moves to `t6`) and the shaders decode `PrimaryGuide.Load(...)` via
+  `DecodeDedicatedGuide`. On `false`/exception, the `PT_GUIDE_DEDICATED 0` pipelines keep the
+  exact pre-round-17 5-input layout and `DecodePrimaryGuide(dd.a, ds.a, ...)` legacy decode
+  (history stays at `t5`). Pipeline caches include the guide-availability flag in addition to
+  mode/format, so dedicated and legacy PSOs can never be reused across each other. First-use
+  mechanism log (System.err → latest.log):
+  `[rt-path-trace] primary guide=dedicated RGBA8_UNORM <w>x<h> native=u6 copy=dx12RtPathTraceGuideCopy preview=t5 layout=rgb:diffuseAlbedo8,a:128|F0_7; sentinel=0 (RR-independent)`;
+  the fallback logs `primary guide=legacy in-band alphas ...` once.
+
+The four-signal RR contract itself is unchanged: RGB buckets stay first-bounce-albedo-free,
+the G-buffer guides passed to FFX stay sqrt-encoded, `NON_ENCODED_ALBEDO` stays clear, and u6 is
+never read or written by RR, NRC or FSR4/FG. Existing alpha packing, indirect hit-distance
+alpha, cutout/atlas/LabPBR/proxy logic are untouched.
+
+## Expected runtime effect (to confirm in the live client)
+
+- Default guided preview: the guide now decodes on every covered primary hit, so
+  `diffuseGain`/tint/ambient/specular modulation and the LabPBR/path material response should be
+  visible across terrain/entities/water instead of only sparse patches (round-15 wall diff
+  0.196/255 should move).
+- `DX12_PT_MATERIAL_DEBUG=1`: coverage should fill the image instead of the sentinel; with the
+  synthetic all-metallic LabPBR pack the left panel should go dark for metal and the F0/metal
+  panels bright warm/green.
+- `DX12_PT_FULL_PRIMARY=1`: reconstruction now uses the dedicated guide for all covered pixels,
+  not only RR-alpha survivors.
+- If the dedicated log line is absent / the legacy line appears, the old sparse behavior is
+  expected: check that the rebuilt DLL exports `dx12RtPathTraceGuideCopy` and that the jar calls
+  it on the same encoder after `dx12RtDispatchPathTrace`.
+
+## Residual risk (round 17)
+
+1. No GPU/live validation in this unit; correctness of the u6 write → copy → t5 read and the
+   exact image effect are unverified on hardware.
+2. One render-resolution RGBA8 copy per frame plus one extra SRV descriptor; cost unmeasured
+   (expected small).
+3. RR still consumes the shared raster G-buffer guides (PT-01 open); its RGB denoising may
+   still blur toward raster material edges even though the guide is now exact.
+4. Guide is still block-average diffuse + scalar F0 only (no roughness/normal/coloured metal).
+5. The legacy alpha fallback is known-broken in-world; it exists only for an older DLL or a
+   failed copy, and logs its use.

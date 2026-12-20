@@ -1,8 +1,12 @@
 # Path-trace preview modes — full primary radiance and material debug (2026-12-21)
 
 Status: implemented in `Dx12PathTracePass.java`, Java-tested and DXC-syntax-checked; **not run
-on a GPU or in the live client** (this change touched no shader pack, Rust crate, config, or
-instance). Default behavior is unchanged.
+on a GPU or in the live client** (this change touched no shader pack, config, or instance).
+**Round 17 (2026-12-21):** the guide now comes from a dedicated full-resolution RGBA8_UNORM
+texture written by the path raygen (`u6`), copied into this pass by
+`dx12RtPathTraceGuideCopy`, and sampled as `PrimaryGuide : register(t5)`; the legacy in-band
+alpha decoding is only the per-frame fallback when that dedicated guide is unavailable. See
+`PATH-TRACE-RR-ALBEDO-2026-12-20.md` "Round 17" for the root cause and fix.
 
 ## 1. Environment switches
 
@@ -19,10 +23,13 @@ another mode could not be reused.
 | `DX12_PT_MATERIAL_DEBUG` | off: unset/blank/`0`/`off`/`false`/`no`; mosaic: `1`/`on`/`true`/`yes`/`mosaic`/`material`/`all`; single views: `albedo`/`diffuse` (`2`), `f0`/`specular` (`3`), `metal`/`metallic` (`4`) | off | Show the decoded primary material guide instead of the lit preview. Material debug takes precedence over full-primary if both are set. Unknown values are off, never a silent remap. |
 | `DX12_PT_FULL_PRIMARY_EXPOSURE` | positive finite float | `1.0` | Exposure multiplier in the dedicated full-primary tone-map only. Zero, negative, NaN/Inf, unparsable or blank values fall back to `1.0`. |
 
-With both mode variables unset the selected mode is `GUIDED`: the exact `COMPOSITE_PS` /
-`COMPOSITE_HISTORY_PS` / `TONEMAP_PS` text blocks and the original pipeline selection are used
-with no added log line or shader edit. The default guided-raster preview is therefore unchanged,
-not merely visually similar.
+With both mode variables unset the selected mode is `GUIDED`: the `COMPOSITE_PS` /
+`COMPOSITE_HISTORY_PS` / `TONEMAP_PS` bodies and the guided-raster formula are used, and no
+preview-mode log line is printed. Round 17 adds a `#define PT_GUIDE_DEDICATED 1|0` prefix (and,
+when dedicated, the `PrimaryGuide : register(t5)` SRV) to the same bodies; the default guided
+preview now applies the guide broadly because the guide no longer depends on RR preserving the
+direct alphas. When the dedicated copy is unavailable the `PT_GUIDE_DEDICATED 0` branch is
+the pre-round-17 text (legacy alpha decoding).
 
 ## 2. What the signals and the guide contain (the contract the modes rely on)
 
@@ -34,11 +41,21 @@ Source of truth: `renderer/crates/shaders/hlsl/rt_path_trace.hlsl` and
   indirect signals); direct specular is the GGX `D*G/(4*N.V*N.L)` lobe without Fresnel/F0;
   indirect diffuse/specular remove the bounce-0 throughput factor but keep subsequent-bounce
   albedo/F0/emission.
-- The removed first-bounce guide is packed in the preserved direct-signal alphas:
-  `DirectDiffuse.a` = low 16-bit half word, `DirectSpecular.a` = high 16-bit half word of a
-  31-bit payload `R8 | G8<<8 | B8<<16 | F0_7<<24`. Payload `0` is the **primary-sky / uncovered
-  sentinel**. Covered pixels have payload >= 1. `DecodePrimaryGuide` in each preview shader is
-  byte-for-byte the same function as in `COMPOSITE_PS` (pinned by the new Java test).
+- The removed first-bounce guide is written by the raygen to a **dedicated full-resolution
+  RGBA8_UNORM texture** (`u6`, `OutPrimaryGuide`, owned persistently by `PathTracePipeline`):
+  `rgb` = linear diffuse albedo (8-bit), `a = 128 | round(saturate(F0) * 127)` on a covered
+  primary hit, and the all-zero texel is the **primary-sky / uncovered sentinel** (bit 7 is the
+  coverage flag, so a black guide can never collide with sky). RR never reads or writes it.
+  `dx12RtPathTraceGuideCopy` copies it into this pass's own RGBA8_UNORM target after the
+  path-trace/RR dispatch; `DecodeDedicatedGuide` (identical in all three shaders, pinned by
+  `PathTraceDedicatedGuideTest`) decodes it from `PrimaryGuide : register(t5)`.
+- **Legacy fallback only:** the pre-round-17 in-band packing is still written to the
+  direct-signal alphas: `DirectDiffuse.a` = low 16-bit half word, `DirectSpecular.a` = high
+  16-bit half word of a 31-bit payload `R8 | G8<<8 | B8<<16 | F0_7<<24`. If
+  `dx12RtPathTraceGuideCopy` returns false (no dedicated guide / copy not recorded) the pass
+  compiles the `PT_GUIDE_DEDICATED 0` pipeline for that frame and `DecodePrimaryGuide` decodes
+  those alphas instead. Round 16 proved the RR provider does not reliably carry this payload
+  through its passes (most pixels came back zero), so it is never the primary route.
 - `diffuseAlbedo` is linear `BaseColor * (1-metalness)` for opaque surfaces; scalar `specularF0`
   is `lerp(0.04, albedo, metalness)` after the LabPBR/material decode. For water/glass primary
   hits the guide is the first-interface Fresnel split: `diffuseAlbedo = 1-F`, `specularF0 = F`.
@@ -57,7 +74,8 @@ Source of truth: `renderer/crates/shaders/hlsl/rt_path_trace.hlsl` and
 ## 3. `DX12_PT_FULL_PRIMARY=1` — full primary radiance reconstruction
 
 `FULL_PRIMARY_PS` ignores `SceneColor` entirely and reads only the four RR-denoised signal
-textures plus the guide in the direct alphas:
+textures plus the dedicated guide texture (`PrimaryGuide`, or the legacy direct alphas in the
+fallback branch):
 
 ```hlsl
 float3 diffuse  = diffuseAlbedo * (NonNeg(DirectDiffuse.rgb) + NonNeg(IndirectDiffuse.rgb));
@@ -121,8 +139,10 @@ exact. Material debug never selects a history pipeline.
 
 ## 4. `DX12_PT_MATERIAL_DEBUG=1|albedo|f0|metal` — decoded material guide view
 
-This view ignores all radiance RGB buckets and shows only what `DecodePrimaryGuide` recovered from
-the preserved direct alphas. It uses the existing `TONEMAP_PS` (plain sRGB encode, no ACES, no
+This view ignores all radiance RGB buckets and shows only what `DecodeDedicatedGuide` recovered
+from the dedicated guide texture (or, only in the `PT_GUIDE_DEDICATED 0` fallback, what
+`DecodePrimaryGuide` recovered from the direct alphas). It uses the existing `TONEMAP_PS` (plain
+sRGB encode, no ACES, no
 exposure), so the linear guide values are displayed with the correct sRGB transfer, and it never
 blends Stage-C history.
 
@@ -167,14 +187,23 @@ On the first successful path-trace dispatch in an opt-in mode, `System.err` (whi
 ```
 [rt-path-trace] preview mode=FULL_PRIMARY env=DX12_PT_FULL_PRIMARY=1 exposure=<v> formula=diffuseAlbedo*(DirectDiffuse+IndirectDiffuse)+specularF0*(DirectSpecular+IndirectSpecular); sky=DirectDiffuse.rgb transfer=exposure->ACES->sRGB; history=Stage-C
 [rt-path-trace] preview mode=MATERIAL_DEBUG env=DX12_PT_MATERIAL_DEBUG value=<mosaic(albedo|f0|metal-likely)|albedo|f0|metal-likely> panels=[diffuseAlbedo|specularF0|metal-likely]; history=off
+[rt-path-trace] primary guide=dedicated RGBA8_UNORM <w>x<h> native=u6 copy=dx12RtPathTraceGuideCopy preview=t5 layout=rgb:diffuseAlbedo8,a:128|F0_7; sentinel=0 (RR-independent)
+[rt-path-trace] primary guide=legacy in-band alphas (dedicated RGBA8 guide unavailable; RR alpha preservation not guaranteed)
 ```
 
-The pre-existing `Stage-B guided preview first dispatch ok` line is unchanged. No new log is
-printed in `GUIDED` mode.
+The guide line is printed once when the dedicated guide first succeeds and once if the legacy
+fallback is ever taken; it is diagnostic for all modes (including GUIDED, where the guide now
+drives broad coverage). The pre-existing `Stage-B guided preview first dispatch ok` line and
+the preview-mode lines are unchanged.
 
 ## 6. Tests and verification performed
 
-- New `java-mod/src/test/java/com/xgdt/dx12/dx12/PathTracePreviewModesTest.java` (8 tests):
+- New `java-mod/src/test/java/com/xgdt/dx12/dx12/PathTraceDedicatedGuideTest.java` (5 tests,
+  round 17): pins the RGBA8_UNORM guide target and t5/t6 binding order, the decode body parity
+  and sentinel/coverage bit across all three shaders, the `PT_GUIDE_DEDICATED` switch and
+  pipeline-cache key, the copy/fallback selection and mechanism logs, and the new native export
+  + ABI manifest/signature/ABI.md entries.
+- `java-mod/src/test/java/com/xgdt/dx12/dx12/PathTracePreviewModesTest.java` (8 tests):
   pins the unchanged guided formula/gain/tint/ambient/specular tokens, unchanged default
   `TONEMAP_PS` (no exposure/ACES), full-primary diffuse/specular/sentinel formula and absence of
   carrier/gain/tint terms, identical `DecodePrimaryGuide` bodies across all three shaders,
@@ -191,16 +220,25 @@ printed in `GUIDED` mode.
   exit 0 (generated `MATERIAL_DEBUG_PS` and `TONEMAP_FULL_PRIMARY_PS` follow the env values).
 - Full `java-mod\gradlew.bat -p java-mod build --no-daemon` with the same Java/Gradle/temp
   environment: `BUILD SUCCESSFUL`, exit 0 (all Java tests plus jar assembly).
-- HLSL syntax: the Java text blocks (default guided, guided history, full primary, full-primary
-  history, material debug views 1–4, full-primary tone-map, default tone-map) were extracted to
-  `renderer/target/tmp-test` and compiled with Windows SDK DXC (`10.0.26100.0/x64/dxc.exe`)
-  as `ps_6_2` with `-WX`: all compiled, exit 0. This checks syntax/intrinsics only; no shader
-  was dispatched on a GPU.
-- No Rust/cargo, shader-pack, FFX/NRC, config, deploy or client changes were made.
+- HLSL syntax: the generated Java shader variants were extracted and compiled with Windows SDK
+  DXC (`10.0.26100.0/x64/dxc.exe`) as `ps_6_2` with `-WX`. Round 17 re-checked **18** variants:
+  guided, guided-history, full-primary, full-primary-history, material-debug views 1–4 each in
+  the `PT_GUIDE_DEDICATED=1` and `=0` form, plus both tone-maps: all compiled, exit 0. This
+  checks syntax/intrinsics only; no shader was dispatched on a GPU.
+- Rust round 17: `cargo test -p redstone-rt --lib --offline` (209 passed), `redstone-shaders`
+  (catalog build with DXC), `redstone-rt --test path_trace_gpu --no-run`, and
+  `redstone-native --lib` (87 passed) all exit 0; `gen_abi.py --check` OK with 205 Java
+  descriptors / 199 exports / 8 additions. No shader-pack, FFX/NRC internals, config, deploy or
+  client changes were made.
 
 Expected runtime behavior (to be confirmed in a live A/B by the owner of the client window):
 
-- Unset env: pixel-identical to the previous guided preview (same shader text and PSO selection).
+- Unset env: the same guided-raster formula, but **not** pixel-identical to round 16 when RR is
+  active: the dedicated guide now covers every primary hit instead of only alpha-surviving
+  pixels, so `diffuseGain`/tint/ambient/specular modulation is visible across terrain/entities
+  and the synthetic-LabPBR metallic response should now appear. (Round-15's measured 0.196/255
+  wall diff was the symptom of the guide loss.) The dedicated log line names the route; if the
+  legacy fallback line appears the old sparse behaviour is expected.
 - `DX12_PT_FULL_PRIMARY=1`: lit terrain should become path-primary only — smoother/block-average
   lighting, no raster textures or entity meshes, no raster shadow mask; metallic LabPBR blocks
   should lose diffuse and gain bright specular reflections; sky should be the physical
@@ -223,15 +261,22 @@ Expected runtime behavior (to be confirmed in a live A/B by the owner of the cli
    besides loss of raster textures/entity meshes.
 3. **RR guides remain raster-derived** (`tryGbuffer`'s shared G-buffer, not path-owned guides), as
    recorded in `PATH-TRACE-RR-ALBEDO-2026-12-20.md`. RR can denoise toward raster material
-   boundaries; the in-band guide is exact after RR but the RGB buckets are only as good as RR's
-   spatial filtering. The alpha-preservation contract is relied on, not re-proven on hardware here.
+   boundaries; the dedicated guide is exact for the primary hit (it is never denoised), while
+   the RGB buckets are only as good as RR's spatial filtering. The legacy alpha-preservation
+   fallback is known not to hold in-world (round 16); the dedicated route is now the primary.
 4. **NRC path bridge must remain off** (`DX12_NRC_PATH_BRIDGE` default off): its additive
    display-space correction assumes the guided preview's units and would corrupt full-primary
    radiance / material-debug output if enabled. The existing bridge code was not changed.
 5. **HDR paper-white** is delegated to the existing post-preview HDR blit; no nits calibration was
    measured. ACES is applied before that blit, as it is for the default preview's ACES-less SDR
    carrier only after the dedicated full-primary tone-map.
-6. **Material debug cannot show roughness or normal**, and `metal-likely` is a heuristic derived
+6. **Round-17 coverage is source/CPU-verified only.** The dedicated guide path (u6 write, native
+   copy, Java t5 bind, decode) has not been run on a GPU or in the live client by this unit.
+   `dx12RtPathTraceGuideCopy` also adds one render-resolution RGBA8 copy and one extra SRV per
+   frame (unmeasured; expected < 1 ms at 1280x720). If RR's RGB output still looks wrong, the
+   guide/coverage is no longer the suspect — read back the dedicated guide and material-debug
+   view together.
+7. **Material debug cannot show roughness or normal**, and `metal-likely` is a heuristic derived
    from scalar F0 (see caveats in §4). Colored metal F0 and per-texel maps would need a wider
    guide / PT-01 native hand-off, outside this write scope.
 
@@ -244,9 +289,19 @@ Expected runtime behavior (to be confirmed in a live A/B by the owner of the cli
 `COMPOSITE_PS` 是引导式栅格叠加：它只用 `diffuseGain`、`tint` 和少量高光/环境项调制栅格载体，
 并不真正用四路 RR 信号重建主光线辐射亮度，所以画面看起来几乎不变。
 
-### 新增预览模式（默认行为逐字节不变）
-1. **`DX12_PT_FULL_PRIMARY=1`**：完全丢弃 `SceneColor` 载体，只读四路 RR 去噪信号和直接信号 alpha
-   中解码出的第一跳材质引导：
+### 第 17 轮更新（2026-12-21）：专用引导纹理
+第 16 轮运行时材质调试视图几乎全是天空/未覆盖哨兵：RR 去噪器不保证把直接信号 alpha 中的引导
+带过其处理流程（`ffx_denoiser.h` 输入 alpha 为 Undefined），编码/解码与通道本身无误。故第 17 轮
+改为由路径 raygen 写入**专用全分辨率 RGBA8_UNORM 引导纹理**（原生 u6：`rgb`=线性漫反射反照率 8 位，
+`a = 128 | F0_7`，全零=天空/未覆盖哨兵），经新导出 `dx12RtPathTraceGuideCopy` 复制到 Java 预览目标，
+三种预览着色器在 `PT_GUIDE_DEDICATED=1` 分支以 `PrimaryGuide : register(t5)` 读取（历史在 t6）。
+旧的直接 alpha 打包仅在该复制不可用时作为 `PT_GUIDE_DEDICATED=0` 回退（历史仍为 t5）；管线缓存
+同时按模式/格式与引导可用性键控。因此默认引导预览现在对所有覆盖像素生效（不再与第 16 轮逐字节
+相同），但引导布局与精度（漫反射 8 位 + 标量 F0 7 位）不变。
+
+### 新增预览模式
+1. **`DX12_PT_FULL_PRIMARY=1`**：完全丢弃 `SceneColor` 载体，只读四路 RR 去噪信号和专用引导
+   （不可用时回退到直接信号 alpha）中解码出的第一跳材质引导：
    - `diffuse = diffuseAlbedo * (NonNeg(DirectDiffuse.rgb) + NonNeg(IndirectDiffuse.rgb))`
    - `specular = specularF0 * (NonNeg(DirectSpecular.rgb) + NonNeg(IndirectSpecular.rgb))`
    - 有覆盖：`radiance = diffuse + specular`；天空/未覆盖哨兵（payload == 0）：
@@ -269,19 +324,22 @@ Expected runtime behavior (to be confirmed in a live A/B by the owner of the cli
 3. **`DX12_PT_FULL_PRIMARY_EXPOSURE`**：可选的正有限浮点曝光倍数，默认 1.0；非法值回退 1.0。
 
 ### 默认与安全
-- 两个模式变量都未设置时仍使用原 `COMPOSITE_PS` / `COMPOSITE_HISTORY_PS` / `TONEMAP_PS`
-  文本和原管线选择，不打印新日志，画面逐字节不变。
-- 环境变量在类初始化时一次性读入 `static final`（JVM 类初始化线程安全）；管线缓存按模式键控，
-  历史带模式标记，杜绝跨模式复用。修改模式需重启进程。
-- 未改任何 HLSL 源文件、Rust/FFX/NRC/Cargo、配置、实例或部署脚本；未启动/停止/部署客户端。
-- 新增 8 个 Java 测试固定默认公式不变、全主辐射公式与天空哨兵、三份解码器一致、
-  曝光→ACES→sRGB 顺序、材质调试各视图、环境变量解析与优先级、模式门控和历史失效。DXC 以
-  `ps_6_2 -WX` 编译了从 Java 文本块提取的全部新旧像素着色器（仅语法/内建函数检查，无 GPU 调度）。
+- 两个模式变量都未设置时仍使用 `COMPOSITE_PS` / `COMPOSITE_HISTORY_PS` / `TONEMAP_PS` 主体与
+  引导式栅格公式、不打印模式日志；第 17 轮改为经专用引导驱动（覆盖全部主命中，故在 RR 激活时
+  不再与第 16 轮逐字节相同；专用复制不可用时回到旧的稀疏行为并打印回退日志）。
+- 环境变量在类初始化时一次性读入 `static final`（JVM 类初始化线程安全）；管线缓存按模式、格式
+  及引导可用性键控，历史带模式/引导标记，杜绝跨模式/跨引导复用。修改模式需重启进程。
+- 第 17 轮改动了 `rt_path_trace.hlsl`、`rtpso.rs`、`path_trace.rs`、`state.rs`/新 JNI 导出、
+  `Dx12Native.java`、`Dx12PathTracePass.java` 与 ABI 清单/签名/ABI.md；未动 FFX/NRC 内部、配置、
+  实例或部署脚本；未启动/停止/部署客户端。
+- 第 17 轮新增 `PathTraceDedicatedGuideTest`（5 个测试）并新增 Rust CPU/源码约定测试；DXC 以
+  `ps_6_2 -WX` 编译了 18 个预览着色器变体（`PT_GUIDE_DEDICATED=0/1` × guided/history/full/
+  history/full+debug 1–4 + 两个 tone-map，仅语法/内建函数检查，无 GPU 调度）。
 
 ### 已知限制
 - 主光线自发光（emission）按 RR 1.2.1 合同不在任何信号中，全主辐射模式会丢失自发光方块的
   自发光外观，直到 PT-08 增加独立可加线性 HDR 缓冲；这是与栅格载体相比除贴图/实体网格外的
   主要预期差异。
-- RR 使用的引导仍是共享 G-buffer 的栅格引导（见 `PATH-TRACE-RR-ALBEDO-2026-12-20.md`）；
-  alpha 保留合同、RR 去噪质量和 GPU 实际画质本次未做硬件验证。
+- RR 使用的引导仍是共享 G-buffer 的栅格引导（见 `PATH-TRACE-RR-ALBEDO-2026-12-20.md`）；第 17 轮
+  的 u6 写入→复制→t5 读取及 GPU 实际画质本次未做硬件验证。
 - NRC 路径桥接（`DX12_NRC_PATH_BRIDGE`）必须保持关闭；其显示空间加性修正假设默认引导预览。

@@ -884,3 +884,70 @@ Created `bench/scenarios/max-quality-nrc-gate1.json` (warmup 3600, samples 1) an
 **30.4 fps**, masks raw/resolved 1.0000, clean live
 [evidence/fleet-round16-live-20261221.webp](evidence/fleet-round16-live-20261221.webp); client left
 running max-quality all-on with config aligned.
+
+## Goal round 17 — R-002 root cause fixed with dedicated RR-independent primary guide
+
+`guide-channel-fix` diagnosed round 16's sparse material guide:
+
+- **Root cause = (a) FFX RR does not carry the in-band direct-alpha guide.** Java reads the
+  right DirectDiffuse/DirectSpecular targets, the encode/decode is an exact inverse over all
+  61,440 codes, and both covered primary branches do write the alpha guide. FSDK 2.4
+  `ffx_denoiser.h` documents direct-alpha input as **Undefined** (only output “Preserved”); the
+  provider may ignore alpha, so the in-band scheme is unsound. Round-16 debug showed almost all
+  denoised alpha guides zero/sentinel.
+- **Fix — dedicated RR-independent guide:** path raygen now writes `OutPrimaryGuide` at **u6**,
+  persistent RGBA8_UNORM per render size (created with NRC u4/u5 pair, recreated only on resize):
+  `rgb` = linear diffuse albedo (8-bit), `alpha = (128 | round(saturate(F0)*127))/255` on covered
+  hits, **all-zero = sky/uncovered sentinel** (bit 7 explicit coverage so black metal guide
+  `(0,0,0,128)` cannot collide with sky). Both covered primary branches call `WritePrimaryGuide`.
+  Legacy alpha packing remains unchanged only as fallback. UAV count 7, descriptor set 21.
+- **Hand-off:** new ABI-v2 export **`dx12RtPathTraceGuideCopy(ctx, guideTex)`** validates a
+  same-size Java-owned RGBA8_UNORM preview target and copies native u6 into it on the same open
+  command list; failure/absence falls back per frame to legacy in-band decode with a log. ABI
+  regenerated: `java=205`, `exports=199`, `manifest=207`, `additions=8` (`dx12RtPathTraceGuideCopy`
+  new), `unaccounted=0`.
+- **Java preview:** `Dx12PathTracePass` allocates `guideTexture` RGBA8_UNORM with the four signals
+  and calls the copy after dispatch. Compiled dedicated shaders add `PrimaryGuide : register(t5)`
+  (history t6) and decode `rgb=diffuseAlbedo8`, `a:128|F0_7`; all three preview bodies
+  (guided/full-primary/material-debug) share `DecodeDedicatedGuide`. PSO cache keys include
+  dedicated flag + mode + format; copy-false keeps old 5-input layout + legacy decode.
+  First-use log: `[rt-path-trace] primary guide=dedicated RGBA8_UNORM 2560x1440 native=u6
+  copy=dx12RtPathTraceGuideCopy preview=t5 layout=rgb:diffuseAlbedo8,a:128|F0_7; sentinel=0
+  (RR-independent)`.
+- Tests: redstone-rt **209** (guide texel round-trip/sentinel/source-contract pins), redstone-native
+  **87** (copy requires same-size RGBA8 target), Java **122** (5 new dedicated-guide tests), 18
+  extracted preview HLSL variants × DXC `ps_6_2 -WX` OK; docs
+  `docs/PATH-TRACE-RR-ALBEDO-2026-12-20.md` + `PATH-TRACE-PREVIEW-MODES.md` updated. Residual:
+  RR still uses shared raster-derived G-buffer guides; dedicated guide carries block-average
+  diffuse + scalar F0 (no coloured-metal F0/roughness/normal); copy adds one full-res RGBA8 copy
+  + one SRV per frame (unmeasured); legacy fallback is known-broken in-world.
+
+### Runtime validation on synthetic LabPBR pack (regenerated all-1322-block metallic/bump pack)
+
+- **Material-debug `fleet-guide-fix-debug`** (DLL `a4aac6162b685a58daa9eaba4aa5898cf934ab32f8ed8403b2a3f3bb0b209dd1`):
+  logs `LabPBR sidecar atlases: sprites=3976 labpbr_s=1322 labpbr_n=1322 decodeFail=0 flags=3
+  size=4096x4096`, `primary guide=dedicated RGBA8_UNORM 2560x1440 …`, `preview mode=MATERIAL_DEBUG`.
+  Debug capture [evidence/fleet-guide-fix-debug-20261221.png](evidence/fleet-guide-fix-debug-20261221.png)
+  is now **broadly filled**: dark blue-gray sky sentinel above terrain, full terrain/leaf
+  silhouettes in the diffuseAlbedo panel, warm F0 panel and green/yellow metal-likely panel —
+  no longer sparse islands. 30.2 fps, masks 1.0.
+- **Default guided preview on synthetic LabPBR `fleet-guide-fix-guided`** (30.5 fps, masks 1.0):
+  capture [evidence/fleet-guide-fix-guided-labpbr-20261221.png](evidence/fleet-guide-fix-guided-labpbr-20261221.png)
+  visibly differs from the vanilla-guided baseline: full-image mean abs diff **9.105/255**, p99
+  50, **86.4% pixels changed >2**; wall mean **56.38 → 65.60 (+16.4%)** with p99 diff 24, grass
+  92.27→94.57, sky 199.25→201.40. The synthetic smooth-metallic pack now modulates the visible
+  output broadly — LabPBR consumption is finally expressed (synthetic extreme-palette test, not a
+  production-style pack; preview is still guided raster, so brightness/tint style is not final).
+- **`DX12_PT_FULL_PRIMARY=1` with synthetic pack `fleet-full-primary`:** logs `preview mode=
+  FULL_PRIMARY … exposure=1.0 formula=diffuseAlbedo*(DirectDiffuse+IndirectDiffuse)+
+  specularF0*(DirectSpecular+IndirectSpecular); sky=DirectDiffuse.rgb transfer=exposure->ACES->sRGB;
+  history=Stage-C`; 30.1 fps, capture [evidence/fleet-full-primary-20261221.png](evidence/fleet-full-primary-20261221.png)
+  renders path-only (dark high-contrast terrain/water, no raster textures/entities, no emission);
+  mechanical validation only — not production-tuned (row mask telemetry 0.0/missing despite valid
+  image; synthetic metals + absent emission explain darkness).
+- Cleanup: synthetic pack removed and options restored to `resourcePacks:[]`.
+  **Final live `fleet-round17-live`** on vanilla with dedicated guide active: DLL `a4aac616…`,
+  timing off, **29.9 rendered fps**, masks raw/resolved **1.0000**, `pathTrace=656/662`,
+  `nrcPath=656/656`, clean live
+  [evidence/fleet-round17-live-20261221.webp](evidence/fleet-round17-live-20261221.webp); client
+  left running max-quality all-on with config aligned.

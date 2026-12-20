@@ -220,6 +220,16 @@ broadly; fix alpha-preservation or move guide to separate texture, then re-test.
 long-warmup captures differ (mean abs 1.19/255, p99 22, 49.7% pixels) but not frame-identical;
 gate fluctuated 0.0035–0.4578; attribution incomplete. Pack/options cleaned; final live
 fleet-round16-live default preview 30.4 fps masks1.0 clean DLL d2382ea8 config aligned.
+**Goal round 17 — R-002 guide fix landed & runtime-proven:** root cause was FFX RR not carrying
+in-band direct-alpha guide (SDK marks direct-alpha input Undefined). Added dedicated RR-independent
+RGBA8_UNORM primary guide u6 (rgb diffuseAlbedo8, a=128|F0_7 coverage, zero=sky), copied via new
+`dx12RtPathTraceGuideCopy(ctx, target)` ABI into Java preview t5 with legacy fallback. ABI java=205
+exports=199 manifest=207 additions=8. Synthetic LabPBR pack material-debug now broadly filled;
+default guided preview differs strongly (full diff mean9.1/255, 86.4% pixels>2, wall +16.4%) and
+LabPBR effect is visibly expressed. Full-primary mode ran mechanically (dark path-only image;
+not production-tuned). Tests rt209/native87/Java122, 18 HLSL DXC variants OK. Final live
+`fleet-round17-live` DLL `a4aac6162b685a58daa9eaba4aa5898cf934ab32f8ed8403b2a3f3bb0b209dd1`, vanilla,
+29.9 fps, masks1.0, pathTrace656/662, nrcPath656/656, clean; config aligned. Pack/options cleaned.
 Default-hybrid no-regression: after pinning LOD off in the bench shipped-profile, a focused
 direct smoke measured 103.9 fps (p50 9.44 ms, p99 12.64 ms, windowFocused=true, masks within ~1.5%).
 Automated factory smoke rows were marked `windowFocused=false` by the new telemetry and were

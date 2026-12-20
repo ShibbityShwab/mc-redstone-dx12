@@ -22,8 +22,13 @@ import java.util.Locale;
  * through a dedicated AMD Ray Regeneration 1.2.1 path-trace context (direct/indirect diffuse and
  * direct/indirect specular) and writes the denoised signals back over the same textures. The
  * signals are <b>first-bounce-albedo-free</b> (denoising.md 5.1.1): the path shader removes the
- * first-bounce diffuse albedo and scalar specular F0 from the four RGB signals and carries that
- * guide in the preserved direct-signal alpha channels (packed; see {@code DecodePrimaryGuide}).
+ * first-bounce diffuse albedo and scalar specular F0 from the four RGB signals. The guide is
+ * written by the path raygen to a dedicated full-resolution RGBA8_UNORM texture (u6) that RR never
+ * reads or writes; the native {@code dx12RtPathTraceGuideCopy} export copies it into this pass's
+ * own preview target and the composite/preview shaders read it from there (see
+ * {@code DecodeDedicatedGuide}). Round 16 showed the RR provider does not carry the legacy
+ * in-band direct-signal alpha packing through its passes, so that packing is kept only as the
+ * per-frame fallback when the dedicated guide is unavailable (see {@code DecodePrimaryGuide}).
  * The composite re-applies the guide once after RR, before summing or tinting. The default
  * keeps the existing world-colour copy as the texture/geometry/entity carrier and uses the
  * re-modulated path-traced diffuse, indirect/local-light and specular energy to drive an
@@ -84,6 +89,13 @@ final class Dx12PathTracePass {
         Texture2D<float4> IndirectDiffuse : register(t2);
         Texture2D<float4> DirectSpecular : register(t3);
         Texture2D<float4> IndirectSpecular : register(t4);
+#if PT_GUIDE_DEDICATED
+        // Dedicated full-resolution first-bounce guide (native u6 copied into this pass's own
+        // RGBA8_UNORM target): rgb = linear diffuse albedo, a = (128 | F0_7) / 255 on a covered
+        // primary hit, all-zero = sky/uncovered. This is the primary guide the composite uses;
+        // the RR-denoised direct alphas below are only the fallback.
+        Texture2D<float4> PrimaryGuide : register(t5);
+#endif
 
         static const float3 LUMA = float3(0.2126, 0.7152, 0.0722);
         float Luma(float3 c) { return dot(c, LUMA); }
@@ -155,6 +167,20 @@ final class Dx12PathTracePass {
             return true;
         }
 
+        // Dedicated RGBA8_UNORM guide decoder (mirror of rt_path_trace.hlsl PrimaryGuideDedicated
+        // and path_trace.rs primary_guide_texel). Bit 7 of the alpha byte is the coverage flag, so
+        // covered (a >= 128) and the all-zero sky sentinel are always distinguishable.
+        bool DecodeDedicatedGuide(float4 guide, out float3 diffuseAlbedo, out float specularF0)
+        {
+            uint a = (uint)round(saturate(guide.a) * 255.0);
+            diffuseAlbedo = float3(0.0, 0.0, 0.0);
+            specularF0 = 0.0;
+            if ((a & 128u) == 0u) return false;
+            diffuseAlbedo = saturate(guide.rgb);
+            specularF0 = float(a & 127u) / 127.0;
+            return true;
+        }
+
         float4 main(float4 position : SV_POSITION, float2 uv : TEXCOORD0) : SV_TARGET
         {
             uint2 p = (uint2)max(position.xy, float2(0.0, 0.0));
@@ -167,7 +193,11 @@ final class Dx12PathTracePass {
             float4 is = IndirectSpecular.Load(int3(p, 0));
             float3 diffuseAlbedo;
             float specularF0;
+#if PT_GUIDE_DEDICATED
+            bool covered = DecodeDedicatedGuide(PrimaryGuide.Load(int3(p, 0)), diffuseAlbedo, specularF0);
+#else
             bool covered = DecodePrimaryGuide(dd.a, ds.a, diffuseAlbedo, specularF0);
+#endif
             float coverage = covered ? 1.0 : 0.0;
 
             // Stage-B guided preview: the hybrid world colour carries raster textures, entities,
@@ -227,7 +257,11 @@ final class Dx12PathTracePass {
     private static final String COMPOSITE_HISTORY_PS = COMPOSITE_PS
         .replace("Texture2D<float4> IndirectSpecular : register(t4);",
             "Texture2D<float4> IndirectSpecular : register(t4);\n"
-                + "        Texture2D<float4> History : register(t5);")
+                + "#if PT_GUIDE_DEDICATED\n"
+                + "        Texture2D<float4> History : register(t6);\n"
+                + "#else\n"
+                + "        Texture2D<float4> History : register(t5);\n"
+                + "#endif")
         .replace(
             "return float4(lerp(sceneLinear, NonNeg(outColor), coverage), 1.0);",
             "float4 current = float4(lerp(sceneLinear, NonNeg(outColor), coverage), 1.0);\n"
@@ -282,6 +316,12 @@ final class Dx12PathTracePass {
         Texture2D<float4> IndirectDiffuse : register(t2);
         Texture2D<float4> DirectSpecular : register(t3);
         Texture2D<float4> IndirectSpecular : register(t4);
+#if PT_GUIDE_DEDICATED
+        // Dedicated full-resolution first-bounce guide (native u6 copied into this pass's own
+        // RGBA8_UNORM target): rgb = linear diffuse albedo, a = (128 | F0_7) / 255 on a covered
+        // primary hit, all-zero = sky/uncovered. RR never touches this texture.
+        Texture2D<float4> PrimaryGuide : register(t5);
+#endif
 
         float3 NonNeg(float3 c) { return max(c, 0.0); }
 
@@ -319,6 +359,18 @@ final class Dx12PathTracePass {
             return true;
         }
 
+        // Dedicated RGBA8_UNORM guide decoder; identical to COMPOSITE_PS / MATERIAL_DEBUG.
+        bool DecodeDedicatedGuide(float4 guide, out float3 diffuseAlbedo, out float specularF0)
+        {
+            uint a = (uint)round(saturate(guide.a) * 255.0);
+            diffuseAlbedo = float3(0.0, 0.0, 0.0);
+            specularF0 = 0.0;
+            if ((a & 128u) == 0u) return false;
+            diffuseAlbedo = saturate(guide.rgb);
+            specularF0 = float(a & 127u) / 127.0;
+            return true;
+        }
+
         float4 main(float4 position : SV_POSITION, float2 uv : TEXCOORD0) : SV_TARGET
         {
             uint2 p = (uint2)max(position.xy, float2(0.0, 0.0));
@@ -328,7 +380,11 @@ final class Dx12PathTracePass {
             float4 is = IndirectSpecular.Load(int3(p, 0));
             float3 diffuseAlbedo;
             float specularF0;
+#if PT_GUIDE_DEDICATED
+            bool covered = DecodeDedicatedGuide(PrimaryGuide.Load(int3(p, 0)), diffuseAlbedo, specularF0);
+#else
             bool covered = DecodePrimaryGuide(dd.a, ds.a, diffuseAlbedo, specularF0);
+#endif
 
             // RR can ring negative; clamp each denoised bucket before it is weighted by the
             // non-negative guide. The guide is re-applied once, after RR, exactly as contracted.
@@ -422,6 +478,13 @@ final class Dx12PathTracePass {
         Texture2D<float4> DirectSpecular : register(t3);
         Texture2D<float4> IndirectSpecular : register(t4);
 
+#if PT_GUIDE_DEDICATED
+        // Dedicated full-resolution first-bounce guide (native u6 copied into this pass's own
+        // RGBA8_UNORM target): rgb = linear diffuse albedo, a = (128 | F0_7) / 255 on a covered
+        // primary hit, all-zero = sky/uncovered.
+        Texture2D<float4> PrimaryGuide : register(t5);
+#endif
+
         static const uint GUIDE_CODE_COUNT = 61440u;
         static const uint GUIDE_HALF_CODES = 30720u;
 
@@ -454,6 +517,18 @@ final class Dx12PathTracePass {
             return true;
         }
 
+        // Dedicated RGBA8_UNORM guide decoder; identical to COMPOSITE_PS / FULL_PRIMARY.
+        bool DecodeDedicatedGuide(float4 guide, out float3 diffuseAlbedo, out float specularF0)
+        {
+            uint a = (uint)round(saturate(guide.a) * 255.0);
+            diffuseAlbedo = float3(0.0, 0.0, 0.0);
+            specularF0 = 0.0;
+            if ((a & 128u) == 0u) return false;
+            diffuseAlbedo = saturate(guide.rgb);
+            specularF0 = float(a & 127u) / 127.0;
+            return true;
+        }
+
         float3 F0View(float specularF0)
         {
             // Warm monochrome so the F0 panel cannot be mistaken for the diffuse-albedo panel.
@@ -476,7 +551,11 @@ final class Dx12PathTracePass {
             float4 ds = DirectSpecular.Load(int3(p, 0));
             float3 diffuseAlbedo;
             float specularF0;
+#if PT_GUIDE_DEDICATED
+            bool covered = DecodeDedicatedGuide(PrimaryGuide.Load(int3(p, 0)), diffuseAlbedo, specularF0);
+#else
             bool covered = DecodePrimaryGuide(dd.a, ds.a, diffuseAlbedo, specularF0);
+#endif
             // Dark blue-gray backdrop makes uncovered sky and a black metallic diffuse panel
             // distinguishable. Visibility is zero for the sentinel, so no guide value leaks.
             if (!covered) return float4(0.012, 0.016, 0.024, 1.0);
@@ -624,6 +703,14 @@ final class Dx12PathTracePass {
 
     private Dx12GpuTexture[] targets = new Dx12GpuTexture[4];
     private Dx12GpuTextureView[] views = new Dx12GpuTextureView[4];
+    /**
+     * Dedicated full-resolution first-bounce guide target (RGBA8_UNORM): rgb = linear diffuse
+     * albedo, a = (128 | F0_7) / 255 on a covered primary hit, 0 = sky/uncovered. Native owns the
+     * persistent u6 guide texture; {@code dx12RtPathTraceGuideCopy} copies it here after the path
+     * trace/RR dispatch so the preview never depends on RR preserving the in-band guide alphas.
+     */
+    private Dx12GpuTexture guideTexture;
+    private Dx12GpuTextureView guideView;
     private final Dx12GpuTexture[] linearTextures = new Dx12GpuTexture[2];
     private final Dx12GpuTextureView[] linearViews = new Dx12GpuTextureView[2];
     /** Buffer the current frame composites into; never the history buffer it samples. */
@@ -638,9 +725,11 @@ final class Dx12PathTracePass {
     private long compositePipeline;
     private int compositeFormat = -1;
     private int compositeMode = -1;
+    private boolean compositeDedicated;
     private long historyPipeline;
     private int historyFormat = -1;
     private int historyPipelineMode = -1;
+    private boolean historyDedicated;
     private long tonemapPipeline;
     private int tonemapFormat = -1;
     private int tonemapMode = -1;
@@ -651,6 +740,10 @@ final class Dx12PathTracePass {
     private int historyPreviewMode = -1;
     private boolean historyLoggedFirstUse;
     private boolean previewModeLogged;
+    private boolean dedicatedGuideLogged;
+    private boolean legacyGuideFallbackLogged;
+    long dedicatedGuideFrames;
+    long legacyGuideFallbackFrames;
     private int lastHistoryFrame = Integer.MIN_VALUE;
     private float lastCamX, lastCamY, lastCamZ;
     private float lastRightX, lastRightY, lastRightZ;
@@ -679,7 +772,8 @@ final class Dx12PathTracePass {
             && targets[0] != null && targets[1] != null
             && targets[2] != null && targets[3] != null
             && views[0] != null && views[1] != null
-            && views[2] != null && views[3] != null) {
+            && views[2] != null && views[3] != null
+            && guideTexture != null && guideView != null) {
             return;
         }
         closeTargets();
@@ -698,9 +792,14 @@ final class Dx12PathTracePass {
                 GpuFormat.RGBA16_FLOAT, w, h, 1, 1);
             views[i] = new Dx12GpuTextureView(targets[i], 0, 1);
         }
+        guideTexture = new Dx12GpuTexture(
+            GpuTexture.USAGE_TEXTURE_BINDING | USAGE_UAV, "rt-path-trace primary guide",
+            GpuFormat.RGBA8_UNORM, w, h, 1, 1);
+        guideView = new Dx12GpuTextureView(guideTexture, 0, 1);
         ensureHistory(w, h);
         System.err.println("[rt-path-trace] Stage-C linear-HDR preview targets created " + w + "x" + h
-            + " signals=4 (RGBA16F) + linear RGBA16F ping-pong targets");
+            + " signals=4 (RGBA16F) + dedicated RGBA8_UNORM primary guide + linear RGBA16F"
+            + " ping-pong targets");
         System.err.flush();
     }
 
@@ -869,11 +968,20 @@ final class Dx12PathTracePass {
         }
     }
 
-    private long compositePipeline(int formatOrdinal, boolean withHistory) {
+    /**
+     * Compile-time switch between the dedicated RGBA8 primary-guide SRV (t5) and the legacy
+     * in-band alpha decoding. The define is prepended to the composite/preview shader so both
+     * branches stay in one source and the descriptor count matches the pipeline's input types.
+     */
+    static String guideDefine(boolean dedicated) {
+        return dedicated ? "#define PT_GUIDE_DEDICATED 1\n" : "#define PT_GUIDE_DEDICATED 0\n";
+    }
+
+    private long compositePipeline(int formatOrdinal, boolean withHistory, boolean dedicated) {
         final int mode = PREVIEW_MODE;
         if (!withHistory) {
             if (compositePipeline != 0L && compositeFormat == formatOrdinal
-                && compositeMode == mode) {
+                && compositeMode == mode && compositeDedicated == dedicated) {
                 return compositePipeline;
             }
             if (compositePipeline != 0L) {
@@ -888,16 +996,18 @@ final class Dx12PathTracePass {
             } else {
                 source = COMPOSITE_PS;
             }
+            final String shader = guideDefine(dedicated) + source;
             long handle = Dx12ShaderPackRenderer.createPipeline(
-                Dx12ShaderPackRenderer.FULLSCREEN_VS, source, formatOrdinal,
-                new int[]{3, 3, 3, 3, 3}, 0, 0);
+                Dx12ShaderPackRenderer.FULLSCREEN_VS, shader, formatOrdinal,
+                dedicated ? new int[]{3, 3, 3, 3, 3, 3} : new int[]{3, 3, 3, 3, 3}, 0, 0);
             compositePipeline = handle;
             compositeFormat = formatOrdinal;
             compositeMode = mode;
+            compositeDedicated = dedicated;
             return handle;
         }
         if (historyPipeline != 0L && historyFormat == formatOrdinal
-            && historyPipelineMode == mode) {
+            && historyPipelineMode == mode && historyDedicated == dedicated) {
             return historyPipeline;
         }
         if (historyPipeline != 0L) {
@@ -907,12 +1017,16 @@ final class Dx12PathTracePass {
         final String source = mode == MODE_FULL_PRIMARY
             ? FULL_PRIMARY_HISTORY_PS
             : COMPOSITE_HISTORY_PS;
+        final String shader = guideDefine(dedicated) + source;
         long handle = Dx12ShaderPackRenderer.createPipeline(
-            Dx12ShaderPackRenderer.FULLSCREEN_VS, source, formatOrdinal,
-            new int[]{3, 3, 3, 3, 3, 3}, 0, 0);
+            Dx12ShaderPackRenderer.FULLSCREEN_VS, shader, formatOrdinal,
+            dedicated
+                ? new int[]{3, 3, 3, 3, 3, 3, 3}
+                : new int[]{3, 3, 3, 3, 3, 3}, 0, 0);
         historyPipeline = handle;
         historyFormat = formatOrdinal;
         historyPipelineMode = mode;
+        historyDedicated = dedicated;
         return handle;
     }
 
@@ -976,6 +1090,38 @@ final class Dx12PathTracePass {
             return false;
         }
         dispatches++;
+        // Dedicated full-resolution guide: copy the native pipeline-owned u6 guide (written by
+        // the raygen, never read or modified by RR) into this pass's RGBA8_UNORM target. Only
+        // when that copy was recorded do the preview pipelines bind PrimaryGuide at t5; otherwise
+        // they keep the legacy in-band alpha decoding (RR-denoised direct alphas) through the
+        // shader's PT_GUIDE_DEDICATED=0 branch for this frame.
+        boolean dedicatedGuide = false;
+        try {
+            dedicatedGuide = guideTexture != null && guideView != null
+                && f.width == width && f.height == height
+                && Dx12Native.dx12RtPathTraceGuideCopy(ctx, guideTexture.handle());
+        } catch (Throwable t) {
+            dedicatedGuide = false;
+        }
+        if (dedicatedGuide) {
+            dedicatedGuideFrames++;
+            if (!dedicatedGuideLogged) {
+                dedicatedGuideLogged = true;
+                System.err.println("[rt-path-trace] primary guide=dedicated RGBA8_UNORM "
+                    + f.width + "x" + f.height
+                    + " native=u6 copy=dx12RtPathTraceGuideCopy preview=t5"
+                    + " layout=rgb:diffuseAlbedo8,a:128|F0_7; sentinel=0 (RR-independent)");
+                System.err.flush();
+            }
+        } else {
+            legacyGuideFallbackFrames++;
+            if (!legacyGuideFallbackLogged) {
+                legacyGuideFallbackLogged = true;
+                System.err.println("[rt-path-trace] primary guide=legacy in-band alphas "
+                    + "(dedicated RGBA8 guide unavailable; RR alpha preservation not guaranteed)");
+                System.err.flush();
+            }
+        }
         if (!firstOkLogged) {
             firstOkLogged = true;
             System.err.println("[rt-path-trace] Stage-B guided preview first dispatch ok: "
@@ -1001,10 +1147,10 @@ final class Dx12PathTracePass {
             }
         }
         int texfmt = GpuFormat.RGBA16_FLOAT.ordinal();
-        long pipeline = compositePipeline(texfmt, wantHistory);
+        long pipeline = compositePipeline(texfmt, wantHistory, dedicatedGuide);
         if (pipeline == 0L && wantHistory) {
             wantHistory = false;
-            pipeline = compositePipeline(texfmt, false);
+            pipeline = compositePipeline(texfmt, false, dedicatedGuide);
         }
         if (pipeline == 0L) {
             failures++;
@@ -1041,6 +1187,11 @@ final class Dx12PathTracePass {
             refs.add(new Dx12ShaderPackRenderer.Dx12TextureRef(targets[1], views[1], texfmt, 3));
             refs.add(new Dx12ShaderPackRenderer.Dx12TextureRef(targets[2], views[2], texfmt, 3));
             refs.add(new Dx12ShaderPackRenderer.Dx12TextureRef(targets[3], views[3], texfmt, 3));
+            if (dedicatedGuide) {
+                // t5: dedicated RGBA8_UNORM primary guide (no RR involvement).
+                refs.add(new Dx12ShaderPackRenderer.Dx12TextureRef(
+                    guideTexture, guideView, GpuFormat.RGBA8_UNORM.ordinal(), 3));
+            }
             if (wantHistory) {
                 refs.add(new Dx12ShaderPackRenderer.Dx12TextureRef(
                     linearTextures[historyIndex], linearViews[historyIndex], texfmt, 3));
@@ -1094,6 +1245,14 @@ final class Dx12PathTracePass {
                 targets[i] = null;
             }
         }
+        if (guideView != null) {
+            guideView.close();
+            guideView = null;
+        }
+        if (guideTexture != null) {
+            guideTexture.close();
+            guideTexture = null;
+        }
     }
 
     void close() {
@@ -1122,12 +1281,18 @@ final class Dx12PathTracePass {
         }
         compositeFormat = -1;
         compositeMode = -1;
+        compositeDedicated = false;
         historyFormat = -1;
         historyPipelineMode = -1;
+        historyDedicated = false;
         tonemapFormat = -1;
         tonemapMode = -1;
         historyLoggedFirstUse = false;
         previewModeLogged = false;
+        dedicatedGuideLogged = false;
+        legacyGuideFallbackLogged = false;
+        dedicatedGuideFrames = 0;
+        legacyGuideFallbackFrames = 0;
         lastHistoryFrame = Integer.MIN_VALUE;
         width = 0;
         height = 0;

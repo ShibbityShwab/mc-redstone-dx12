@@ -50,13 +50,14 @@ use crate::materials::OpticalClass;
 use crate::rtpso::{
     PATH_TRACE_ATLAS_SRV, PATH_TRACE_ATTRIBUTE_COUNT_DWORDS, PATH_TRACE_ATTRIBUTE_INSTANCE_STRIDE,
     PATH_TRACE_ATTRIBUTE_RECORD_STRIDE, PATH_TRACE_DESCRIPTORS, PATH_TRACE_GUIDE_ALBEDO_UAV,
-    PATH_TRACE_GUIDE_NORMAL_UAV, PATH_TRACE_LABPBR_FLAG_DWORDS, PATH_TRACE_MAIN_ATTRIBUTE_DATA,
-    PATH_TRACE_MAIN_ATTRIBUTE_INSTANCES, PATH_TRACE_MATERIAL_STRIDE, PATH_TRACE_NORMAL_SRV,
-    PATH_TRACE_PAYLOAD_BYTES, PATH_TRACE_ROOT_ATTRIBUTE_COUNTS, PATH_TRACE_ROOT_LABPBR_FLAGS,
-    PATH_TRACE_ROOT_SRVS, PATH_TRACE_ROOT_UAVS, PATH_TRACE_ROOT_UNIFORMS,
-    PATH_TRACE_ROOT_WATER_BOUNDS, PATH_TRACE_SPECULAR_SRV, PATH_TRACE_UAV_BASE,
-    PATH_TRACE_WATER_ATTRIBUTE_DATA, PATH_TRACE_WATER_ATTRIBUTE_INSTANCES,
-    PATH_TRACE_WATER_BOUNDS_DWORDS, PathTracePipeline, descriptor_set, heap_slot,
+    PATH_TRACE_GUIDE_NORMAL_UAV, PATH_TRACE_GUIDE_PRIMARY_UAV, PATH_TRACE_LABPBR_FLAG_DWORDS,
+    PATH_TRACE_MAIN_ATTRIBUTE_DATA, PATH_TRACE_MAIN_ATTRIBUTE_INSTANCES,
+    PATH_TRACE_MATERIAL_STRIDE, PATH_TRACE_NORMAL_SRV, PATH_TRACE_PAYLOAD_BYTES,
+    PATH_TRACE_ROOT_ATTRIBUTE_COUNTS, PATH_TRACE_ROOT_LABPBR_FLAGS, PATH_TRACE_ROOT_SRVS,
+    PATH_TRACE_ROOT_UAVS, PATH_TRACE_ROOT_UNIFORMS, PATH_TRACE_ROOT_WATER_BOUNDS,
+    PATH_TRACE_SPECULAR_SRV, PATH_TRACE_UAV_BASE, PATH_TRACE_WATER_ATTRIBUTE_DATA,
+    PATH_TRACE_WATER_ATTRIBUTE_INSTANCES, PATH_TRACE_WATER_BOUNDS_DWORDS, PathTracePipeline,
+    descriptor_set, heap_slot,
 };
 use crate::scene::SceneBounds;
 use crate::stats::RGBA16F_ORDINAL;
@@ -224,6 +225,44 @@ pub fn primary_guide_from_words(words: [u16; 2]) -> Option<PrimaryGuide> {
             ((payload >> 16) & 255) as f32 / 255.0,
         ],
         specular_f0: ((payload >> 24) & 127) as f32 / 127.0,
+    })
+}
+
+/// Coverage flag bit (bit 7) of the dedicated RGBA8 guide alpha, mirroring
+/// `RT_PATH_GUIDE_COVERED_BIT` in `rt_path_trace.hlsl`.
+pub const PRIMARY_GUIDE_COVERED_BIT: u8 = 128;
+
+/// Quantize a first-bounce guide into the dedicated RGBA8_UNORM texel written at `u6`:
+/// `rgb` = linear diffuse albedo, `a = 128 | round(saturate(F0) * 127)`. A covered hit always
+/// has bit 7 set, so it can never collide with the all-zero sky/uncovered sentinel. Mirrors
+/// `PrimaryGuideDedicated` in `rt_path_trace.hlsl` and the `DecodeDedicatedGuide` inverse in
+/// the Java preview shaders.
+#[must_use]
+pub fn primary_guide_texel(diffuse_albedo: [f32; 3], specular_f0: f32) -> [u8; 4] {
+    let q = |v: f32| -> u8 { (v.clamp(0.0, 1.0) * 255.0).round() as u8 };
+    let s = (specular_f0.clamp(0.0, 1.0) * 127.0).round() as u8;
+    [
+        q(diffuse_albedo[0]),
+        q(diffuse_albedo[1]),
+        q(diffuse_albedo[2]),
+        PRIMARY_GUIDE_COVERED_BIT | s,
+    ]
+}
+
+/// Decode a dedicated RGBA8 guide texel; `None` is the sky/uncovered sentinel (bit 7 clear).
+/// Mirrors `DecodeDedicatedGuide` in `Dx12PathTracePass`'s shaders.
+#[must_use]
+pub fn primary_guide_from_texel(texel: [u8; 4]) -> Option<PrimaryGuide> {
+    if texel[3] & PRIMARY_GUIDE_COVERED_BIT == 0 {
+        return None;
+    }
+    Some(PrimaryGuide {
+        diffuse_albedo: [
+            f32::from(texel[0]) / 255.0,
+            f32::from(texel[1]) / 255.0,
+            f32::from(texel[2]) / 255.0,
+        ],
+        specular_f0: f32::from(texel[3] & 127) / 127.0,
     })
 }
 
@@ -1078,6 +1117,24 @@ pub fn dispatch(
                 &view,
             )?;
         }
+        // Dedicated full-resolution first-bounce preview guide (`u6`, RGBA8_UNORM). Written by
+        // every raygen path (zero on sky/uncovered) and never touched by RR; Java copies it into
+        // its preview target with `dx12RtPathTraceGuideCopy`.
+        let guide_primary = pipeline
+            .primary_guide()
+            .ok_or_else(|| DxrError::MaskDispatch {
+                reason: "path-trace dedicated primary guide texture was not created".to_owned(),
+            })?;
+        let view = UavViewDescription::for_texture(guide_primary.description(), 0)?;
+        writer.write_texture_uav(
+            heap_slot(
+                set,
+                PATH_TRACE_UAV_BASE + PATH_TRACE_GUIDE_PRIMARY_UAV,
+                PATH_TRACE_DESCRIPTORS,
+            ),
+            guide_primary,
+            &view,
+        )?;
     }
 
     let outputs = targets.all();
@@ -1093,6 +1150,12 @@ pub fn dispatch(
     for texture in [guide_normal, guide_albedo] {
         context.transition_texture(texture, ResourceUse::UnorderedAccess)?;
     }
+    let guide_primary = pipeline
+        .primary_guide()
+        .ok_or_else(|| DxrError::MaskDispatch {
+            reason: "path-trace dedicated primary guide texture was not created".to_owned(),
+        })?;
+    context.transition_texture(guide_primary, ResourceUse::UnorderedAccess)?;
     {
         let guard = ForeignDispatch::begin(context);
         let Some(list) = guard.command_list() else {
@@ -1185,6 +1248,7 @@ pub fn dispatch(
     for texture in [guide_normal, guide_albedo] {
         context.transition_texture(texture, ResourceUse::ShaderRead)?;
     }
+    context.transition_texture(guide_primary, ResourceUse::ShaderRead)?;
 
     let n = DISPATCH_COUNT.fetch_add(1, Ordering::Relaxed) + 1;
     let stats = scene.stats();
@@ -2695,6 +2759,181 @@ mod tests {
     }
 
     #[test]
+    fn dedicated_primary_guide_texel_roundtrip_and_sentinel() {
+        // The dedicated RGBA8 guide separates coverage from value: bit 7 of alpha is the coverage
+        // flag and only the all-zero texel (bit 7 clear) is the sky/uncovered sentinel.
+        for alpha in 0..PRIMARY_GUIDE_COVERED_BIT {
+            assert_eq!(
+                primary_guide_from_texel([255, 255, 255, alpha]),
+                None,
+                "alpha {alpha} has the coverage bit clear and must decode as sky"
+            );
+        }
+        // A covered hit always sets bit 7, even for a black diffuse guide with zero F0, so it can
+        // never collide with the sky sentinel.
+        let black = primary_guide_texel([0.0, 0.0, 0.0], 0.0);
+        assert_eq!(black, [0, 0, 0, 128]);
+        let black_decoded = primary_guide_from_texel(black).expect("covered black guide");
+        assert_eq!(black_decoded.diffuse_albedo, [0.0, 0.0, 0.0]);
+        assert_eq!(black_decoded.specular_f0, 0.0);
+        // Quantization matches the legacy in-band payload width (diffuse 8-bit, scalar F0 7-bit).
+        for (albedo, f0) in [
+            ([0.72, 0.66, 0.55], 0.04),
+            ([1.0, 1.0, 1.0], 1.0),
+            ([0.2, 0.5, 0.9], 0.5),
+        ] {
+            let texel = primary_guide_texel(albedo, f0);
+            assert_eq!(texel[3] & PRIMARY_GUIDE_COVERED_BIT, 128);
+            let guide = primary_guide_from_texel(texel).expect("covered guide");
+            for (got, want) in guide.diffuse_albedo.iter().zip(albedo) {
+                assert!((got - want).abs() <= 0.5 / 255.0 + 1e-6, "{got} vs {want}");
+            }
+            assert!((guide.specular_f0 - f0).abs() <= 0.5 / 127.0 + 1e-6);
+        }
+        // All 128 F0 codes round-trip independently of the coverage bit.
+        for s in 0..=127u8 {
+            let guide = primary_guide_from_texel([0, 0, 0, PRIMARY_GUIDE_COVERED_BIT | s])
+                .expect("covered F0 code");
+            assert!((guide.specular_f0 - f32::from(s) / 127.0).abs() < 1e-6);
+        }
+        assert_eq!(primary_guide_texel([1.0; 3], 1.0), [255, 255, 255, 255]);
+        assert_eq!(primary_guide_from_texel([0, 0, 0, 0]), None);
+        assert_eq!(
+            primary_guide_from_texel([0, 0, 0, 255])
+                .unwrap()
+                .specular_f0,
+            1.0
+        );
+    }
+
+    #[test]
+    fn dedicated_primary_guide_channel_is_pinned_across_shader_java_and_native() {
+        // R-002/F-011-A round 17: the first-bounce guide travels on a dedicated full-resolution
+        // RGBA8_UNORM texture (u6) that RR never touches, so broad coverage no longer depends on
+        // the RR provider preserving the in-band direct alpha. The legacy alpha decoding remains
+        // only as the PT_GUIDE_DEDICATED=0 fallback.
+        let shader =
+            redstone_shaders::source(redstone_shaders::ShaderId::RtPathTrace).replace("\r\n", "\n");
+        for token in [
+            "RWTexture2D<float4> OutPrimaryGuide : register(u6);",
+            "#define RT_PATH_GUIDE_COVERED_BIT 128u",
+            "float4 PrimaryGuideDedicated(float3 diffuseAlbedo, float specularF0)",
+            "const uint s = RT_PATH_GUIDE_COVERED_BIT | (uint)round(saturate(specularF0) * 127.0);",
+            "return float4(a, float(s) / 255.0);",
+            "void WritePrimaryGuide(uint2 pix, float3 diffuseAlbedo, float specularF0)",
+            "OutPrimaryGuide[pix] = PrimaryGuideDedicated(diffuseAlbedo, specularF0);",
+            "OutPrimaryGuide[pix] = zero;",
+            "WritePrimaryGuide(pix, primaryDiffuseAlbedo, primarySpecularF0);",
+            // The legacy in-band packing is kept for the fallback only.
+            "EncodePrimaryGuide(primaryDiffuseAlbedo, primarySpecularF0, guideLow, guideHigh);",
+            "OutDirectDiffuse[pix] = float4(directDiffuse, guideLow);",
+            "OutDirectSpecular[pix] = float4(directSpecular, guideHigh);",
+        ] {
+            assert!(
+                shader.contains(token),
+                "shader missing dedicated-guide token: {token}"
+            );
+        }
+        // The dedicated guide is written on every covered primary path (opaque/proxy and the
+        // dielectric/water branch) and cleared on sky; the raygen has exactly two covered writes.
+        assert_eq!(
+            shader
+                .matches("WritePrimaryGuide(pix, primaryDiffuseAlbedo, primarySpecularF0);")
+                .count(),
+            2,
+            "opaque/proxy and water/glass primary branches must both write the dedicated guide"
+        );
+        assert_eq!(
+            shader.matches("OutPrimaryGuide[pix] = zero;").count(),
+            1,
+            "sky/uncovered writes the all-zero sentinel exactly once"
+        );
+
+        let dispatch_source = include_str!("path_trace.rs");
+        for token in [
+            "PATH_TRACE_GUIDE_PRIMARY_UAV",
+            "pipeline.primary_guide()",
+            "writer.write_texture_uav(",
+            "context.transition_texture(guide_primary, ResourceUse::UnorderedAccess)?;",
+            "context.transition_texture(guide_primary, ResourceUse::ShaderRead)?;",
+        ] {
+            assert!(
+                dispatch_source.contains(token),
+                "path_trace dispatch missing dedicated-guide token: {token}"
+            );
+        }
+        let rtpso_source = include_str!("rtpso.rs");
+        for token in [
+            "pub const PATH_TRACE_GUIDE_PRIMARY_UAV: u32 = 6;",
+            "guide_primary: Option<Texture>,",
+            "pub fn primary_guide(&self) -> Option<&Texture>",
+            "self.guide_primary = Some(primary);",
+            "GpuFormat::try_new(6)?",
+        ] {
+            assert!(
+                rtpso_source.contains(token),
+                "rtpso missing dedicated-guide token: {token}"
+            );
+        }
+
+        let java_pass = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../java-mod/src/main/java/com/xgdt/dx12/dx12/Dx12PathTracePass.java"
+        ))
+        .expect("read Dx12PathTracePass.java");
+        for token in [
+            "Texture2D<float4> PrimaryGuide : register(t5);",
+            "bool DecodeDedicatedGuide(float4 guide, out float3 diffuseAlbedo, out float specularF0)",
+            "uint a = (uint)round(saturate(guide.a) * 255.0);",
+            "if ((a & 128u) == 0u) return false;",
+            "diffuseAlbedo = saturate(guide.rgb);",
+            "specularF0 = float(a & 127u) / 127.0;",
+            "DecodeDedicatedGuide(PrimaryGuide.Load(int3(p, 0)), diffuseAlbedo, specularF0)",
+            "#if PT_GUIDE_DEDICATED",
+            "DecodePrimaryGuide(dd.a, ds.a, diffuseAlbedo, specularF0);",
+            "Dx12Native.dx12RtPathTraceGuideCopy(ctx, guideTexture.handle())",
+            "GpuFormat.RGBA8_UNORM",
+        ] {
+            assert!(
+                java_pass.contains(token),
+                "Java preview missing dedicated-guide token: {token}"
+            );
+        }
+
+        let native_state = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../native/src/state.rs"
+        ))
+        .expect("read the Rust native state");
+        for token in [
+            "fn rt_path_trace_copy_guide(",
+            "pub(crate) fn rt_path_trace_copy_guide(ctx: u64, guide_texture: u64)",
+            "pipeline.primary_guide()",
+            "copy_texture_to_texture(",
+            "dx12RtPathTraceGuideCopy",
+        ] {
+            assert!(
+                native_state.contains(token),
+                "native state missing dedicated-guide token: {token}"
+            );
+        }
+        let exports = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../native/src/exports/w4.rs"
+        ))
+        .expect("read the Rust native W4 exports");
+        assert!(exports.contains("Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtPathTraceGuideCopy"));
+        let native_java = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../java-mod/src/main/java/com/xgdt/dx12/dx12/Dx12Native.java"
+        ))
+        .expect("read Dx12Native.java");
+        assert!(native_java.contains(
+            "public static native boolean dx12RtPathTraceGuideCopy(long ctx, long guideTexHandle);"
+        ));
+    }
+
+    #[test]
     fn path_payload_layout_is_24_bytes_within_dxr_limits() {
         assert_eq!(PATH_TRACE_PAYLOAD_BYTES, 24);
         assert!(
@@ -2761,7 +3000,7 @@ mod tests {
         use crate::rtpso::{
             PATH_TRACE_ATLAS_SRV, PATH_TRACE_ATTRIBUTE_INSTANCE_STRIDE,
             PATH_TRACE_ATTRIBUTE_RECORD_STRIDE, PATH_TRACE_DESCRIPTORS,
-            PATH_TRACE_GUIDE_ALBEDO_UAV, PATH_TRACE_GUIDE_NORMAL_UAV,
+            PATH_TRACE_GUIDE_ALBEDO_UAV, PATH_TRACE_GUIDE_NORMAL_UAV, PATH_TRACE_GUIDE_PRIMARY_UAV,
             PATH_TRACE_MAIN_ATTRIBUTE_DATA, PATH_TRACE_MAIN_ATTRIBUTE_INSTANCES,
             PATH_TRACE_NORMAL_SRV, PATH_TRACE_ROOT_ATTRIBUTE_COUNTS, PATH_TRACE_ROOT_LABPBR_FLAGS,
             PATH_TRACE_ROOT_WATER_BOUNDS, PATH_TRACE_SPECULAR_SRV, PATH_TRACE_SRV_COUNT,
@@ -2777,10 +3016,11 @@ mod tests {
         assert_eq!(PATH_TRACE_SPECULAR_SRV, 12);
         assert_eq!(PATH_TRACE_NORMAL_SRV, 13);
         assert_eq!(PATH_TRACE_UAV_BASE, 14);
-        assert_eq!(PATH_TRACE_UAV_COUNT, 6);
+        assert_eq!(PATH_TRACE_UAV_COUNT, 7);
         assert_eq!(PATH_TRACE_GUIDE_NORMAL_UAV, 4);
         assert_eq!(PATH_TRACE_GUIDE_ALBEDO_UAV, 5);
-        assert_eq!(PATH_TRACE_DESCRIPTORS, 20);
+        assert_eq!(PATH_TRACE_GUIDE_PRIMARY_UAV, 6);
+        assert_eq!(PATH_TRACE_DESCRIPTORS, 21);
         assert_eq!(PATH_TRACE_ROOT_ATTRIBUTE_COUNTS, 3);
         assert_eq!(PATH_TRACE_ROOT_LABPBR_FLAGS, 4);
         assert_eq!(PATH_TRACE_ROOT_WATER_BOUNDS, 5);
@@ -2976,6 +3216,7 @@ mod tests {
         for token in [
             "RWTexture2D<float4> OutGuideNormal : register(u4);",
             "RWTexture2D<float4> OutGuideAlbedo : register(u5);",
+            "RWTexture2D<float4> OutPrimaryGuide : register(u6);",
             // Sky marks the guide invalid (alpha 0) so the NRC shader falls back per cell.
             "OutGuideNormal[pix] = zero;",
             "OutGuideAlbedo[pix] = zero;",
@@ -2990,6 +3231,9 @@ mod tests {
             // Opaque end-of-raygen write and the covered-surface alpha marker.
             "OutGuideNormal[pix] = float4(primaryGuideNormal, 1.0);",
             "OutGuideAlbedo[pix] = float4(saturate(primaryGuideAlbedo), saturate(primaryGuideRoughness));",
+            // Dedicated preview guide on the opaque/proxy and water/glass primary branches.
+            "WritePrimaryGuide(pix, primaryDiffuseAlbedo, primarySpecularF0);",
+            "OutPrimaryGuide[pix] = zero;",
         ] {
             assert!(
                 shader.contains(token),

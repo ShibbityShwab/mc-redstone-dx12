@@ -691,3 +691,33 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtPathTraceSetLabP
     })
     .resolve::<ThrowRuntimeExAndDefault>()
 }
+
+// ABI v2 (R-002/F-011-A): copy the pipeline-owned dedicated first-bounce guide (u6, RGBA8_UNORM)
+// into the Java preview pass's own RGBA8_UNORM target on the same open command list. False when
+// no dedicated guide exists / the copy cannot be recorded, so Java keeps the legacy alpha decode.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtPathTraceGuideCopy(
+    mut env: EnvUnowned<'_>,
+    _class: JClass<'_>,
+    ctx: jlong,
+    guideTex: jlong,
+) -> jboolean {
+    env.with_env(|_env| -> JniResult<jboolean> {
+        match crate::state::rt_path_trace_copy_guide(
+            crate::state::as_handle(ctx),
+            crate::state::as_handle(guideTex),
+        ) {
+            Ok(copied) => Ok(if copied { JNI_TRUE } else { JNI_FALSE }),
+            Err(error) => {
+                redstone_diag::log(
+                    redstone_diag::Level::Warn,
+                    format!(
+                        "[dx12-native] dx12RtPathTraceGuideCopy: {error}; legacy guide alphas kept"
+                    ),
+                );
+                Ok(JNI_FALSE)
+            }
+        }
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
+}

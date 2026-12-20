@@ -302,6 +302,18 @@ public final class Dx12Native {
     public static native void dx12RtPathTraceSetLabPbrAtlases(int width, int height,
         byte[] specular, byte[] normal);
 
+    /**
+     * Opt-in path-tracer dedicated first-bounce guide copy (ABI v2 addition, R-002/F-011-A):
+     * copies the native pipeline-owned RGBA8_UNORM primary-guide texture (written on every path
+     * raygen dispatch, never read or modified by Ray Regeneration) into the caller's own
+     * RGBA8_UNORM preview target on the same open command list. {@code guideTexHandle} is the
+     * {@code Dx12GpuTexture.handle()} of that preview target (same render size as the path-trace
+     * signals). Returns {@code true} only when the dedicated guide exists and the copy was
+     * recorded; {@code false} means the Java preview must keep the legacy in-band alpha decoding
+     * (the RR-denoised direct alphas) for that frame. Called only while {@code rt_path_trace=1}.
+     */
+    public static native boolean dx12RtPathTraceGuideCopy(long ctx, long guideTexHandle);
+
     /** One-shot 5-band reflection readback (blocking; diagnostics cadence only). */
     public static native String dx12RtReflectionStats(long texHandle, String tag,
         String label);
