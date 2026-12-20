@@ -314,6 +314,19 @@ public final class Dx12Native {
      */
     public static native boolean dx12RtPathTraceGuideCopy(long ctx, long guideTexHandle);
 
+    /**
+     * Opt-in path-tracer additive primary-emission copy (ABI v2 addition, PT-08/P-020d):
+     * copies the native pipeline-owned RGBA16F linear-HDR primary-emission channel (u10,
+     * written on every path raygen dispatch, never read or modified by Ray Regeneration) into
+     * the caller's own RGBA16F preview target on the same open command list.
+     * {@code emissionTexHandle} is the {@code Dx12GpuTexture.handle()} of that preview target
+     * (same render size as the path-trace signals). Returns {@code true} only when the channel
+     * exists and the copy was recorded; {@code false} means the Java preview must disable the
+     * additive emission contribution for that frame (non-emissive pixels are unchanged). Called
+     * only while {@code rt_path_trace=1}.
+     */
+    public static native boolean dx12RtPathTraceEmissionCopy(long ctx, long emissionTexHandle);
+
     /** One-shot 5-band reflection readback (blocking; diagnostics cadence only). */
     public static native String dx12RtReflectionStats(long texHandle, String tag,
         String label);

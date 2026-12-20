@@ -45,9 +45,14 @@
 //   * IndirectDiffuse.a / IndirectSpecular.a = first-continuation ray hit distance, 0 when the
 //     first continuation missed (sky) or no continuation ran (water/glass primary, maxBounces=0).
 //   * Primary emission is additive and cannot be re-modulated by the first-bounce guide, so it
-//     is NOT added to any RR signal; until the separate additive linear-HDR buffer exists the
-//     carrier supplies emissive appearance. Emission at later bounce vertices stays in the
-//     indirect signals (it is subsequent-bounce radiance).
+//     is NOT added to any RR signal and never passes through RR. It is written to a dedicated
+//     full-resolution RGBA16F linear-HDR channel (u10 `OutPrimaryEmission`): terrain uses the
+//     resolved `LoadMaterial`/LabPBR `scalar * albedo * 4` value and proxy cubes use their
+//     `albedo * emission * 4` value, clamped to `RT_PATH_PRIMARY_EMISSION_MAX` (64). Sky and
+//     primary dielectric entries write zero; alpha is 1 on covered primary hits and 0 on sky.
+//     Java copies u10 into a pass-owned target (`dx12RtPathTraceEmissionCopy`) and the preview
+//     adds it as linear light before exposure/ACES or the guided display encode. Emission at
+//     later bounce vertices stays in the indirect signals (it is subsequent-bounce radiance).
 //   * Primary sky keeps the physical `SkyRadiance()` in DirectDiffuse.rgb (with the sky guide
 //     sentinel in the direct alphas: both direct alphas are 0), so uncovered pixels are not
 //     re-modulated and keep the carrier sky.
@@ -139,6 +144,9 @@
 //   u9 RRGuideSpecular: RGBA16F, rgb = sqrt(saturate(primary scalar F0)) replicated, a = 1.
 //      u7..u9 are written by every raygen path and consumed only by the path-trace RR dispatch
 //      (`redstone_ffx::rayregen::dispatch_path_trace`); the four RR signals stay albedo-free.
+//   u10 PrimaryEmission: RGBA16F, rgb = linear-HDR primary emission (terrain LoadMaterial/LabPBR
+//      or proxy emission, clamped to [0,64]), a = 1 on a covered primary hit, 0 on primary sky.
+//      Never read or written by RR/NRC/FSR4/FG; copied to Java by `dx12RtPathTraceEmissionCopy`.
 // ===========================================================================
 
 #ifndef RT_PATH_LIGHT_MAX
@@ -186,6 +194,8 @@
 #define RT_PATH_PROXY_THIN_EXTENT 0.25
 // Proxy emission scale, matching the LabPBR block emissive decode (`emissiveCode / 255 * 4`).
 #define RT_PATH_PROXY_EMISSION_SCALE 4.0
+// Additive primary-emission channel clamp (linear-HDR scene radiance, before preview tone-map).
+#define RT_PATH_PRIMARY_EMISSION_MAX 64.0
 
 cbuffer PathTraceConstants : register(b0)
 {
@@ -301,6 +311,10 @@ RWTexture2D<float4> OutPrimaryGuide : register(u6);
 RWTexture2D<float4> OutRRGuideNormal : register(u7);
 RWTexture2D<float4> OutRRGuideDiffuse : register(u8);
 RWTexture2D<float4> OutRRGuideSpecular : register(u9);
+// Dedicated full-resolution linear-HDR primary emission (RGBA16F): rgb = terrain/proxy primary
+// emission clamped to [0,64], a = 1 on a covered primary hit, 0 on primary sky. Additive; never
+// touched by RR. Java copies it to its preview target.
+RWTexture2D<float4> OutPrimaryEmission : register(u10);
 
 // Payload convention shared by surface and shadow rays (24 B, inside DXR's 32 B limit):
 //   ClosestHit: instance = InstanceID() + 1, primitive_index = PrimitiveIndex(),
@@ -2106,6 +2120,7 @@ void PathTraceRayGen()
         OutGuideNormal[pix] = zero;
         OutGuideAlbedo[pix] = zero;
         OutPrimaryGuide[pix] = zero;
+        OutPrimaryEmission[pix] = zero;
         // RR does not treat the sky as an uncovered sentinel: use the same neutral guide the
         // shared G-buffer writes (up normal, roughness 1, white diffuse, F0 0.02).
         OutRRGuideNormal[pix] = RRGuideNormal(float3(0.0, 1.0, 0.0), 1.0,
@@ -2358,6 +2373,9 @@ void PathTraceRayGen()
         OutRRGuideDiffuse[pix] = RRGuideAlbedo(primaryDiffuseAlbedo);
         OutRRGuideSpecular[pix] = RRGuideAlbedo(float3(primarySpecularF0, primarySpecularF0,
                                                        primarySpecularF0));
+        // The entry interface itself is not emissive; reflected/transmitted secondary emission
+        // remains part of the RR signals above and is not primary emission.
+        OutPrimaryEmission[pix] = float4(0.0, 0.0, 0.0, 1.0);
         return;
     }
     // Path-primary guides captured before any continuation vertex overwrites N/albedo/roughness.
@@ -2389,7 +2407,11 @@ void PathTraceRayGen()
     // scalar in step with the reflectance actually factored out of the signal.
     primarySpecularF0 = f0.x;
     // Primary emission is additive and must not be multiplied by the first-bounce guide after
-    // RR, so it is intentionally not added to any RR signal (see the header comment).
+    // RR, so it is intentionally not added to any RR signal (see the header comment). Capture
+    // the resolved terrain/LabPBR or proxy emission for the dedicated additive u10 channel.
+    const float3 primaryEmission = min(max(emission, 0.0),
+        float3(RT_PATH_PRIMARY_EMISSION_MAX, RT_PATH_PRIMARY_EMISSION_MAX,
+               RT_PATH_PRIMARY_EMISSION_MAX));
     AddDirectPrimary(P, N, -primary, roughness, true, surfaceFootprint, rng,
                      directDiffuse, directSpecular);
     directDiffuse *= primaryAttenuation;
@@ -2519,6 +2541,7 @@ void PathTraceRayGen()
     float guideHigh;
     EncodePrimaryGuide(primaryDiffuseAlbedo, primarySpecularF0, guideLow, guideHigh);
     WritePrimaryGuide(pix, primaryDiffuseAlbedo, primarySpecularF0);
+    OutPrimaryEmission[pix] = float4(primaryEmission, 1.0);
     OutDirectDiffuse[pix] = float4(directDiffuse, guideLow);
     OutIndirectDiffuse[pix] = float4(indirectDiffuse, firstContinuationDistance);
     OutDirectSpecular[pix] = float4(directSpecular, guideHigh);

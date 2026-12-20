@@ -1027,3 +1027,59 @@ running max-quality all-on with config aligned.
   1.0000, clean live [evidence/fleet-round19-live-20261221.webp](evidence/fleet-round19-live-20261221.webp);
   client running max-quality all-on with config aligned. Tests: full Rust workspace green
   (ffx 147 etc); no Java/ABI changes.
+
+## Goal round 20 — additive primary-emission channel landed; synthetic guided emission test inconclusive
+
+### `primary-emission` implementation
+
+- **Shader:** new `OutPrimaryEmission : register(u10)` RGBA16F linear-HDR channel. On covered
+  primary hits it writes the resolved terrain `LoadMaterial`/LabPBR or proxy emission using the
+  existing `scalar*albedo*4` formulas, clamped `[0,64]`, alpha 1; sky writes zero; primary
+  dielectric entry interfaces write RGB zero (secondary emission remains in RR signals). Four RR
+  signals unchanged.
+- **Native:** persistent RGBA16F emission texture per render size; UAV count **11**, descriptor set
+  **25** (`PATH_TRACE_PRIMARY_EMISSION_UAV=10`), bound/transitioned with the guide textures. New
+  ABI-v2 export **`dx12RtPathTraceEmissionCopy(ctx, emissionTex)`** copies u10 into a same-size
+  Java-owned RGBA16F target on the same command list; format ordinal 43; mismatches rejected.
+  ABI regenerated: `java=206`, `exports=199`, `manifest=208`, `additions=9`, `unaccounted=0`.
+- **Java preview:** allocates the RGBA16F emission target and copies after dispatch; dense inputs
+  `t5` guide, `t6` emission, `t7` history (7 without history, 8 with). Full-primary adds
+  `NonNeg(PrimaryEmission.rgb)` to reconstructed linear radiance before exposure→ACES→sRGB; guided
+  adds `AcesFitted(NonNeg(PrimaryEmission.rgb))` to display-linear `outColor` before encode;
+  material-debug ignores emission. Missing copy disables emission for that frame (log once) and
+  leaves non-emissive output unchanged.
+- Tests: redstone-rt **213**, redstone-ffx 147, native **88** (+22 ignored), Java **126** (new
+  `PathTracePrimaryEmissionTest`), shaders green; 34 extracted preview variants × DXC `ps_6_2 -WX`
+  OK and rt_path_trace lib_6_3 DXC OK; full Rust workspace green. Docs
+  `docs/PT-08-PRIMARY-EMISSION.md`, PATH-TRACE-PREVIEW-MODES updated. Residual: one extra full-res
+  RGBA16F copy/frame (~8 B/texel persistent) cost unmeasured; terrain emission without sidecars
+  stays block-average; dielectric entry interfaces zero.
+- **Runtime binding on vanilla (`fleet-emission-vanilla` + final live):** log
+  `[rt-path-trace] primary emission=RGBA16F 2560x1440 native=u10 copy=dx12RtPathTraceEmissionCopy
+  preview=t6 additive=linear-HDR; sky=0`; no failure/unavailable log; final live **30.0 fps**,
+  masks raw/resolved **1.0000**, clean capture/live. (The earlier emission-vanilla row alone
+  reported mask 0.0/missing — mask telemetry variance; final live with same DLL reports 1.0.)
+
+### Synthetic emission A/B (guided preview) — no visible glow demonstrated
+
+Built an all-1322-block matte synthetic LabPBR pack (`_s=(120,128,0,A)`, mild `_n`) with **A=0**
+(control) vs **A=100** (emissive ≈1.57×albedo added), same everything else. Both loaded
+`labpbr_s=1322 labpbr_n=1322 flags=3 size=4096x4096`, emission copy active:
+
+- `fleet-emission-off`: 29.9 fps, masks 1.0; `fleet-emission-on`: 29.7 fps, masks 1.0; both clean.
+- Off-vs-on full-image mean abs **0.549/255**, p50 0, p95 2, p99 6, max 92, **8.46% pixels >2**;
+  wall mean abs 0.773 (p99 6; mean 65.64→**65.44**), grass 0.433 (p99 5; 94.67→94.71), sky 0.346
+  (p99 2; 199.99→199.99).
+- **No visible brightening/glow** and the tiny pixel changes are within run/dynamic noise; the
+  synthetic emissive pack did **not** demonstrate an additive emission effect in the guided
+  preview despite active binding/copy. Possible causes (not yet isolated): emission guide values
+  not reaching shader alpha decode as expected, additive term too small/mis-tonemapped in guided
+  mode, or capture variance. Evidence [off](evidence/fleet-emission-off-20261221.png) /
+  [on](evidence/fleet-emission-on-20261221.png). Next: add an emission debug view or raw readback
+  to verify u10 contents, then calibrate guided/full-primary addition. No visible emission claim.
+
+Cleanup: synthetic pack removed; options restored to `resourcePacks:[]`.
+**Final live `fleet-round20-live`:** DLL `99477fe3471d1c9f4f086f3f076a114c485d06055ed2e29c83cae48b66c5febb`,
+timing off, **30.0 fps**, masks raw/resolved 1.0000, clean live
+[evidence/fleet-round20-live-20261221.webp](evidence/fleet-round20-live-20261221.webp); client left
+running max-quality all-on with config aligned.

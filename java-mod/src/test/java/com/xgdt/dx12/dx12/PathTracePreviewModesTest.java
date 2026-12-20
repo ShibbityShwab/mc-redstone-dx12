@@ -157,7 +157,7 @@ final class PathTracePreviewModesTest {
         assertTrue(full.contains("specularF0 = ((payload >> 24u) & 127u) / 127.0;"));
         // Stage-C history variant is the full-primary source plus the same clamp/mix.
         assertTrue(source.contains("FULL_PRIMARY_HISTORY_PS = FULL_PRIMARY_PS"));
-        assertTrue(source.contains("Texture2D<float4> History : register(t5);"));
+        assertTrue(source.contains("Texture2D<float4> History : register(t7);"));
         assertTrue(source.contains("current.rgb = lerp(current.rgb, ch, 0.65);"));
         assertTrue(source.contains("return float4(radiance, 1.0);"));
     }

@@ -8,6 +8,14 @@ texture written by the path raygen (`u6`), copied into this pass by
 alpha decoding is only the per-frame fallback when that dedicated guide is unavailable. See
 `PATH-TRACE-RR-ALBEDO-2026-12-20.md` "Round 17" for the root cause and fix.
 
+**Round 18 / PT-08/P-020d (2026-12-21):** additive primary emission now travels in a dedicated
+full-resolution RGBA16F linear-HDR channel written by the path raygen (`u10`), copied into this
+pass by `dx12RtPathTraceEmissionCopy`, and sampled as `PrimaryEmission : register(t6)` in guided
+and full-primary. History is always `t7`. Full-primary adds emission before exposure -> ACES ->
+sRGB; guided adds an ACES-fitted emission contribution in display-linear space; material debug
+ignores it. See `PT-08-PRIMARY-EMISSION.md`. The four RR signals, guide u6 and RR guides u7..u9
+are unchanged.
+
 ## 1. Environment switches
 
 All switches are read **once at class initialization** into `static final` fields
@@ -62,9 +70,13 @@ Source of truth: `renderer/crates/shaders/hlsl/rt_path_trace.hlsl` and
 - **Primary sky**: `DirectDiffuse.rgb` holds the physical `SkyRadiance()` (sun disk + glow +
   night stars, clamped by the firefly limit), the guide payload is zero and all other buckets are
   zero. It must not be multiplied by the guide.
-- **Primary emission is not in any signal** (it is additive and cannot be re-modulated by the
-  first-bounce guide). It is intentionally left to the carrier until a separate additive buffer
-  exists. See limits below.
+- **Primary emission is not in any RR signal** (it is additive and cannot be re-modulated by the
+  first-bounce guide). Since round 18 it is written to the dedicated RGBA16F `u10` channel:
+  `rgb` = terrain `LoadMaterial`/LabPBR or proxy emission clamped to `[0,64]`, `a = 1` on a
+  covered primary hit, zero on sky and zero RGB on primary dielectric entries. It never passes
+  through RR. `dx12RtPathTraceEmissionCopy` copies it to Java's RGBA16F target, sampled at `t6`;
+  if the copy is unavailable the shader's `PT_EMISSION_AVAILABLE=0` branch leaves the previous
+  emission-free formula exact for that frame.
 - **Dynamic entity/particle proxies** are flat-shaded opaque AABB cubes using their proxy face
   colour/emission material; they pack the same guide layout and reconstruct through the same
   formula. Emission on proxies is likewise absent from the primary signals.
@@ -82,6 +94,7 @@ float3 diffuse  = diffuseAlbedo * (NonNeg(DirectDiffuse.rgb) + NonNeg(IndirectDi
 float3 specular = float3(specularF0, specularF0, specularF0)
                 * (NonNeg(DirectSpecular.rgb) + NonNeg(IndirectSpecular.rgb));
 float3 radiance = covered ? (diffuse + specular) : NonNeg(DirectDiffuse.rgb);
+radiance += NonNeg(PrimaryEmission.Load(int3(p, 0)).rgb); // PT_EMISSION_AVAILABLE=1
 ```
 
 - `NonNeg(c) = max(c, 0.0)` is applied per bucket before weighting (RR can ring negative), not
@@ -92,6 +105,12 @@ float3 radiance = covered ? (diffuse + specular) : NonNeg(DirectDiffuse.rgb);
   shader's demodulated Fresnel split.
 - Sentinel (`covered == false`): `radiance = NonNeg(DirectDiffuse.rgb)` — the physical sky
   radiance directly, with no guide factor, no carrier blend and no ambient/specular heuristic.
+- Primary emission is already linear scene radiance and is added **before** the dedicated
+  exposure/ACES/sRGB transfer. The emission buffer is zero on sky, so the sentinel path is
+  unchanged. A zero-emission surface gains exactly zero. `DX12_PT_FULL_PRIMARY_EXPOSURE` now
+  scales the combined reconstruction + emission in the one tone-map; emission is clamped to 64
+  at the source, so extreme emissive colours roll off through ACES rather than hard-clipping in
+  scene units.
 - No `sceneLinear`, `diffuseGain`, `tint`, `PT_AMBIENT_*` or `PT_SPECULAR_SCALE` term exists in
   this shader. Unlike the guided default this is a **replacement** of the lit image, not a
   modulation of the raster carrier: raster texture detail (per-texel maps are not in the path
@@ -114,6 +133,12 @@ driver, firefly clamp 64 per bucket). `TONEMAP_FULL_PRIMARY_PS` replaces the def
 So the full-primary route is **linear HDR -> exposure -> ACES -> sRGB once**. The default route
 stays **carrier sRGB-decode -> linear modulation -> sRGB encode only** (no exposure/ACES; the
 tone-map test and `PathTraceToneMap` document why double tone-mapping was removed).
+
+For **guided** (`COMPOSITE_PS`), the carrier result is display-linear. The primary emission is
+therefore exposed/tone-mapped on its own with the same Narkowicz ACES fit and added before the
+existing sRGB encode: `outColor += AcesFitted(NonNeg(PrimaryEmission.rgb))`. Zero emission adds
+exactly zero, so default non-emissive pixels keep the previous guided formula; emissive blocks
+get a visible white-hot/coloured additive contribution that rolls off instead of clipping.
 
 HDR/paper-white: the output target is the same display-referred colour target the guided preview
 writes. Value `1.0` after ACES/sRGB is SDR white and the HDR paper-white anchor; the existing later
@@ -189,6 +214,8 @@ On the first successful path-trace dispatch in an opt-in mode, `System.err` (whi
 [rt-path-trace] preview mode=MATERIAL_DEBUG env=DX12_PT_MATERIAL_DEBUG value=<mosaic(albedo|f0|metal-likely)|albedo|f0|metal-likely> panels=[diffuseAlbedo|specularF0|metal-likely]; history=off
 [rt-path-trace] primary guide=dedicated RGBA8_UNORM <w>x<h> native=u6 copy=dx12RtPathTraceGuideCopy preview=t5 layout=rgb:diffuseAlbedo8,a:128|F0_7; sentinel=0 (RR-independent)
 [rt-path-trace] primary guide=legacy in-band alphas (dedicated RGBA8 guide unavailable; RR alpha preservation not guaranteed)
+[rt-path-trace] primary emission=RGBA16F <w>x<h> native=u10 copy=dx12RtPathTraceEmissionCopy preview=t6 additive=linear-HDR; sky=0
+[rt-path-trace] primary emission=unavailable (dx12RtPathTraceEmissionCopy failed; preview emission addition disabled for this frame)
 ```
 
 The guide line is printed once when the dedicated guide first succeeds and once if the legacy
@@ -231,6 +258,22 @@ the preview-mode lines are unchanged.
   descriptors / 199 exports / 8 additions. No shader-pack, FFX/NRC internals, config, deploy or
   client changes were made.
 
+### Round 18 verification (PT-08/P-020d)
+
+- New `PathTracePrimaryEmissionTest` (4 tests): RGBA16F target/u10 copy/t6 binding and t7
+  history, guided ACES addition ordering and full-primary pre-exposure addition, material-debug
+  exclusion, emission-availability PSO/cache keying and defines, and the new export/ABI pins.
+- Updated `PathTraceDedicatedGuideTest` and `PathTracePreviewModesTest` for the dense seven-input
+  preview binding table (t0..t6, history t7). No test was removed or skipped.
+- Rust tests added for the CPU emission formula (`saturate(albedo) * emissive * 4`, HDR clamp,
+  sky/covered texel, full-primary and guided additive helpers), source/wiring pins, descriptor
+  pins (UAV count 11, descriptors 25, u10) and native emission-copy validation (same-size
+  RGBA16F). `redstone-rt` passed 213 tests (1 ignored), `redstone-native` passed 88 tests (22
+  ignored, workspace TEMP/TMP), and `redstone-shaders` compiled the updated HLSL and passed 48
+  tests/doctests. ABI regenerated: 206 Java descriptors, 199 frozen exports, 9 additions.
+- Extracted Java preview shaders were compiled with DXC `ps_6_2 -WX` across the guide/emission
+  availability combinations; see `PT-08-PRIMARY-EMISSION.md` for the exact matrix and commands.
+
 Expected runtime behavior (to be confirmed in a live A/B by the owner of the client window):
 
 - Unset env: the same guided-raster formula, but **not** pixel-identical to round 16 when RR is
@@ -255,15 +298,14 @@ Expected runtime behavior (to be confirmed in a live A/B by the owner of the cli
 1. **No live/GPU verification in this unit.** Shader compilation through DXC and Java tests are
    evidence of syntax/source contracts, not of a rendered image. The live client was deliberately
    not launched, stopped, deployed, or GPU-tested.
-2. **Primary emission is absent** from the full-primary reconstruction (not in any RR signal), so
-   glowing blocks/proxies lose their additive emission compared with the raster carrier until
-   PT-08 adds a separate additive linear-HDR buffer. This is the main expected visual difference
-   besides loss of raster textures/entity meshes.
-3. **RR guides remain raster-derived** (`tryGbuffer`'s shared G-buffer, not path-owned guides), as
-   recorded in `PATH-TRACE-RR-ALBEDO-2026-12-20.md`. RR can denoise toward raster material
-   boundaries; the dedicated guide is exact for the primary hit (it is never denoised), while
-   the RGB buckets are only as good as RR's spatial filtering. The legacy alpha-preservation
-   fallback is known not to hold in-world (round 16); the dedicated route is now the primary.
+2. **Primary emission is now present** in guided and full-primary through the dedicated u10
+   channel (round 18 / PT-08). Terrain block-average emission is still a scalar per block; only
+   packs with `_s` sidecars have per-texel emissive colour, and translucent primaries carry no
+   entry emission. The live appearance / HDR roll-off is not yet GPU-verified.
+3. **RR receives path-owned guides u7..u9** since PT-01 (see `PT-01-RR-PATH-GUIDES.md`); the
+   earlier note that RR still consumes raster normal/albedo guides is superseded. Depth and
+   motion remain the shared G-buffer's. The legacy alpha-preservation fallback is known not to
+   hold in-world (round 16); the dedicated route is now the primary.
 4. **NRC path bridge must remain off** (`DX12_NRC_PATH_BRIDGE` default off): its additive
    display-space correction assumes the guided preview's units and would corrupt full-primary
    radiance / material-debug output if enabled. The existing bridge code was not changed.
@@ -294,8 +336,9 @@ Expected runtime behavior (to be confirmed in a live A/B by the owner of the cli
 带过其处理流程（`ffx_denoiser.h` 输入 alpha 为 Undefined），编码/解码与通道本身无误。故第 17 轮
 改为由路径 raygen 写入**专用全分辨率 RGBA8_UNORM 引导纹理**（原生 u6：`rgb`=线性漫反射反照率 8 位，
 `a = 128 | F0_7`，全零=天空/未覆盖哨兵），经新导出 `dx12RtPathTraceGuideCopy` 复制到 Java 预览目标，
-三种预览着色器在 `PT_GUIDE_DEDICATED=1` 分支以 `PrimaryGuide : register(t5)` 读取（历史在 t6）。
-旧的直接 alpha 打包仅在该复制不可用时作为 `PT_GUIDE_DEDICATED=0` 回退（历史仍为 t5）；管线缓存
+三种预览着色器在 `PT_GUIDE_DEDICATED=1` 分支以 `PrimaryGuide : register(t5)` 读取（第 18 轮后
+历史固定为 t7，t6 让给主光线自发光通道）。旧的直接 alpha 打包仅在该复制不可用时作为
+`PT_GUIDE_DEDICATED=0` 回退；管线缓存
 同时按模式/格式与引导可用性键控。因此默认引导预览现在对所有覆盖像素生效（不再与第 16 轮逐字节
 相同），但引导布局与精度（漫反射 8 位 + 标量 F0 7 位）不变。
 
@@ -304,7 +347,7 @@ Expected runtime behavior (to be confirmed in a live A/B by the owner of the cli
    （不可用时回退到直接信号 alpha）中解码出的第一跳材质引导：
    - `diffuse = diffuseAlbedo * (NonNeg(DirectDiffuse.rgb) + NonNeg(IndirectDiffuse.rgb))`
    - `specular = specularF0 * (NonNeg(DirectSpecular.rgb) + NonNeg(IndirectSpecular.rgb))`
-   - 有覆盖：`radiance = diffuse + specular`；天空/未覆盖哨兵（payload == 0）：
+   - 有覆盖：`radiance = diffuse + specular`，第 18 轮起再加入 u10 主光线自发光；天空/未覆盖哨兵（payload == 0）：
      `radiance = NonNeg(DirectDiffuse.rgb)`，直接使用物理 `SkyRadiance()`，不乘引导。
    - 对不透明方块、扁平实体代理、水/玻璃主命中（`diffuseAlbedo=1-F, specularF0=F`）一体适用；
      不透明金属满足 `diffuseAlbedo=色* (1-metal)`、`F0=lerp(0.04,色,metal)`。
@@ -337,9 +380,10 @@ Expected runtime behavior (to be confirmed in a live A/B by the owner of the cli
   history/full+debug 1–4 + 两个 tone-map，仅语法/内建函数检查，无 GPU 调度）。
 
 ### 已知限制
-- 主光线自发光（emission）按 RR 1.2.1 合同不在任何信号中，全主辐射模式会丢失自发光方块的
-  自发光外观，直到 PT-08 增加独立可加线性 HDR 缓冲；这是与栅格载体相比除贴图/实体网格外的
-  主要预期差异。
-- RR 使用的引导仍是共享 G-buffer 的栅格引导（见 `PATH-TRACE-RR-ALBEDO-2026-12-20.md`）；第 17 轮
-  的 u6 写入→复制→t5 读取及 GPU 实际画质本次未做硬件验证。
+- **第 18 轮 / PT-08 更新：** 主光线自发光已改为独立 RGBA16F 线性 HDR 通道（u10，上限 64），
+  经 `dx12RtPathTraceEmissionCopy` 复制到 Java 的 t6 目标；全主辐射模式在曝光/ACES/sRGB 前
+  叠加，引导模式在显示线性空间叠加经 ACES 压缩的贡献，材质调试忽略。四路 RR 信号仍不含自发光。
+  详见 `PT-08-PRIMARY-EMISSION.md`；该通道的 GPU/实机画质仍未由本单元验证。
+- PT-01 之后 RR 使用路径 raygen 写入的 u7..u9 引导（深度/运动仍来自共享 G-buffer）；第 17/18 轮
+  的 u6/u10 写入→复制→t5/t6 读取及 GPU 实际画质本次未做硬件验证。
 - NRC 路径桥接（`DX12_NRC_PATH_BRIDGE`）必须保持关闭；其显示空间加性修正假设默认引导预览。

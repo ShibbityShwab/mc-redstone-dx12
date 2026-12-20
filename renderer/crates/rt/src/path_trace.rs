@@ -20,7 +20,9 @@
 //! dispatches lives in `redstone-ffx::rayregen::dispatch_path_trace`. The raygen also writes
 //! the three path-primary RR guide textures (`u7..u9`, see [`rr_guide_normal_texel`] and
 //! [`rr_guide_albedo`]); the state handoff selects them in place of the shared raster
-//! G-buffer's normal/albedo views and falls back to the raster guides before they exist.
+//! G-buffer's normal/albedo views and falls back to the raster guides before they exist. A
+//! dedicated RGBA16F linear-HDR primary-emission channel (`u10`, see [`primary_emission_texel`])
+//! is copied to the Java preview by `dx12RtPathTraceEmissionCopy`; it never enters RR.
 
 #![allow(unsafe_code)] // DXR-only COM calls; each unsafe block carries a SAFETY note.
 
@@ -55,11 +57,11 @@ use crate::rtpso::{
     PATH_TRACE_GUIDE_NORMAL_UAV, PATH_TRACE_GUIDE_PRIMARY_UAV, PATH_TRACE_LABPBR_FLAG_DWORDS,
     PATH_TRACE_MAIN_ATTRIBUTE_DATA, PATH_TRACE_MAIN_ATTRIBUTE_INSTANCES,
     PATH_TRACE_MATERIAL_STRIDE, PATH_TRACE_NORMAL_SRV, PATH_TRACE_PAYLOAD_BYTES,
-    PATH_TRACE_ROOT_ATTRIBUTE_COUNTS, PATH_TRACE_ROOT_LABPBR_FLAGS, PATH_TRACE_ROOT_SRVS,
-    PATH_TRACE_ROOT_UAVS, PATH_TRACE_ROOT_UNIFORMS, PATH_TRACE_ROOT_WATER_BOUNDS,
-    PATH_TRACE_RR_GUIDE_DIFFUSE_UAV, PATH_TRACE_RR_GUIDE_NORMAL_UAV,
-    PATH_TRACE_RR_GUIDE_SPECULAR_UAV, PATH_TRACE_SPECULAR_SRV, PATH_TRACE_UAV_BASE,
-    PATH_TRACE_WATER_ATTRIBUTE_DATA, PATH_TRACE_WATER_ATTRIBUTE_INSTANCES,
+    PATH_TRACE_PRIMARY_EMISSION_UAV, PATH_TRACE_ROOT_ATTRIBUTE_COUNTS,
+    PATH_TRACE_ROOT_LABPBR_FLAGS, PATH_TRACE_ROOT_SRVS, PATH_TRACE_ROOT_UAVS,
+    PATH_TRACE_ROOT_UNIFORMS, PATH_TRACE_ROOT_WATER_BOUNDS, PATH_TRACE_RR_GUIDE_DIFFUSE_UAV,
+    PATH_TRACE_RR_GUIDE_NORMAL_UAV, PATH_TRACE_RR_GUIDE_SPECULAR_UAV, PATH_TRACE_SPECULAR_SRV,
+    PATH_TRACE_UAV_BASE, PATH_TRACE_WATER_ATTRIBUTE_DATA, PATH_TRACE_WATER_ATTRIBUTE_INSTANCES,
     PATH_TRACE_WATER_BOUNDS_DWORDS, PathTracePipeline, descriptor_set, heap_slot,
 };
 use crate::scene::SceneBounds;
@@ -102,6 +104,84 @@ pub const PRIMARY_GUIDE_CODE_COUNT: u32 = 61_440;
 pub const PRIMARY_GUIDE_HALF_CODES: u32 = 30_720;
 /// Reserved payload meaning "primary sky / uncovered" (both direct alphas are 0).
 pub const PRIMARY_GUIDE_SKY_PAYLOAD: u32 = 0;
+/// Linear-HDR clamp of the additive primary-emission channel (`u10`), mirroring
+/// `RT_PATH_PRIMARY_EMISSION_MAX` in `rt_path_trace.hlsl`.
+pub const PRIMARY_EMISSION_MAX: f32 = 64.0;
+/// LabPBR/proxy emission multiplier (the shader's `emissiveCode / 255 * 4` contract).
+pub const PRIMARY_EMISSION_SCALE: f32 = 4.0;
+
+/// CPU mirror of the shader's primary emission source: `saturate(albedo) * emissive * 4`,
+/// clamped to the additive channel's HDR ceiling. Terrain passes the resolved LabPBR scalar
+/// (`emissiveCode/255` for block averages, the `_s` alpha for sidecars); proxy cubes pass their
+/// face emission value. The same expression feeds both the primary RR-independent channel and
+/// later-bounce radiance, so no mode needs its own emission formula.
+#[must_use]
+pub fn primary_emission_rgb(albedo: [f32; 3], emissive: f32) -> [f32; 3] {
+    albedo.map(|channel| {
+        (channel.clamp(0.0, 1.0) * emissive.max(0.0) * PRIMARY_EMISSION_SCALE)
+            .clamp(0.0, PRIMARY_EMISSION_MAX)
+    })
+}
+
+/// Clamp an already-computed linear-HDR emission value to the finite non-negative channel range.
+/// Non-finite inputs become zero so one bad proxy record cannot poison the additive preview.
+#[must_use]
+pub fn clamp_primary_emission(emission: [f32; 3]) -> [f32; 3] {
+    emission.map(|channel| {
+        if channel.is_finite() {
+            channel.clamp(0.0, PRIMARY_EMISSION_MAX)
+        } else {
+            0.0
+        }
+    })
+}
+
+/// CPU mirror of the `u10` RGBA16F texel: RGB = clamped linear-HDR primary emission,
+/// A = 1 on a covered primary hit (including non-emissive surfaces and dielectric entries).
+/// The sky writes the all-zero sentinel instead.
+#[must_use]
+pub fn primary_emission_texel(emission: [f32; 3]) -> [f32; 4] {
+    let clamped = clamp_primary_emission(emission);
+    [clamped[0], clamped[1], clamped[2], 1.0]
+}
+
+/// Full-primary preview additive step: reconstructed linear-HDR radiance plus the primary
+/// emission channel, before the dedicated exposure -> ACES -> sRGB transfer. Zero emission
+/// leaves every reconstructed value unchanged.
+#[must_use]
+pub fn full_primary_add_emission(radiance: [f32; 3], emission: [f32; 3]) -> [f32; 3] {
+    let clamped = clamp_primary_emission(emission);
+    [
+        radiance[0].max(0.0) + clamped[0],
+        radiance[1].max(0.0) + clamped[1],
+        radiance[2].max(0.0) + clamped[2],
+    ]
+}
+
+/// Narkowicz ACES fit used by the guided preview's emission contribution and the full-primary
+/// display transfer (identical constants in `Dx12PathTracePass`).
+#[must_use]
+pub fn aces_fitted(value: f32) -> f32 {
+    let x = value.max(0.0);
+    if !x.is_finite() {
+        return 1.0;
+    }
+    ((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14)).clamp(0.0, 1.0)
+}
+
+/// Guided preview additive step: the display-linear carrier result plus an ACES-fitted
+/// emission contribution. The guided target is display-referred, so emission is exposed and
+/// tone-mapped on its own before being added, then the existing sRGB encode runs once. Zero
+/// emission preserves the carrier byte-for-byte at the source-formula level.
+#[must_use]
+pub fn guided_display_add_emission(display_linear: [f32; 3], emission: [f32; 3]) -> [f32; 3] {
+    let clamped = clamp_primary_emission(emission);
+    [
+        display_linear[0].max(0.0) + aces_fitted(clamped[0]),
+        display_linear[1].max(0.0) + aces_fitted(clamped[1]),
+        display_linear[2].max(0.0) + aces_fitted(clamped[2]),
+    ]
+}
 
 /// CPU mirror of the HLSL `PathPayload` byte layout (`rt_path_trace.hlsl`), pinned against
 /// [`PATH_TRACE_PAYLOAD_BYTES`] and the 32-byte DXR payload limit by unit tests.
@@ -955,10 +1035,10 @@ pub fn dispatch(
             });
         }
     }
-    // Path-primary guides: the NRC pair (u4/u5), dedicated preview guide (u6) and RR trio
-    // (u7..u9) are persistent pipeline-owned textures at this dispatch size. Allocated on the
-    // first dispatch and recreated only on a render-size change, so a normal frame adds no
-    // allocation and no device wait.
+    // Path-primary guides: the NRC pair (u4/u5), dedicated preview guide (u6), RR trio
+    // (u7..u9) and additive primary emission (u10) are persistent pipeline-owned textures at
+    // this dispatch size. Allocated on the first dispatch and recreated only on a render-size
+    // change, so a normal frame adds no allocation and no device wait.
     pipeline.ensure_path_guides(device, width, height)?;
     let (guide_normal, guide_albedo) =
         pipeline
@@ -970,6 +1050,11 @@ pub fn dispatch(
         .primary_guide()
         .ok_or_else(|| DxrError::MaskDispatch {
             reason: "path-trace dedicated primary guide texture was not created".to_owned(),
+        })?;
+    let primary_emission = pipeline
+        .primary_emission()
+        .ok_or_else(|| DxrError::MaskDispatch {
+            reason: "path-trace primary emission texture was not created".to_owned(),
         })?;
     let (rr_guide_normal, rr_guide_diffuse, rr_guide_specular) = pipeline
         .path_rr_guides()
@@ -983,6 +1068,7 @@ pub fn dispatch(
         rr_guide_normal,
         rr_guide_diffuse,
         rr_guide_specular,
+        primary_emission,
     ];
 
     let set = descriptor_set(context);
@@ -1197,8 +1283,9 @@ pub fn dispatch(
             )?;
         }
         // Path-primary guides: NRC bridge (`u4` normal+a, `u5` albedo+roughness), dedicated
-        // preview (`u6` RGBA8), and RR normals/albedo (`u7..u9`, RR channel layouts). All are
-        // written by this raygen; RR reads only u7..u9, never u4/u5/u6.
+        // preview (`u6` RGBA8), RR normals/albedo (`u7..u9`, RR channel layouts) and additive
+        // primary emission (`u10` RGBA16F). All are written by this raygen; RR reads only
+        // u7..u9, never u4/u5/u6/u10.
         for (register, texture) in [
             (PATH_TRACE_GUIDE_NORMAL_UAV, guide_normal),
             (PATH_TRACE_GUIDE_ALBEDO_UAV, guide_albedo),
@@ -1206,6 +1293,7 @@ pub fn dispatch(
             (PATH_TRACE_RR_GUIDE_NORMAL_UAV, rr_guide_normal),
             (PATH_TRACE_RR_GUIDE_DIFFUSE_UAV, rr_guide_diffuse),
             (PATH_TRACE_RR_GUIDE_SPECULAR_UAV, rr_guide_specular),
+            (PATH_TRACE_PRIMARY_EMISSION_UAV, primary_emission),
         ] {
             let view = UavViewDescription::for_texture(texture.description(), 0)?;
             writer.write_texture_uav(
@@ -3068,7 +3156,8 @@ mod tests {
             PATH_TRACE_ATTRIBUTE_RECORD_STRIDE, PATH_TRACE_DESCRIPTORS,
             PATH_TRACE_GUIDE_ALBEDO_UAV, PATH_TRACE_GUIDE_NORMAL_UAV, PATH_TRACE_GUIDE_PRIMARY_UAV,
             PATH_TRACE_MAIN_ATTRIBUTE_DATA, PATH_TRACE_MAIN_ATTRIBUTE_INSTANCES,
-            PATH_TRACE_NORMAL_SRV, PATH_TRACE_ROOT_ATTRIBUTE_COUNTS, PATH_TRACE_ROOT_LABPBR_FLAGS,
+            PATH_TRACE_NORMAL_SRV, PATH_TRACE_PRIMARY_EMISSION_UAV,
+            PATH_TRACE_ROOT_ATTRIBUTE_COUNTS, PATH_TRACE_ROOT_LABPBR_FLAGS,
             PATH_TRACE_ROOT_WATER_BOUNDS, PATH_TRACE_RR_GUIDE_DIFFUSE_UAV,
             PATH_TRACE_RR_GUIDE_NORMAL_UAV, PATH_TRACE_RR_GUIDE_SPECULAR_UAV,
             PATH_TRACE_SPECULAR_SRV, PATH_TRACE_SRV_COUNT, PATH_TRACE_UAV_BASE,
@@ -3084,14 +3173,15 @@ mod tests {
         assert_eq!(PATH_TRACE_SPECULAR_SRV, 12);
         assert_eq!(PATH_TRACE_NORMAL_SRV, 13);
         assert_eq!(PATH_TRACE_UAV_BASE, 14);
-        assert_eq!(PATH_TRACE_UAV_COUNT, 10);
+        assert_eq!(PATH_TRACE_UAV_COUNT, 11);
         assert_eq!(PATH_TRACE_GUIDE_NORMAL_UAV, 4);
         assert_eq!(PATH_TRACE_GUIDE_ALBEDO_UAV, 5);
         assert_eq!(PATH_TRACE_GUIDE_PRIMARY_UAV, 6);
         assert_eq!(PATH_TRACE_RR_GUIDE_NORMAL_UAV, 7);
         assert_eq!(PATH_TRACE_RR_GUIDE_DIFFUSE_UAV, 8);
         assert_eq!(PATH_TRACE_RR_GUIDE_SPECULAR_UAV, 9);
-        assert_eq!(PATH_TRACE_DESCRIPTORS, 24);
+        assert_eq!(PATH_TRACE_PRIMARY_EMISSION_UAV, 10);
+        assert_eq!(PATH_TRACE_DESCRIPTORS, 25);
         assert_eq!(PATH_TRACE_ROOT_ATTRIBUTE_COUNTS, 3);
         assert_eq!(PATH_TRACE_ROOT_LABPBR_FLAGS, 4);
         assert_eq!(PATH_TRACE_ROOT_WATER_BOUNDS, 5);
@@ -3478,7 +3568,7 @@ mod tests {
             "pub const PATH_TRACE_RR_GUIDE_NORMAL_UAV: u32 = 7;",
             "pub const PATH_TRACE_RR_GUIDE_DIFFUSE_UAV: u32 = 8;",
             "pub const PATH_TRACE_RR_GUIDE_SPECULAR_UAV: u32 = 9;",
-            "pub const PATH_TRACE_UAV_COUNT: u32 = 10;",
+            "pub const PATH_TRACE_UAV_COUNT: u32 = 11;",
             "rr_guide_normal: Option<Texture>,",
             "rr_guide_diffuse: Option<Texture>,",
             "rr_guide_specular: Option<Texture>,",
@@ -3486,7 +3576,7 @@ mod tests {
             "self.rr_guide_normal = rr_normal;",
             "self.rr_guide_diffuse = rr_diffuse;",
             "self.rr_guide_specular = rr_specular;",
-            "for _ in 0..5 {",
+            "for _ in 0..6 {",
             "let rr_new = existing_rr != Some((width, height));",
         ] {
             assert!(
@@ -5362,5 +5452,174 @@ mod tests {
         assert_eq!(labpbr_blue(64), (1.0, 0.0));
         assert_eq!(labpbr_blue(65), (0.0, 0.0));
         assert!((labpbr_blue(255).1 - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn primary_emission_channel_math_preserves_non_emissive_preview_values() {
+        assert_eq!(PRIMARY_EMISSION_SCALE, 4.0);
+        assert_eq!(PRIMARY_EMISSION_MAX, 64.0);
+        // Terrain block-average / LabPBR sidecar and proxy cubes share scalar * albedo * 4,
+        // with saturate(albedo) and non-negative emissive, then the channel's HDR clamp.
+        assert_eq!(primary_emission_rgb([0.5, 0.25, 1.0], 0.5), [1.0, 0.5, 2.0]);
+        assert_eq!(primary_emission_rgb([2.0, -1.0, 0.5], 1.0), [4.0, 0.0, 2.0]);
+        assert_eq!(primary_emission_rgb([0.5; 3], -2.0), [0.0; 3]);
+        assert_eq!(primary_emission_rgb([1.0; 3], 100.0), [64.0; 3]);
+        assert_eq!(
+            primary_emission_texel([2.0, 0.0, 0.5]),
+            [2.0, 0.0, 0.5, 1.0]
+        );
+        assert_eq!(
+            clamp_primary_emission([f32::NAN, f32::INFINITY, 100.0]),
+            [0.0, 0.0, 64.0]
+        );
+
+        // Full-primary adds emission to the linear-HDR reconstruction before exposure/ACES/sRGB.
+        let radiance = [0.2, 0.3, 0.4];
+        assert_eq!(full_primary_add_emission(radiance, [0.0; 3]), radiance);
+        assert_eq!(
+            full_primary_add_emission(radiance, [1.0, 2.0, 70.0]),
+            [1.2, 2.3, 64.4]
+        );
+        assert_eq!(
+            full_primary_add_emission([-1.0, 0.0, 0.0], [0.5; 3]),
+            [0.5, 0.5, 0.5]
+        );
+
+        // Guided adds an ACES-fitted display-linear emission contribution; zero emission is a
+        // bit-exact no-op, finite emissive values are monotonic and roll off below 1.0.
+        let display = [0.15, 0.25, 0.35];
+        assert_eq!(guided_display_add_emission(display, [0.0; 3]), display);
+        let lit = guided_display_add_emission(display, [4.0, 0.0, 0.0]);
+        assert!(lit[0] > display[0] + 0.9 && lit[0] < display[0] + 1.0);
+        assert_eq!(lit[1], display[1]);
+        assert_eq!(lit[2], display[2]);
+        assert!(aces_fitted(0.0) == 0.0);
+        assert!(aces_fitted(1.0) > 0.7 && aces_fitted(1.0) < 1.0);
+        assert!(aces_fitted(4.0) > aces_fitted(1.0) && aces_fitted(4.0) < 1.0);
+        assert!(aces_fitted(f32::INFINITY).is_finite());
+    }
+
+    #[test]
+    fn primary_emission_channel_is_pinned_across_shader_dispatch_native_and_java() {
+        let shader =
+            redstone_shaders::source(redstone_shaders::ShaderId::RtPathTrace).replace("\r\n", "\n");
+        for token in [
+            "#define RT_PATH_PRIMARY_EMISSION_MAX 64.0",
+            "RWTexture2D<float4> OutPrimaryEmission : register(u10);",
+            "OutPrimaryEmission[pix] = zero;",
+            "const float3 primaryEmission = min(max(emission, 0.0),",
+            "OutPrimaryEmission[pix] = float4(primaryEmission, 1.0);",
+            "OutPrimaryEmission[pix] = float4(0.0, 0.0, 0.0, 1.0);",
+            "emission = saturate(albedo) * ((float)emissiveCode / 255.0) * 4.0;",
+            "emission = saturate(baseAlbedo) * texel.emissive * 4.0;",
+            "emission = albedo * max(attributes.emission, 0.0) * RT_PATH_PROXY_EMISSION_SCALE;",
+            // The albedo-free RR signal writes stay unchanged.
+            "OutDirectDiffuse[pix] = float4(directDiffuse, guideLow);",
+            "OutIndirectDiffuse[pix] = float4(indirectDiffuse, firstContinuationDistance);",
+            "OutDirectSpecular[pix] = float4(directSpecular, guideHigh);",
+            "OutIndirectSpecular[pix] = float4(indirectSpecular, firstContinuationDistance);",
+        ] {
+            assert!(
+                shader.contains(token),
+                "path shader missing primary-emission token: {token}"
+            );
+        }
+        let lines = shader.lines().map(str::trim_start).collect::<Vec<_>>();
+        assert_eq!(
+            lines
+                .iter()
+                .filter(|line| line.starts_with("OutPrimaryEmission[pix] ="))
+                .count(),
+            3,
+            "sky, dielectric entry and opaque/proxy end must each write the emission channel"
+        );
+        assert_eq!(
+            lines
+                .iter()
+                .filter(|l| l.starts_with("OutPrimaryEmission[pix] = zero;"))
+                .count(),
+            1,
+            "sky must write the zero emission sentinel exactly once"
+        );
+
+        let dispatch_source = include_str!("path_trace.rs");
+        for token in [
+            "PATH_TRACE_PRIMARY_EMISSION_UAV",
+            "pipeline.primary_emission()",
+            "(PATH_TRACE_PRIMARY_EMISSION_UAV, primary_emission),",
+        ] {
+            assert!(
+                dispatch_source.contains(token),
+                "path_trace dispatch missing primary-emission token: {token}"
+            );
+        }
+        let rtpso_source = include_str!("rtpso.rs");
+        for token in [
+            "pub const PATH_TRACE_PRIMARY_EMISSION_UAV: u32 = 10;",
+            "pub const PATH_TRACE_UAV_COUNT: u32 = 11;",
+            "primary_emission: Option<Texture>,",
+            "pub fn primary_emission(&self) -> Option<&Texture>",
+            "let primary_emission = created.next();",
+            "self.primary_emission = primary_emission;",
+            "for _ in 0..6 {",
+        ] {
+            assert!(
+                rtpso_source.contains(token),
+                "rtpso missing primary-emission token: {token}"
+            );
+        }
+
+        let native_state = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../native/src/state.rs"
+        ))
+        .expect("read the Rust native state");
+        for token in [
+            "fn rt_path_trace_copy_emission(",
+            "pub(crate) fn rt_path_trace_copy_emission(",
+            "path_trace_emission_copy_extent(",
+            "pipeline.primary_emission()",
+            "dx12RtPathTraceEmissionCopy",
+            "counter!(\"rt.path_trace.emission_copy\").inc();",
+        ] {
+            assert!(
+                native_state.contains(token),
+                "native state missing primary-emission token: {token}"
+            );
+        }
+        let exports = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../native/src/exports/w4.rs"
+        ))
+        .expect("read the Rust native W4 exports");
+        assert!(exports.contains("Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtPathTraceEmissionCopy"));
+        let native_java = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../java-mod/src/main/java/com/xgdt/dx12/dx12/Dx12Native.java"
+        ))
+        .expect("read Dx12Native.java");
+        assert!(native_java.contains(
+            "public static native boolean dx12RtPathTraceEmissionCopy(long ctx, long emissionTexHandle);"
+        ));
+        let java_pass = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../java-mod/src/main/java/com/xgdt/dx12/dx12/Dx12PathTracePass.java"
+        ))
+        .expect("read Dx12PathTracePass.java");
+        for token in [
+            "Texture2D<float4> PrimaryEmission : register(t6);",
+            "radiance += NonNeg(PrimaryEmission.Load(int3(p, 0)).rgb);",
+            "outColor += AcesFitted(NonNeg(PrimaryEmission.Load(int3(p, 0)).rgb));",
+            "Dx12Native.dx12RtPathTraceEmissionCopy(ctx, emissionTexture.handle())",
+        ] {
+            assert!(
+                java_pass.contains(token),
+                "Java preview missing primary-emission token: {token}"
+            );
+        }
+        assert!(java_pass.contains("primary emission=RGBA16F "));
+        assert!(java_pass.contains("History : register(t7);"));
+        assert!(!java_pass.contains("History : register(t6);"));
+        assert!(!java_pass.contains("History : register(t5);"));
     }
 }

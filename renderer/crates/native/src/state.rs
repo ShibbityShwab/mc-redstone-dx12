@@ -4734,6 +4734,74 @@ impl Bridge {
         Ok(true)
     }
 
+    /// `dx12RtPathTraceEmissionCopy`: copy the pipeline-owned dedicated RGBA16F additive
+    /// primary-emission channel (`u10`, written by the path raygen and never read or written by
+    /// RR) into the Java preview pass's own texture on the same open command list. Returns
+    /// `Ok(false)` when the channel or copy is unavailable; the preview then disables the
+    /// emission addition for that frame (non-emissive pixels are unchanged).
+    fn rt_path_trace_copy_emission(
+        &mut self,
+        ctx: u64,
+        emission_texture: u64,
+    ) -> Result<bool, BridgeError> {
+        let Bridge {
+            session,
+            encoders,
+            objects,
+            ..
+        } = self;
+        let session = session.as_ref().ok_or(BridgeError::NotInitialized)?;
+        let encoder = require_encoder_mut(encoders, objects, ctx)?;
+        let Some(pipeline) = session.rt_path_trace.as_ref() else {
+            return Ok(false);
+        };
+        let Some(source) = pipeline.primary_emission() else {
+            return Ok(false);
+        };
+        let destination = as_texture(objects.get(emission_texture)?, emission_texture)?;
+        let (width, height) = match path_trace_emission_copy_extent(
+            source.description().width(),
+            source.description().height(),
+            source.description().format().ordinal(),
+            destination.description().width(),
+            destination.description().height(),
+            destination.description().format().ordinal(),
+        ) {
+            Ok(extent) => extent,
+            Err(message) => {
+                redstone_diag::log(
+                    Level::Warn,
+                    format!(
+                        "[dx12-native] dx12RtPathTraceEmissionCopy: {message}; emission addition disabled for this frame"
+                    ),
+                );
+                return Ok(false);
+            }
+        };
+        if let Err(error) = encoder.context.copy_texture_to_texture(
+            source,
+            destination,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            width,
+            height,
+        ) {
+            redstone_diag::log(
+                Level::Warn,
+                format!(
+                    "[dx12-native] dx12RtPathTraceEmissionCopy: copy failed; emission addition disabled for this frame: {error}"
+                ),
+            );
+            return Ok(false);
+        }
+        counter!("rt.path_trace.emission_copy").inc();
+        Ok(true)
+    }
+
     /// `dx12RtRadianceStats` / `dx12RtReflectionStats`: blocking five-band readback.
     fn rt_band_stats(
         &mut self,
@@ -10521,12 +10589,59 @@ fn path_trace_guide_copy_extent(
     Ok((source_width, source_height))
 }
 
+/// Validate the source/destination pair for `dx12RtPathTraceEmissionCopy`. The pipeline-owned
+/// additive primary-emission channel is RGBA16F (`GpuFormat` ordinal 43) at the path-trace render
+/// size; the Java preview target must be a same-size RGBA16F texture. Returns the copy extent or
+/// an error message (the caller logs it and disables the emission addition for that frame).
+fn path_trace_emission_copy_extent(
+    source_width: u32,
+    source_height: u32,
+    source_format: u32,
+    destination_width: u32,
+    destination_height: u32,
+    destination_format: u32,
+) -> Result<(u32, u32), String> {
+    const RGBA16F_ORDINAL: u32 = 43;
+    if source_width == 0 || source_height == 0 {
+        return Err(format!(
+            "primary emission extents {source_width}x{source_height} are empty"
+        ));
+    }
+    if source_format != RGBA16F_ORDINAL {
+        return Err(format!(
+            "primary emission format ordinal {source_format} is not RGBA16F"
+        ));
+    }
+    if destination_format != RGBA16F_ORDINAL
+        || destination_width != source_width
+        || destination_height != source_height
+    {
+        return Err(format!(
+            "preview emission target {destination_width}x{destination_height} \
+             fmt={destination_format} does not match the primary emission \
+             {source_width}x{source_height} RGBA16F"
+        ));
+    }
+    Ok((source_width, source_height))
+}
+
 /// `dx12RtPathTraceGuideCopy`: copy the pipeline-owned dedicated first-bounce guide (`u6`) into
 /// the Java preview pass's own RGBA8_UNORM target on the encoder's open command list. Returns
 /// `false` when no dedicated guide exists or the copy was not recorded; the Java composite then
 /// keeps its legacy in-band alpha decoding for that frame.
 pub(crate) fn rt_path_trace_copy_guide(ctx: u64, guide_texture: u64) -> Result<bool, BridgeError> {
     with_bridge(|bridge| bridge.rt_path_trace_copy_guide(ctx, guide_texture))
+}
+
+/// `dx12RtPathTraceEmissionCopy`: copy the pipeline-owned additive primary-emission channel
+/// (`u10`, RGBA16F) into the Java preview pass's own RGBA16F target on the encoder's open command
+/// list. Returns `false` when the channel does not exist or the copy was not recorded; the Java
+/// preview then disables emission addition for that frame while keeping the existing radiance.
+pub(crate) fn rt_path_trace_copy_emission(
+    ctx: u64,
+    emission_texture: u64,
+) -> Result<bool, BridgeError> {
+    with_bridge(|bridge| bridge.rt_path_trace_copy_emission(ctx, emission_texture))
 }
 
 /// `dx12RtPathTraceSetAtlasSrv`: remember the Java block-atlas `Dx12GpuTextureView` handle for
@@ -15632,6 +15747,33 @@ mod tests {
             assert!(
                 path_trace_guide_copy_extent(sw, sh, sf, dw, dh, df).is_err(),
                 "guide copy must refuse {sw}x{sh} fmt={sf} -> {dw}x{dh} fmt={df}"
+            );
+        }
+    }
+
+    #[test]
+    fn path_trace_emission_copy_requires_a_same_size_rgba16f_preview_target() {
+        // Dedicated primary emission (RGBA16F, ordinal 43) -> Java preview target: only an exact
+        // size and format match may be copied. Everything else disables the emission addition.
+        assert_eq!(
+            path_trace_emission_copy_extent(1280, 720, 43, 1280, 720, 43),
+            Ok((1280, 720))
+        );
+        assert_eq!(
+            path_trace_emission_copy_extent(1920, 1080, 43, 1920, 1080, 43),
+            Ok((1920, 1080))
+        );
+        for (sw, sh, sf, dw, dh, df) in [
+            (1280, 720, 43, 640, 360, 43),  // size changed
+            (1280, 720, 43, 1280, 721, 43), // height mismatch
+            (1280, 720, 43, 1280, 720, 6),  // preview target is not RGBA16F
+            (1280, 720, 6, 1280, 720, 43),  // source is not the RGBA16F channel
+            (0, 720, 43, 0, 720, 43),       // empty channel
+            (1280, 0, 43, 1280, 0, 43),     // empty channel
+        ] {
+            assert!(
+                path_trace_emission_copy_extent(sw, sh, sf, dw, dh, df).is_err(),
+                "emission copy must refuse {sw}x{sh} fmt={sf} -> {dw}x{dh} fmt={df}"
             );
         }
     }

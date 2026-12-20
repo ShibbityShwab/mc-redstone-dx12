@@ -721,3 +721,33 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtPathTraceGuideCo
     })
     .resolve::<ThrowRuntimeExAndDefault>()
 }
+
+// ABI v2 (PT-08/P-020d): copy the pipeline-owned additive linear-HDR primary-emission channel
+// (u10, RGBA16F) into the Java preview pass's own RGBA16F target on the same open command list.
+// False when no channel/copy exists, so Java disables the emission addition for that frame.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtPathTraceEmissionCopy(
+    mut env: EnvUnowned<'_>,
+    _class: JClass<'_>,
+    ctx: jlong,
+    emissionTex: jlong,
+) -> jboolean {
+    env.with_env(|_env| -> JniResult<jboolean> {
+        match crate::state::rt_path_trace_copy_emission(
+            crate::state::as_handle(ctx),
+            crate::state::as_handle(emissionTex),
+        ) {
+            Ok(copied) => Ok(if copied { JNI_TRUE } else { JNI_FALSE }),
+            Err(error) => {
+                redstone_diag::log(
+                    redstone_diag::Level::Warn,
+                    format!(
+                        "[dx12-native] dx12RtPathTraceEmissionCopy: {error}; emission addition disabled for this frame"
+                    ),
+                );
+                Ok(JNI_FALSE)
+            }
+        }
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
+}

@@ -247,6 +247,15 @@ brightness shift (wall means 65.558→65.573); clean; motion-quality win not yet
 Vanilla full-primary preview assessed: 27.5fps, dark/noisy/ragged path-only image, no
 textures/entities/emission → remains experimental debug path, default guided preview stays.
 Final live fleet-round19-live 29.9fps masks1.0 clean, config aligned, full Rust workspace green.
+**Goal round 20:** additive primary-emission channel landed — path u10 RGBA16F (terrain/LabPBR/proxy
+emission, clamp 64, sky/entry zero), UAV count11/descriptors25, new ABI `dx12RtPathTraceEmissionCopy`
+(java206/exports199/manifest208/additions9), Java preview t6: full-primary adds before ACES, guided
+adds AcesFitted(emission) to display-linear outColor; debug ignores. Runtime binding log active on
+vanilla; final live `fleet-round20-live` DLL `99477fe3471d1c9f4f086f3f076a114c485d06055ed2e29c83cae48b66c5febb`
+30.0fps masks1.0 clean. Synthetic all-block A=0 vs A=100 _s pack: diff mean0.549/255,p99 6,8.46%>2;
+wall mean 65.64→65.44 → **no visible glow demonstrated**; needs emission debug/raw readback and
+calibration. Tests rt213/ffx147/native88/Java126, DXC 34 variants, Rust workspace green. Pack/options
+cleaned; config aligned.
 Default-hybrid no-regression: after pinning LOD off in the bench shipped-profile, a focused
 direct smoke measured 103.9 fps (p50 9.44 ms, p99 12.64 ms, windowFocused=true, masks within ~1.5%).
 Automated factory smoke rows were marked `windowFocused=false` by the new telemetry and were

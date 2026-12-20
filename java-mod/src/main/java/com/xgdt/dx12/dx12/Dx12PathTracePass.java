@@ -29,6 +29,9 @@ import java.util.Locale;
  * {@code DecodeDedicatedGuide}). Round 16 showed the RR provider does not carry the legacy
  * in-band direct-signal alpha packing through its passes, so that packing is kept only as the
  * per-frame fallback when the dedicated guide is unavailable (see {@code DecodePrimaryGuide}).
+ * Primary emission is likewise outside the four albedo-free RR signals: the raygen writes a
+ * dedicated RGBA16F linear-HDR channel (u10) and {@code dx12RtPathTraceEmissionCopy} copies it
+ * into this pass's own target, which the preview adds before its display transfer.
  * The composite re-applies the guide once after RR, before summing or tinting. The default
  * keeps the existing world-colour copy as the texture/geometry/entity carrier and uses the
  * re-modulated path-traced diffuse, indirect/local-light and specular energy to drive an
@@ -95,6 +98,12 @@ final class Dx12PathTracePass {
         // primary hit, all-zero = sky/uncovered. This is the primary guide the composite uses;
         // the RR-denoised direct alphas below are only the fallback.
         Texture2D<float4> PrimaryGuide : register(t5);
+#endif
+#if PT_EMISSION_AVAILABLE
+        // Dedicated full-resolution additive primary emission (native u10 copied into this
+        // pass's own RGBA16F target): rgb = linear-HDR primary emission, zero on sky/dielectric.
+        // Never touched by RR; at t6, with History at t7.
+        Texture2D<float4> PrimaryEmission : register(t6);
 #endif
 
         static const float3 LUMA = float3(0.2126, 0.7152, 0.0722);
@@ -242,6 +251,14 @@ final class Dx12PathTracePass {
             float3 specColor = specular / max(specLum, 0.01);
             outColor += clamp(specColor, 0.0, 2.0) * (specTone * PT_SPECULAR_SCALE);
 
+#if PT_EMISSION_AVAILABLE
+            // Additive primary emission is scene-linear HDR, while outColor is the display-linear
+            // guided radiance. ACES-fit the emission on its own before adding it, so emissive
+            // blocks visibly glow and roll off instead of hard-clipping; zero-emission pixels
+            // gain exactly zero and keep the existing guided formula unchanged.
+            outColor += AcesFitted(NonNeg(PrimaryEmission.Load(int3(p, 0)).rgb));
+#endif
+
             // Linear-HDR guided radiance: the carrier is sRGB-decoded and modulated in linear
             // light. This RGBA16F target is accumulated/reprojected in linear HDR before the
             // separate TONEMAP_PS applies exposure + ACES fit + sRGB encode.
@@ -257,11 +274,7 @@ final class Dx12PathTracePass {
     private static final String COMPOSITE_HISTORY_PS = COMPOSITE_PS
         .replace("Texture2D<float4> IndirectSpecular : register(t4);",
             "Texture2D<float4> IndirectSpecular : register(t4);\n"
-                + "#if PT_GUIDE_DEDICATED\n"
-                + "        Texture2D<float4> History : register(t6);\n"
-                + "#else\n"
-                + "        Texture2D<float4> History : register(t5);\n"
-                + "#endif")
+                + "        Texture2D<float4> History : register(t7);")
         .replace(
             "return float4(lerp(sceneLinear, NonNeg(outColor), coverage), 1.0);",
             "float4 current = float4(lerp(sceneLinear, NonNeg(outColor), coverage), 1.0);\n"
@@ -321,6 +334,11 @@ final class Dx12PathTracePass {
         // RGBA8_UNORM target): rgb = linear diffuse albedo, a = (128 | F0_7) / 255 on a covered
         // primary hit, all-zero = sky/uncovered. RR never touches this texture.
         Texture2D<float4> PrimaryGuide : register(t5);
+#endif
+#if PT_EMISSION_AVAILABLE
+        // Dedicated full-resolution linear-HDR primary emission (native u10 copied into this
+        // pass's own RGBA16F target): additive radiance, zero on sky/dielectric. Never in RR.
+        Texture2D<float4> PrimaryEmission : register(t6);
 #endif
 
         float3 NonNeg(float3 c) { return max(c, 0.0); }
@@ -394,6 +412,11 @@ final class Dx12PathTracePass {
             // Payload 0 is the primary-sky / uncovered sentinel: DirectDiffuse.rgb already holds
             // the physical SkyRadiance() and is never re-modulated. All other buckets are zero.
             float3 radiance = covered ? (diffuse + specular) : NonNeg(dd.rgb);
+#if PT_EMISSION_AVAILABLE
+            // Additive primary emission is already linear scene radiance and is added BEFORE
+            // exposure -> ACES -> sRGB. Sky writes zero, so its sentinel path is unchanged.
+            radiance += NonNeg(PrimaryEmission.Load(int3(p, 0)).rgb);
+#endif
             // Linear HDR radiance; exposure + ACES + sRGB happen once in TONEMAP_FULL_PRIMARY_PS.
             return float4(radiance, 1.0);
         }
@@ -407,7 +430,7 @@ final class Dx12PathTracePass {
     private static final String FULL_PRIMARY_HISTORY_PS = FULL_PRIMARY_PS
         .replace("Texture2D<float4> IndirectSpecular : register(t4);",
             "Texture2D<float4> IndirectSpecular : register(t4);\n"
-                + "        Texture2D<float4> History : register(t5);")
+                + "        Texture2D<float4> History : register(t7);")
         .replace(
             "return float4(radiance, 1.0);",
             "float4 current = float4(radiance, 1.0);\n"
@@ -711,6 +734,14 @@ final class Dx12PathTracePass {
      */
     private Dx12GpuTexture guideTexture;
     private Dx12GpuTextureView guideView;
+    /**
+     * Dedicated full-resolution additive primary-emission target (RGBA16F): rgb = linear-HDR
+     * emission from terrain LoadMaterial/LabPBR or proxy cubes, zero on sky/dielectric. Native
+     * owns the persistent u10 channel; {@code dx12RtPathTraceEmissionCopy} copies it here after
+     * the path-trace/RR dispatch so RR never modulates additive emission.
+     */
+    private Dx12GpuTexture emissionTexture;
+    private Dx12GpuTextureView emissionView;
     private final Dx12GpuTexture[] linearTextures = new Dx12GpuTexture[2];
     private final Dx12GpuTextureView[] linearViews = new Dx12GpuTextureView[2];
     /** Buffer the current frame composites into; never the history buffer it samples. */
@@ -726,10 +757,12 @@ final class Dx12PathTracePass {
     private int compositeFormat = -1;
     private int compositeMode = -1;
     private boolean compositeDedicated;
+    private boolean compositeEmission;
     private long historyPipeline;
     private int historyFormat = -1;
     private int historyPipelineMode = -1;
     private boolean historyDedicated;
+    private boolean historyEmission;
     private long tonemapPipeline;
     private int tonemapFormat = -1;
     private int tonemapMode = -1;
@@ -742,8 +775,12 @@ final class Dx12PathTracePass {
     private boolean previewModeLogged;
     private boolean dedicatedGuideLogged;
     private boolean legacyGuideFallbackLogged;
+    private boolean primaryEmissionLogged;
+    private boolean primaryEmissionMissingLogged;
     long dedicatedGuideFrames;
     long legacyGuideFallbackFrames;
+    long primaryEmissionFrames;
+    long primaryEmissionSkippedFrames;
     private int lastHistoryFrame = Integer.MIN_VALUE;
     private float lastCamX, lastCamY, lastCamZ;
     private float lastRightX, lastRightY, lastRightZ;
@@ -773,7 +810,8 @@ final class Dx12PathTracePass {
             && targets[2] != null && targets[3] != null
             && views[0] != null && views[1] != null
             && views[2] != null && views[3] != null
-            && guideTexture != null && guideView != null) {
+            && guideTexture != null && guideView != null
+            && emissionTexture != null && emissionView != null) {
             return;
         }
         closeTargets();
@@ -796,10 +834,14 @@ final class Dx12PathTracePass {
             GpuTexture.USAGE_TEXTURE_BINDING | USAGE_UAV, "rt-path-trace primary guide",
             GpuFormat.RGBA8_UNORM, w, h, 1, 1);
         guideView = new Dx12GpuTextureView(guideTexture, 0, 1);
+        emissionTexture = new Dx12GpuTexture(
+            GpuTexture.USAGE_TEXTURE_BINDING | USAGE_UAV, "rt-path-trace primary emission",
+            GpuFormat.RGBA16_FLOAT, w, h, 1, 1);
+        emissionView = new Dx12GpuTextureView(emissionTexture, 0, 1);
         ensureHistory(w, h);
         System.err.println("[rt-path-trace] Stage-C linear-HDR preview targets created " + w + "x" + h
-            + " signals=4 (RGBA16F) + dedicated RGBA8_UNORM primary guide + linear RGBA16F"
-            + " ping-pong targets");
+            + " signals=4 (RGBA16F) + dedicated RGBA8_UNORM primary guide + RGBA16F primary"
+            + " emission + linear RGBA16F ping-pong targets");
         System.err.flush();
     }
 
@@ -977,11 +1019,25 @@ final class Dx12PathTracePass {
         return dedicated ? "#define PT_GUIDE_DEDICATED 1\n" : "#define PT_GUIDE_DEDICATED 0\n";
     }
 
-    private long compositePipeline(int formatOrdinal, boolean withHistory, boolean dedicated) {
+    /**
+     * Compile-time switch for the additive primary-emission contribution. The emission SRV is
+     * always bound at t6 (with the guide at t5 and optional history at t7), but only a pipeline
+     * built with {@code PT_EMISSION_AVAILABLE 1} reads it, so an unavailable copy leaves the
+     * default non-emissive formula untouched.
+     */
+    static String emissionDefine(boolean available) {
+        return available
+            ? "#define PT_EMISSION_AVAILABLE 1\n"
+            : "#define PT_EMISSION_AVAILABLE 0\n";
+    }
+
+    private long compositePipeline(int formatOrdinal, boolean withHistory, boolean dedicated,
+                                   boolean emission) {
         final int mode = PREVIEW_MODE;
         if (!withHistory) {
             if (compositePipeline != 0L && compositeFormat == formatOrdinal
-                && compositeMode == mode && compositeDedicated == dedicated) {
+                && compositeMode == mode && compositeDedicated == dedicated
+                && compositeEmission == emission) {
                 return compositePipeline;
             }
             if (compositePipeline != 0L) {
@@ -996,18 +1052,20 @@ final class Dx12PathTracePass {
             } else {
                 source = COMPOSITE_PS;
             }
-            final String shader = guideDefine(dedicated) + source;
+            final String shader = guideDefine(dedicated) + emissionDefine(emission) + source;
             long handle = Dx12ShaderPackRenderer.createPipeline(
                 Dx12ShaderPackRenderer.FULLSCREEN_VS, shader, formatOrdinal,
-                dedicated ? new int[]{3, 3, 3, 3, 3, 3} : new int[]{3, 3, 3, 3, 3}, 0, 0);
+                new int[]{3, 3, 3, 3, 3, 3, 3}, 0, 0);
             compositePipeline = handle;
             compositeFormat = formatOrdinal;
             compositeMode = mode;
             compositeDedicated = dedicated;
+            compositeEmission = emission;
             return handle;
         }
         if (historyPipeline != 0L && historyFormat == formatOrdinal
-            && historyPipelineMode == mode && historyDedicated == dedicated) {
+            && historyPipelineMode == mode && historyDedicated == dedicated
+            && historyEmission == emission) {
             return historyPipeline;
         }
         if (historyPipeline != 0L) {
@@ -1017,16 +1075,15 @@ final class Dx12PathTracePass {
         final String source = mode == MODE_FULL_PRIMARY
             ? FULL_PRIMARY_HISTORY_PS
             : COMPOSITE_HISTORY_PS;
-        final String shader = guideDefine(dedicated) + source;
+        final String shader = guideDefine(dedicated) + emissionDefine(emission) + source;
         long handle = Dx12ShaderPackRenderer.createPipeline(
             Dx12ShaderPackRenderer.FULLSCREEN_VS, shader, formatOrdinal,
-            dedicated
-                ? new int[]{3, 3, 3, 3, 3, 3, 3}
-                : new int[]{3, 3, 3, 3, 3, 3}, 0, 0);
+            new int[]{3, 3, 3, 3, 3, 3, 3, 3}, 0, 0);
         historyPipeline = handle;
         historyFormat = formatOrdinal;
         historyPipelineMode = mode;
         historyDedicated = dedicated;
+        historyEmission = emission;
         return handle;
     }
 
@@ -1091,10 +1148,9 @@ final class Dx12PathTracePass {
         }
         dispatches++;
         // Dedicated full-resolution guide: copy the native pipeline-owned u6 guide (written by
-        // the raygen, never read or modified by RR) into this pass's RGBA8_UNORM target. Only
-        // when that copy was recorded do the preview pipelines bind PrimaryGuide at t5; otherwise
-        // they keep the legacy in-band alpha decoding (RR-denoised direct alphas) through the
-        // shader's PT_GUIDE_DEDICATED=0 branch for this frame.
+        // the raygen, never read or modified by RR) into this pass's RGBA8_UNORM target. The
+        // target is always bound at t5; only PT_GUIDE_DEDICATED=1 reads it. Otherwise the
+        // preview keeps the legacy in-band alpha decoding (RR-denoised direct alphas).
         boolean dedicatedGuide = false;
         try {
             dedicatedGuide = guideTexture != null && guideView != null
@@ -1122,6 +1178,36 @@ final class Dx12PathTracePass {
                 System.err.flush();
             }
         }
+        // Dedicated additive primary emission: copy the native RGBA16F u10 channel into this
+        // pass's RGBA16F target. Only PT_EMISSION_AVAILABLE=1 reads PrimaryEmission at t6; a
+        // missing/failed copy leaves the existing radiance reconstruction exact (no emission).
+        boolean primaryEmission = false;
+        try {
+            primaryEmission = emissionTexture != null && emissionView != null
+                && f.width == width && f.height == height
+                && Dx12Native.dx12RtPathTraceEmissionCopy(ctx, emissionTexture.handle());
+        } catch (Throwable t) {
+            primaryEmission = false;
+        }
+        if (primaryEmission) {
+            primaryEmissionFrames++;
+            if (!primaryEmissionLogged) {
+                primaryEmissionLogged = true;
+                System.err.println("[rt-path-trace] primary emission=RGBA16F " + f.width + "x"
+                    + f.height + " native=u10 copy=dx12RtPathTraceEmissionCopy preview=t6"
+                    + " additive=linear-HDR; sky=0");
+                System.err.flush();
+            }
+        } else {
+            primaryEmissionSkippedFrames++;
+            if (!primaryEmissionMissingLogged) {
+                primaryEmissionMissingLogged = true;
+                System.err.println("[rt-path-trace] primary emission=unavailable "
+                    + "(dx12RtPathTraceEmissionCopy failed; preview emission addition disabled "
+                    + "for this frame)");
+                System.err.flush();
+            }
+        }
         if (!firstOkLogged) {
             firstOkLogged = true;
             System.err.println("[rt-path-trace] Stage-B guided preview first dispatch ok: "
@@ -1135,7 +1221,8 @@ final class Dx12PathTracePass {
                 System.err.println("[rt-path-trace] preview mode=FULL_PRIMARY env="
                     + FULL_PRIMARY_ENV + "=1 exposure=" + FULL_PRIMARY_EXPOSURE
                     + " formula=diffuseAlbedo*(DirectDiffuse+IndirectDiffuse)+specularF0*"
-                    + "(DirectSpecular+IndirectSpecular); sky=DirectDiffuse.rgb"
+                    + "(DirectSpecular+IndirectSpecular)+primaryEmission; sky=DirectDiffuse.rgb; "
+                    + "emission=u10 linear-HDR added before"
                     + " transfer=exposure->ACES->sRGB; history=Stage-C");
                 System.err.flush();
             } else if (PREVIEW_MODE == MODE_MATERIAL_DEBUG) {
@@ -1147,10 +1234,10 @@ final class Dx12PathTracePass {
             }
         }
         int texfmt = GpuFormat.RGBA16_FLOAT.ordinal();
-        long pipeline = compositePipeline(texfmt, wantHistory, dedicatedGuide);
+        long pipeline = compositePipeline(texfmt, wantHistory, dedicatedGuide, primaryEmission);
         if (pipeline == 0L && wantHistory) {
             wantHistory = false;
-            pipeline = compositePipeline(texfmt, false, dedicatedGuide);
+            pipeline = compositePipeline(texfmt, false, dedicatedGuide, primaryEmission);
         }
         if (pipeline == 0L) {
             failures++;
@@ -1187,11 +1274,14 @@ final class Dx12PathTracePass {
             refs.add(new Dx12ShaderPackRenderer.Dx12TextureRef(targets[1], views[1], texfmt, 3));
             refs.add(new Dx12ShaderPackRenderer.Dx12TextureRef(targets[2], views[2], texfmt, 3));
             refs.add(new Dx12ShaderPackRenderer.Dx12TextureRef(targets[3], views[3], texfmt, 3));
-            if (dedicatedGuide) {
-                // t5: dedicated RGBA8_UNORM primary guide (no RR involvement).
-                refs.add(new Dx12ShaderPackRenderer.Dx12TextureRef(
-                    guideTexture, guideView, GpuFormat.RGBA8_UNORM.ordinal(), 3));
-            }
+            // t5: dedicated RGBA8_UNORM primary guide (no RR involvement). Always bound so the
+            // dense descriptor table is stable; only PT_GUIDE_DEDICATED=1 reads it.
+            refs.add(new Dx12ShaderPackRenderer.Dx12TextureRef(
+                guideTexture, guideView, GpuFormat.RGBA8_UNORM.ordinal(), 3));
+            // t6: dedicated RGBA16F additive primary emission (never in RR). Only
+            // PT_EMISSION_AVAILABLE=1 reads it; History stays at t7 in both cases.
+            refs.add(new Dx12ShaderPackRenderer.Dx12TextureRef(emissionTexture, emissionView,
+                texfmt, 3));
             if (wantHistory) {
                 refs.add(new Dx12ShaderPackRenderer.Dx12TextureRef(
                     linearTextures[historyIndex], linearViews[historyIndex], texfmt, 3));
@@ -1253,6 +1343,14 @@ final class Dx12PathTracePass {
             guideTexture.close();
             guideTexture = null;
         }
+        if (emissionView != null) {
+            emissionView.close();
+            emissionView = null;
+        }
+        if (emissionTexture != null) {
+            emissionTexture.close();
+            emissionTexture = null;
+        }
     }
 
     void close() {
@@ -1282,17 +1380,23 @@ final class Dx12PathTracePass {
         compositeFormat = -1;
         compositeMode = -1;
         compositeDedicated = false;
+        compositeEmission = false;
         historyFormat = -1;
         historyPipelineMode = -1;
         historyDedicated = false;
+        historyEmission = false;
         tonemapFormat = -1;
         tonemapMode = -1;
         historyLoggedFirstUse = false;
         previewModeLogged = false;
         dedicatedGuideLogged = false;
         legacyGuideFallbackLogged = false;
+        primaryEmissionLogged = false;
+        primaryEmissionMissingLogged = false;
         dedicatedGuideFrames = 0;
         legacyGuideFallbackFrames = 0;
+        primaryEmissionFrames = 0;
+        primaryEmissionSkippedFrames = 0;
         lastHistoryFrame = Integer.MIN_VALUE;
         width = 0;
         height = 0;

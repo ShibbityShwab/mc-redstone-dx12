@@ -1685,10 +1685,10 @@ public final class Dx12RtShadowDriver {
      * into its own preview target via {@code dx12RtPathTraceGuideCopy} and re-applies it after
      * the native four-signal RR dispatch. The legacy guide packed into the direct-signal alphas
      * is only a per-frame fallback when the dedicated guide is unavailable: round 16 showed the
-     * RR provider does not carry that in-band payload through its passes. The guides the native
-     * RR context still receives are the shared raster-derived G-buffer slot built by
-     * {@code tryGbuffer}; feeding RR path-owned guides remains separate PT-01 work in
-     * {@code state.rs}/{@code rtpso.rs}.
+     * RR provider does not carry that in-band payload through its passes. The path raygen also
+     * writes the RR-owned guides (u7..u9), selected by {@code state.rs}/{@code rtpso.rs} in place
+     * of the raster G-buffer guide views, and a dedicated linear-HDR primary-emission channel
+     * (u10) copied via {@code dx12RtPathTraceEmissionCopy} for the additive preview term.
      */
     private boolean tryPathTrace(long ctx, Dx12GpuTexture color, int colorWidth, int colorHeight,
                                  int slot, Minecraft minecraft,

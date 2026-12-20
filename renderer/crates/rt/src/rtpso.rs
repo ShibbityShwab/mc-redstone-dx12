@@ -76,7 +76,8 @@ pub const SURFACE_CLASS_DESCRIPTORS: u32 = 4;
 /// atlas, `t13` LabPBR `_n` normal atlas).
 pub const PATH_TRACE_SRV_COUNT: u32 = 14;
 /// First descriptor slot of the path-trace UAVs (`u0..u3` RR signals, `u4..u5` NRC guides,
-/// `u6` dedicated primary preview guide, `u7..u9` path-primary RR guides).
+/// `u6` dedicated primary preview guide, `u7..u9` path-primary RR guides, `u10` additive
+/// linear-HDR primary emission).
 pub const PATH_TRACE_UAV_BASE: u32 = PATH_TRACE_SRV_COUNT;
 /// HLSL register / UAV-table offset of the NRC path-primary normal guide (`u4`).
 pub const PATH_TRACE_GUIDE_NORMAL_UAV: u32 = 4;
@@ -101,10 +102,15 @@ pub const PATH_TRACE_RR_GUIDE_DIFFUSE_UAV: u32 = 8;
 /// RGBA16F: `RGB` = `sqrt(specular F0)` replicated across RGB (the primary BRDF is scalar-F0),
 /// `A` = 1. Sky writes `sqrt(0.02)`, matching the shared raster guide's sky specification.
 pub const PATH_TRACE_RR_GUIDE_SPECULAR_UAV: u32 = 9;
+/// HLSL register / UAV-table offset of the dedicated RGBA16F additive primary-emission channel
+/// (`u10`): `rgb` = linear-HDR primary emission clamped to `[0, 64]`, `a` = 1 on a covered
+/// primary hit, zero on sky. Written by the raygen, never touched by RR/NRC/FSR4/FG, copied to
+/// the Java preview target by `dx12RtPathTraceEmissionCopy`.
+pub const PATH_TRACE_PRIMARY_EMISSION_UAV: u32 = 10;
 /// UAVs per path-trace descriptor set: four RR signals (`u0..u3`), the two NRC bridge guides
 /// (`u4..u5`, F-013-A path-primary guide hand-off), the dedicated preview guide (`u6`) and the
-/// three path-primary RR guides (`u7..u9`).
-pub const PATH_TRACE_UAV_COUNT: u32 = 10;
+/// three path-primary RR guides (`u7..u9`), plus the additive primary-emission channel (`u10`).
+pub const PATH_TRACE_UAV_COUNT: u32 = 11;
 /// Descriptor slots of the path-trace hit-attribute SRV pair per TLAS family. The slot index in
 /// one descriptor set equals the HLSL shader register (`t7..t10`).
 pub const PATH_TRACE_MAIN_ATTRIBUTE_DATA: u32 = 7;
@@ -121,7 +127,7 @@ pub const PATH_TRACE_ATLAS_SRV: u32 = 11;
 pub const PATH_TRACE_SPECULAR_SRV: u32 = 12;
 /// LabPBR `_n` sidecar atlas SRV (`t13`), owned and uploaded by the path-trace pipeline.
 pub const PATH_TRACE_NORMAL_SRV: u32 = 13;
-/// Path-tracing prototype: descriptors per set (14 SRVs `t0..t13` + 10 UAVs `u0..u9`).
+/// Path-tracing prototype: descriptors per set (14 SRVs `t0..t13` + 11 UAVs `u0..u10`).
 pub const PATH_TRACE_DESCRIPTORS: u32 = PATH_TRACE_UAV_BASE + PATH_TRACE_UAV_COUNT;
 
 /// Side width/height of the LabPBR sidecar atlases (the stitched block atlas is 2048x2048).
@@ -216,7 +222,8 @@ pub const PATH_TRACE_ROOT_UNIFORMS: u32 = 0;
 /// material data, scoped dynamic entity/particle proxies, main/water hit-attribute record stream
 /// and instance table SRVs, the Minecraft block atlas, and the LabPBR `_s`/`_n` sidecar atlases).
 pub const PATH_TRACE_ROOT_SRVS: u32 = 1;
-/// Path-trace `u0..u3` (direct diffuse, indirect diffuse, direct specular, indirect specular).
+/// Path-trace `u0..u10` (four RR signals, NRC guides, dedicated preview guide, RR guides and
+/// the additive linear-HDR primary-emission channel).
 pub const PATH_TRACE_ROOT_UAVS: u32 = 2;
 /// Path-trace root constants `b1` (`uint4`: main/water hit-attribute instance counts and the
 /// atlas availability/encoding flags).
@@ -1503,6 +1510,11 @@ pub struct PathTracePipeline {
     rr_guide_normal: Option<Texture>,
     rr_guide_diffuse: Option<Texture>,
     rr_guide_specular: Option<Texture>,
+    /// Dedicated full-resolution linear-HDR primary emission (`u10`, RGBA16F): `rgb` = terrain
+    /// `LoadMaterial`/LabPBR or proxy primary emission clamped to `[0,64]`, `a` = 1 on a covered
+    /// primary hit, zero on sky. Persisted exactly like the guides and never touched by RR; the
+    /// native `dx12RtPathTraceEmissionCopy` export copies it into the Java preview target.
+    primary_emission: Option<Texture>,
     material_count: u32,
     light_count: u32,
     grid_stored: u32,
@@ -1566,7 +1578,7 @@ impl PathTracePipeline {
             zeroed_buffer(device, u64::from(PATH_TRACE_ATTRIBUTE_INSTANCE_STRIDE))?;
         evidence(format!(
             "[rt-path-trace] RTPSO ready: shader=authored-hlsl DXIL={}B payload={}B \
-             rootSig=b0/t0..t13/u0..u9/b1/b2 hitGroups=opaque,cutout cutoutAlphaCutoff=0.5 \
+             rootSig=b0/t0..t13/u0..u10/b1/b2/b3 hitGroups=opaque,cutout cutoutAlphaCutoff=0.5 \
              note={} heap={} materialCapacity={} materialSets={} \
              (opt-in client path; rt_path_trace=1)",
             parts.dxil_bytes,
@@ -1601,6 +1613,7 @@ impl PathTracePipeline {
             rr_guide_normal: None,
             rr_guide_diffuse: None,
             rr_guide_specular: None,
+            primary_emission: None,
             material_count: 0,
             light_count: 0,
             grid_stored: 0,
@@ -1712,6 +1725,14 @@ impl PathTracePipeline {
         self.guide_primary.as_ref()
     }
 
+    /// The dedicated RGBA16F additive primary-emission channel (`u10`), or `None` before the
+    /// first successful [`Self::ensure_path_guides`]. Handed to the Java preview by
+    /// `state.rs::Bridge::rt_path_trace_copy_emission` (`dx12RtPathTraceEmissionCopy`); it is
+    /// linear-HDR scene radiance and is never read or written by RR/NRC/FSR4/FG.
+    pub fn primary_emission(&self) -> Option<&Texture> {
+        self.primary_emission.as_ref()
+    }
+
     /// The three path-primary RR guides `(normals, diffuse_albedo, specular_albedo)` bound at
     /// `u7..u9`, or `None` before the first successful [`Self::ensure_path_guides`]. The state
     /// handoff uses them in place of the shared G-buffer's normals/albedo views while keeping
@@ -1729,10 +1750,10 @@ impl PathTracePipeline {
     }
 
     /// Ensure the two RGBA16F NRC path-primary guide textures, the dedicated RGBA8_UNORM
-    /// preview guide and the three RGBA16F RR path-primary guides (`u7..u9`) exist at
-    /// `width x height`.
+    /// preview guide, the three RGBA16F RR path-primary guides (`u7..u9`) and the RGBA16F
+    /// additive primary-emission channel (`u10`) exist at `width x height`.
     ///
-    /// The six textures are allocated lazily on the first dispatch and recreated together only
+    /// The seven textures are allocated lazily on the first dispatch and recreated together only
     /// when the render size changes or one group is missing. All new textures are created before
     /// any old one is replaced, and no device wait is added: an in-flight command list holds its
     /// own reference to the previous textures, and every descriptor ring set is rewritten for
@@ -1779,18 +1800,25 @@ impl PathTracePipeline {
         let existing_rr = existing.and_then(|(_, _, normal, diffuse, specular)| {
             (normal == diffuse && diffuse == specular).then_some(normal)
         });
+        let existing_emission = self.primary_emission.as_ref().map(|texture| {
+            (
+                texture.description().width(),
+                texture.description().height(),
+            )
+        });
         if path_guide_texture_action(existing_pair, width, height) == PathGuideTextureAction::Reuse
             && existing_primary == Some((width, height))
             && path_guide_texture_action(existing_rr, width, height)
                 == PathGuideTextureAction::Reuse
+            && existing_emission == Some((width, height))
         {
             return Ok(());
         }
         let format = GpuFormat::try_new(crate::stats::RGBA16F_ORDINAL)?;
         let usage = TextureUsage::from_raw(TextureUsage::TEXTURE_BINDING | TextureUsage::UAV);
-        // Five RGBA16F textures: the u4/u5 NRC pair and the u7..u9 RR trio.
-        let mut created = Vec::with_capacity(5);
-        for _ in 0..5 {
+        // Six RGBA16F textures: the u4/u5 NRC pair, the u7..u9 RR trio and the u10 emission.
+        let mut created = Vec::with_capacity(6);
+        for _ in 0..6 {
             let description =
                 TextureDescription::texture_2d(format, width, height)?.with_usage(usage)?;
             created.push(Texture::create(device, &description)?);
@@ -1801,6 +1829,7 @@ impl PathTracePipeline {
         let rr_normal = created.next();
         let rr_diffuse = created.next();
         let rr_specular = created.next();
+        let primary_emission = created.next();
         // The dedicated guide is RGBA8_UNORM (ordinal 6, the same format as the block atlas).
         let primary = Texture::create(
             device,
@@ -1816,13 +1845,17 @@ impl PathTracePipeline {
         self.rr_guide_normal = rr_normal;
         self.rr_guide_diffuse = rr_diffuse;
         self.rr_guide_specular = rr_specular;
+        self.primary_emission = primary_emission;
+        let emission_new = existing_emission != Some((width, height));
         evidence(format!(
             "[rt-path-trace] path-primary guide textures ready: {}x{} RGBA16F pair (u4 normal+a, \
              u5 albedo+roughness) new={} + dedicated RGBA8_UNORM preview guide (u6 diffuseAlbedo+\
              F0|0x80 coverage, zero=sky) new={} + render-size-matched RR guides (u7 normals octa RG+\
-             roughness+material type, u8 sqrt diffuse, u9 sqrt specular; RGBA16F) new={}; \
+             roughness+material type, u8 sqrt diffuse, u9 sqrt specular; RGBA16F) new={} + \
+             additive primary emission (u10 RGB linear HDR clamped to 64, alpha covered; \
+             RGBA16F) new={}; \
              persistent, rewritten every dispatch, all 3 ring sets re-bound per dispatch",
-            width, height, pair_new, primary_new, rr_new
+            width, height, pair_new, primary_new, rr_new, emission_new
         ));
         Ok(())
     }
@@ -2365,7 +2398,7 @@ mod tests {
         assert_eq!(MASK_DESCRIPTORS, 3);
         assert_eq!(RADIANCE_DESCRIPTORS, 6);
         assert_eq!(REFLECTION_DESCRIPTORS, 5);
-        assert_eq!(PATH_TRACE_DESCRIPTORS, 24);
+        assert_eq!(PATH_TRACE_DESCRIPTORS, 25);
         for per_set in [
             MASK_DESCRIPTORS,
             RADIANCE_DESCRIPTORS,
@@ -2507,14 +2540,15 @@ mod tests {
     fn path_trace_hit_attribute_descriptors_and_root_constants_are_pinned() {
         assert_eq!(PATH_TRACE_SRV_COUNT, 14);
         assert_eq!(PATH_TRACE_UAV_BASE, 14);
-        assert_eq!(PATH_TRACE_UAV_COUNT, 10);
-        assert_eq!(PATH_TRACE_DESCRIPTORS, 24);
+        assert_eq!(PATH_TRACE_UAV_COUNT, 11);
+        assert_eq!(PATH_TRACE_DESCRIPTORS, 25);
         assert_eq!(PATH_TRACE_GUIDE_NORMAL_UAV, 4);
         assert_eq!(PATH_TRACE_GUIDE_ALBEDO_UAV, 5);
         assert_eq!(PATH_TRACE_GUIDE_PRIMARY_UAV, 6);
         assert_eq!(PATH_TRACE_RR_GUIDE_NORMAL_UAV, 7);
         assert_eq!(PATH_TRACE_RR_GUIDE_DIFFUSE_UAV, 8);
         assert_eq!(PATH_TRACE_RR_GUIDE_SPECULAR_UAV, 9);
+        assert_eq!(PATH_TRACE_PRIMARY_EMISSION_UAV, 10);
         assert_eq!(PATH_TRACE_MAIN_ATTRIBUTE_DATA, 7);
         assert_eq!(PATH_TRACE_MAIN_ATTRIBUTE_INSTANCES, 8);
         assert_eq!(PATH_TRACE_WATER_ATTRIBUTE_DATA, 9);
@@ -2545,7 +2579,7 @@ mod tests {
             }
             _ => panic!("path-trace SRV root parameter must be a descriptor table"),
         }
-        // Root parameter 2 is the u0..u9 UAV table, starting at descriptor slot 14.
+        // Root parameter 2 is the u0..u10 UAV table, starting at descriptor slot 14.
         match PATH_TRACE_PARAMS[PATH_TRACE_ROOT_UAVS as usize] {
             ParamSpec::Table(ranges) => {
                 assert_eq!(ranges.len(), 1);
@@ -2557,8 +2591,8 @@ mod tests {
         assert_eq!(
             PATH_TRACE_UAV_BASE + PATH_TRACE_UAV_COUNT,
             PATH_TRACE_DESCRIPTORS,
-            "ten UAV descriptors (u0..u3 RR signals + u4/u5 NRC guides + u6 primary guide + \
-             u7..u9 path-primary RR guides) must fill the set \
+            "eleven UAV descriptors (u0..u3 RR signals + u4/u5 NRC guides + u6 primary guide + \
+             u7..u9 path-primary RR guides + u10 primary emission) must fill the set \
              exactly after the 14 SRVs"
         );
         // Root parameter 3 carries the main/water attribute instance counts plus the atlas

@@ -115,8 +115,8 @@ final class PathTraceDedicatedGuideTest {
         assertTrue(source.contains("&& guideTexture != null && guideView != null"));
         assertTrue(source.contains("guideView.close();"));
         assertTrue(source.contains("guideTexture.close();"));
-        // The three preview shaders declare the dedicated guide SRV at t5 (history moves to t6
-        // when dedicated and stays at t5 when legacy).
+        // The three preview shaders declare the dedicated guide SRV at t5; history is always at
+        // t7 after the t6 primary-emission slot.
         for (String name : List.of("COMPOSITE_PS", "FULL_PRIMARY_PS", "MATERIAL_DEBUG_BASE_PS")) {
             String body = shader(source, name);
             assertTrue(body.contains("#if PT_GUIDE_DEDICATED"), name + " needs the dedicated branch");
@@ -127,16 +127,18 @@ final class PathTraceDedicatedGuideTest {
             assertTrue(body.contains("DecodePrimaryGuide(dd.a, ds.a, diffuseAlbedo, specularF0);"),
                 name + " must keep the legacy alpha fallback");
         }
-        assertTrue(source.contains("Texture2D<float4> History : register(t6);"));
-        assertTrue(source.contains("Texture2D<float4> History : register(t5);"));
-        // The guide is pushed after t0..t4 (t5) and before history (t6) only when the copy worked.
+        assertTrue(source.contains("Texture2D<float4> History : register(t7);"));
+        assertFalse(source.contains("Texture2D<float4> History : register(t6);"));
+        assertFalse(source.contains("Texture2D<float4> History : register(t5);"));
+        // The guide is always pushed after t0..t4 (t5), emission follows (t6), then history (t7).
         String run = slice(source, "boolean run(long ctx", "private void closeTargets()");
-        int guideRef = run.indexOf("new Dx12ShaderPackRenderer.Dx12TextureRef(\n"
-            + "                    guideTexture, guideView, GpuFormat.RGBA8_UNORM.ordinal(), 3)");
+        int guideRef = run.indexOf(
+            "guideTexture, guideView, GpuFormat.RGBA8_UNORM.ordinal(), 3");
+        int emissionRef = run.indexOf("emissionTexture, emissionView");
         int historyRef = run.indexOf("if (wantHistory) {\n                refs.add(");
-        assertTrue(guideRef > 0 && historyRef > guideRef,
-            "dedicated guide must be bound at t5 before the optional t6 history");
-        assertTrue(run.contains("if (dedicatedGuide) {\n                // t5: dedicated"));
+        assertTrue(guideRef > 0 && emissionRef > guideRef && historyRef > emissionRef,
+            "dedicated guide (t5), emission (t6) and history (t7) must keep dense slot order");
+        assertTrue(run.contains("// t5: dedicated"));
     }
 
     @Test
@@ -170,10 +172,10 @@ final class PathTraceDedicatedGuideTest {
             "return dedicated ? \"#define PT_GUIDE_DEDICATED 1\\n\" : \"#define PT_GUIDE_DEDICATED 0\\n\";"));
         assertTrue(source.contains("&& compositeMode == mode && compositeDedicated == dedicated"));
         assertTrue(source.contains("&& historyPipelineMode == mode && historyDedicated == dedicated"));
-        assertTrue(source.contains("dedicated ? new int[]{3, 3, 3, 3, 3, 3} : new int[]{3, 3, 3, 3, 3}"));
+        assertTrue(source.contains("new int[]{3, 3, 3, 3, 3, 3, 3}, 0, 0);"));
+        assertTrue(source.contains("new int[]{3, 3, 3, 3, 3, 3, 3, 3}, 0, 0);"));
         assertTrue(source.contains(
-            "dedicated\n                ? new int[]{3, 3, 3, 3, 3, 3, 3}\n                : new int[]{3, 3, 3, 3, 3, 3}"));
-        assertTrue(source.contains("final String shader = guideDefine(dedicated) + source;"));
+            "final String shader = guideDefine(dedicated) + emissionDefine(emission) + source;"));
     }
 
     @Test
@@ -183,8 +185,10 @@ final class PathTraceDedicatedGuideTest {
         assertTrue(run.contains("boolean dedicatedGuide = false;"));
         assertTrue(run.contains("Dx12Native.dx12RtPathTraceGuideCopy(ctx, guideTexture.handle())"));
         assertTrue(run.contains("} catch (Throwable t) {\n            dedicatedGuide = false;\n        }"));
-        assertTrue(run.contains("long pipeline = compositePipeline(texfmt, wantHistory, dedicatedGuide);"));
-        assertTrue(run.contains("pipeline = compositePipeline(texfmt, false, dedicatedGuide);"));
+        assertTrue(run.contains(
+            "long pipeline = compositePipeline(texfmt, wantHistory, dedicatedGuide, primaryEmission);"));
+        assertTrue(run.contains(
+            "pipeline = compositePipeline(texfmt, false, dedicatedGuide, primaryEmission);"));
         assertFalse(run.contains("compositePipeline(texfmt, wantHistory)"),
             "the preview pipeline must be keyed by guide availability");
         // Mechanism evidence for both the dedicated route and the legacy fallback.
