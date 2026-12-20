@@ -67,11 +67,13 @@ pub const RADIANCE_DESCRIPTORS: u32 = 6;
 pub const REFLECTION_DESCRIPTORS: u32 = 5;
 /// Surface class: descriptors per set (`t0` depth, `t1` main TLAS, `t2` water TLAS, `u0` class).
 pub const SURFACE_CLASS_DESCRIPTORS: u32 = 4;
-/// Path-tracing prototype SRVs (`t0` main TLAS, `t1` water TLAS, `t2` proxy materials,
-/// `t3,t4` lights/grid, `t5` packed LabPBR material lookup buffer, `t6` entity proxies,
-/// `t7,t8` main hit-attribute records/instance table, `t9,t10` water hit-attribute
-/// records/instance table, `t11` Minecraft block atlas `Texture2D<float4>`, `t12` per-texel
-/// LabPBR `_s` specular/roughness atlas, `t13` LabPBR `_n` normal atlas).
+/// Path-tracing prototype SRVs (`t0` main TLAS including the P-021b dynamic entity/particle
+/// proxy cube instances, `t1` water TLAS, `t2` proxy materials,
+/// `t3,t4` lights/grid, `t5` packed LabPBR material lookup buffer, `t6` entity-proxy diagnostic
+/// mirror (not read by the shader), `t7,t8` main hit-attribute records/instance table (including
+/// the tagged proxy face records), `t9,t10` water hit-attribute records/instance table, `t11`
+/// Minecraft block atlas `Texture2D<float4>`, `t12` per-texel LabPBR `_s` specular/roughness
+/// atlas, `t13` LabPBR `_n` normal atlas).
 pub const PATH_TRACE_SRV_COUNT: u32 = 14;
 /// First descriptor slot of the four path-trace signal UAVs (`u0..u3`).
 pub const PATH_TRACE_UAV_BASE: u32 = PATH_TRACE_SRV_COUNT;
@@ -1397,6 +1399,9 @@ pub struct PathTracePipeline {
     material_empty: Buffer,
     material_ring: MaterialUploadRingState,
     /// Scoped dynamic entity/particle AABB proxy buffer, one per descriptor ring set (`t6`).
+    /// Since P-021b this is only the diagnostic mirror of the capture: the shader no longer reads
+    /// `t6`, because the boxes are main-TLAS instances of the shared unit-cube BLAS described by
+    /// the hit-attribute instance table (`t8`) and proxy face records (`t7`).
     entity_boxes: [Buffer; LIGHT_SETS],
     /// Last light/grid key successfully written into each descriptor set's buffers.
     light_uploaded: PerSetUploadKeys<crate::lights::LightGridKey>,

@@ -17,28 +17,34 @@ import net.minecraft.world.phys.AABB;
 /**
  * Scoped dynamic-proxy capture for the opt-in path tracer ({@code rt_path_trace=1} only).
  *
- * <p>This is deliberately a bounded AABB proxy upload, not a mesh/TLAS capture: nearby visible
- * world entities (up to 24, including dropped item entities) and live client particles (remaining
- * slots up to 32 total) become axis-aligned proxy boxes consumed by the path-trace shader's
- * analytic <em>primary-ray</em> intersection only. They are not BLAS/TLAS instances: the current
- * shader does not trace them for secondary, shadow, GI or reflection rays, and they carry no
- * mesh, skinning, texture/UV, held-item or block-entity geometry. The hybrid renderer still
+ * <p>This is a bounded AABB proxy capture, not a mesh capture: nearby visible world entities (up
+ * to 24, including dropped item entities) and live client particles (remaining slots up to 32
+ * total) become axis-aligned proxy boxes. Since P-021b the native side turns every valid box
+ * into one TLAS instance of a shared unit-cube BLAS (6 faces / 12 triangles) in the same main
+ * TLAS the path tracer traces, with a scale+translate transform onto the AABB and flat proxy
+ * hit-attribute records (kind, colour, emission, thickness). Primary, shadow, GI, water
+ * reflection and transmission rays therefore all see the boxes. They remain <em>proxy cubes</em>:
+ * no skinned entity/player models, no block-entity, held-item or dropped-item meshes, no
+ * textured quads or UVs, and no per-entity texture/atlas sampling; the hybrid renderer still
  * supplies the real textured entity/particle appearance. Nothing here runs while the path-trace
  * key is off.
  *
  * <p><b>16-float record layout</b> (matches the native {@code dx12RtPathTraceSetEntityBoxes}
  * contract: 16 floats per box; native prepends the count header float4 and copies all 16 floats
- * verbatim into the {@code EntityBoxes} t6 buffer):
+ * verbatim into the {@code EntityBoxes} t6 diagnostic buffer, and parses words 0-2 into TLAS
+ * proxy instances):
  * <pre>
- *   word0: minX, minY, minZ, kind
+ *   word0: minX, minY, minZ, kind          (0 entity, 1 item, 2 particle)
  *   word1: maxX, maxY, maxZ, 0 (reserved, stays zero)
  *   word2: r, g, b, emission
  *   word3: prevCenterX, prevCenterY, prevCenterZ, hasPrev (1 or 0)
  * </pre>
- * Word 3 is reserved in the native/shader layout today, so it is safe to fill: it records the
- * previous uploaded sample's AABB centre for this same Java object, giving native motion code a
- * previous-position record without an ABI change. The current HLSL ignores word 3 entirely, so
- * this is a data-only foundation until native motion consumption lands.
+ * Words 0-2 build the TLAS proxy instance (AABB, kind, flat colour, emission); words 3 is still
+ * reserved: it records the previous uploaded sample's AABB centre for this same Java object,
+ * giving native motion code a previous-position record without an ABI change. The current HLSL
+ * ignores word 3 entirely, so this is a data-only foundation until native motion consumption
+ * lands. Emission is added only at continuation (GI) vertices, matching terrain emission; the
+ * primary four RR signals stay albedo-free and carry no primary emission.
  */
 final class PathTraceEntityCapture {
     static final int MAX_BOXES = 32;
@@ -156,10 +162,14 @@ final class PathTraceEntityCapture {
         if ((tick % 300L) == 1L) {
             System.err.println("[rt-path-trace] entity proxies: entities=" + entities
                 + " particles=" + particles + " boxes=" + count
-                + " (PRIMARY-RAY analytic AABB proxies only: not TLAS meshes; not traced for "
-                + "secondary/shadow/GI/reflection rays; no mesh/skinning/textures, no held items "
-                + "or block entities; word3=previous AABB centre+valid flag, currently unread by "
-                + "the shader; particleEnumeration="
+                + " (TLAS proxy cubes: each box is one instance of a shared 6-face/12-triangle "
+                + "unit-cube BLAS in the main path-trace TLAS with a scale+translate AABB "
+                + "transform and flat proxy hit attributes; traced for primary/shadow/GI/"
+                + "reflection/transmission rays, not analytic-primary-only; still AABB proxy "
+                + "cubes only: no skinned entity/player models, no block-entity/item/held-item "
+                + "meshes, no textured quads or UV/atlas sampling; particle/kind emission is "
+                + "indirect-bounce only; word3=previous AABB centre+valid flag, currently unread "
+                + "by the shader; particleEnumeration="
                 + (particlesDisabled ? "disabled" : "ok") + ")");
             System.err.flush();
         }

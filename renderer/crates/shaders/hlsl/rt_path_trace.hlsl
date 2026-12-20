@@ -5,8 +5,9 @@
 // executable contract for a path-traced replacement of the sun-mask/direct-
 // radiance + water-reflection passes:
 //
-//   * primary rays trace the EXISTING main TLAS (opaque terrain) and water TLAS
-//     (layer-2 translucent terrain) and select the nearest hit;
+//   * primary rays trace the EXISTING main TLAS (opaque terrain + dynamic entity/particle
+//     proxy cubes, P-021b) and water TLAS (layer-2 translucent terrain) and select the nearest
+//     hit;
 //   * every hit is shaded with a block-grid geometric normal, a per-instance
 //     material row (albedo/roughness; F0 is dielectric), cosine/GGX sampling,
 //     NEE for the sun (soft cone) and the existing camera-centred block-light
@@ -46,8 +47,17 @@
 // This file is a research prototype, not the final renderer:
 //   * normals prefer per-face hit attributes; without them they fall back to
 //     block-grid faces (wrong for arbitrary meshes);
-//   * materials are one proxy row per TLAS instance, not yet the LabPBR grid or
-//     atlas texture per hit;
+//   * materials come from the packed LabPBR block lookup, per-hit atlas UVs and the LabPBR
+//     sidecar atlases where bound; dynamic entity/particle proxies are flat/tinted 12-triangle
+//     AABB proxy cubes (no skinning, held-item/block-entity/item meshes, textured quads or UVs);
+//   * dynamic entity/particle proxy boxes are real main-TLAS instances of one shared unit-cube
+//     BLAS (6 faces / 12 triangles), one per captured AABB with a scale+translate transform.
+//     Because they live in `Scene`, primary, shadow (NEE sun + block lights), GI, water
+//     reflection and transmission rays all see them. The closest-hit payload identifies a proxy
+//     through the hit-attribute instance table (reserved[0] = RT_PATH_PROXY_INSTANCE_TAG), and
+//     the proxy's six face records carry kind / flat colour / emission / thickness. Proxies are
+//     shaded flat and opaque (SOLID opaque hit group); they never sample the block atlas or
+//     LabPBR sidecars;
 //   * P-022a primary dielectric transport: layer-2 hits consume the explicit optical
 //     class in material flags bits 4..7 (water/flowing water, glass, stained/tinted
 //     glass, ice) with per-class IOR/roughness/absorption, exact unpolarised Fresnel,
@@ -74,7 +84,9 @@
 //      (12-word header + table/table-hash/flags/grids/section-hash words; uploaded from the
 //      material store's current snapshot by the native bridge). Bits 4..7 of each row's
 //      flags carry the explicit optical class consumed by the primary dielectric branch.
-//   t6 EntityBoxes: StructuredBuffer<float4>, scoped dynamic entity/particle proxies
+//   t6 EntityBoxes: StructuredBuffer<float4>, scoped dynamic entity/particle proxy AABB records
+//      (diagnostic mirror of the capture; the shader no longer intersects them analytically —
+//      the proxies are main-TLAS cube instances described by t7/t8 instead)
 //   t7 HitAttributes: StructuredBuffer<HitAttributeRecord>, main-TLAS 112 B per-face records
 //   t8 HitAttributeInstances: StructuredBuffer<HitAttributeInstance>, main-TLAS 16 B per instance
 //   t9 WaterHitAttributes: water-TLAS face records
@@ -110,6 +122,23 @@
 // AnyHit has no legal derivative op in lib_6_3; its primary-ray mip hint approximates the
 // Minecraft atlas density as 16 mip-0 texels per world-unit block face.
 #define RT_PATH_ATLAS_TEXELS_PER_BLOCK 16.0
+// Dynamic entity/particle proxy cubes (P-021b). Every proxy box is one instance of the shared
+// unit-cube BLAS in the main TLAS (scale+translate AABB transform, SOLID opaque hit group). Its
+// hit-attribute instance-table entry carries this tag in reserved[0] (terrain entries keep 0);
+// the value is ASCII "PRXY" little-endian and mirrors
+// `redstone_rt::hit_attributes::HIT_ATTRIBUTE_PROXY_INSTANCE_TAG`.
+#define RT_PATH_PROXY_INSTANCE_TAG 0x59585250u
+#define RT_PATH_PROXY_KIND_ENTITY 0u
+#define RT_PATH_PROXY_KIND_ITEM 1u
+#define RT_PATH_PROXY_KIND_PARTICLE 2u
+// Flat proxy micro-surface: neutral dielectric boxes, rougher particles, roughest thin cards.
+#define RT_PATH_PROXY_ROUGHNESS 0.62
+#define RT_PATH_PROXY_PARTICLE_ROUGHNESS 0.80
+#define RT_PATH_PROXY_THIN_ROUGHNESS 0.90
+// Thin-box threshold on the smallest AABB extent (world units).
+#define RT_PATH_PROXY_THIN_EXTENT 0.25
+// Proxy emission scale, matching the LabPBR block emissive decode (`emissiveCode / 255 * 4`).
+#define RT_PATH_PROXY_EMISSION_SCALE 4.0
 
 cbuffer PathTraceConstants : register(b0)
 {
@@ -155,8 +184,10 @@ StructuredBuffer<float4> LightData : register(t3);
 StructuredBuffer<uint> LightGrid : register(t4);
 StructuredBuffer<uint> MaterialData : register(t5);
 // Stage-C scoped dynamic proxies (entities / particles): header float4(count,0,0,0) followed by
-// 4 float4 per box: (min.xyz, kind), (max.xyz,0), (rgb, emission), reserved. Analytic AABB
-// intersection only (no TLAS mesh / no skinning); zero count when nothing was uploaded.
+// 4 float4 per box: (min.xyz, kind), (max.xyz,0), (rgb, emission), reserved. P-021b: this is now
+// only the diagnostic mirror of the capture bound for the descriptor layout; the shader does not
+// read it. The proxy boxes are main-TLAS instances of the shared unit-cube BLAS (one per box,
+// scale+translate to the AABB) and are identified through the hit-attribute instance table below.
 StructuredBuffer<float4> EntityBoxes : register(t6);
 // Per-face hit attributes (P-020b), owned and uploaded by redstone-rt::accel per TLAS slot.
 // 112 B record = seven float4 rows (uv01, uv23, lightmap01, lightmap23, brightness, rgb, normal);
@@ -177,8 +208,8 @@ struct HitAttributeInstance
 {
     uint first_face;
     uint face_count;
-    uint reserved0;
-    uint reserved1;
+    uint reserved0;    // 0 for terrain; RT_PATH_PROXY_INSTANCE_TAG for a dynamic proxy cube
+    uint reserved1;    // 0 for terrain; proxy box index for a dynamic proxy cube
 };
 StructuredBuffer<HitAttributeRecord> HitAttributes : register(t7);
 StructuredBuffer<HitAttributeInstance> HitAttributeInstances : register(t8);
@@ -332,6 +363,12 @@ float3 BlockFaceNormal(float3 P, float3 D)
 // The family's instance count (root constants b1) makes the absent-attributes path explicit and
 // keeps every table read in bounds: no binding / no faces -> valid == false; the caller then keeps
 // the block-average material lookup and BlockFaceNormal fallback and applies no tint/attenuation.
+// P-021b dynamic proxy cubes reuse the same record stream: their instance-table entry sets
+// reserved0 = RT_PATH_PROXY_INSTANCE_TAG and face_count = 6, and each of the six face records
+// (PrimitiveIndex() >> 1) carries: rgb.xyz = flat tint colour, rgb.w = emission, normal.xyz =
+// world-axis cube face normal, normal.w = kind, uv01.x = thickness (smallest AABB extent),
+// lightmap/brightness = 1.0. When `proxy` is true the caller takes the flat proxy shading branch
+// and never samples the block atlas or LabPBR sidecars.
 struct HitAttributesSample
 {
     float2 uv;
@@ -340,6 +377,11 @@ struct HitAttributesSample
     float3 rgb;
     float3 normal;
     bool valid;
+    bool proxy;
+    uint kind;
+    float3 color;
+    float emission;
+    float thickness;
 };
 
 HitAttributesSample SampleHitAttributes(uint instancePlusOne, uint primitiveIndex,
@@ -352,6 +394,11 @@ HitAttributesSample SampleHitAttributes(uint instancePlusOne, uint primitiveInde
     result.rgb = float3(1.0, 1.0, 1.0);
     result.normal = float3(0.0, 0.0, 0.0);
     result.valid = false;
+    result.proxy = false;
+    result.kind = RT_PATH_PROXY_KIND_ENTITY;
+    result.color = float3(0.0, 0.0, 0.0);
+    result.emission = 0.0;
+    result.thickness = 0.0;
 
     const uint instanceCount = waterFamily ? HitAttributeInstanceCounts.y
                                            : HitAttributeInstanceCounts.x;
@@ -362,6 +409,7 @@ HitAttributesSample SampleHitAttributes(uint instancePlusOne, uint primitiveInde
         inst = WaterHitAttributeInstances[instanceIndex];
     else
         inst = HitAttributeInstances[instanceIndex];
+    const bool isProxy = !waterFamily && inst.reserved0 == RT_PATH_PROXY_INSTANCE_TAG;
     const uint face = primitiveIndex >> 1u;
     if (face >= inst.face_count) return result;
     const uint recordIndex = inst.first_face + face;
@@ -402,6 +450,14 @@ HitAttributesSample SampleHitAttributes(uint instancePlusOne, uint primitiveInde
     result.rgb = rec.rgb.rgb;
     result.normal = rec.normal.xyz;
     result.valid = true;
+    if (isProxy)
+    {
+        result.proxy = true;
+        result.kind = (uint)max(rec.normal.w, 0.0);
+        result.color = rec.rgb.rgb;
+        result.emission = max(rec.rgb.w, 0.0);
+        result.thickness = max(rec.uv01.x, 0.0);
+    }
     return result;
 }
 
@@ -983,6 +1039,43 @@ void LoadMaterial(float3 P, uint instancePlusOne, out float3 albedo, out float r
     roughness = clamp(roughness, max(SurfaceParams.y, 0.0), 1.0);
 }
 
+// Flat/tinted shading inputs for a dynamic main-TLAS proxy cube (P-021b). The six proxy face
+// records already carry the capture's flat colour, emission, kind and thickness, so proxies
+// never touch the block material grid, the LabPBR sidecar atlases or the block atlas.
+// Emission is scaled like the LabPBR emissive decode (x4) and, exactly like terrain emission,
+// contributes only at continuation vertices: the primary four signals stay albedo-free and
+// primary emission remains outside them (RR 1.2.1 contract, see the file header).
+void ResolveProxySurface(HitAttributesSample attributes, out float3 albedo, out float roughness,
+                         out float3 f0, out float3 emission)
+{
+    albedo = saturate(attributes.color);
+    // Neutral dielectric box. Particles get a rougher lobe; paper-thin boxes (particle sprites /
+    // tiny dropped items, smallest AABB extent below RT_PATH_PROXY_THIN_EXTENT) are rougher still.
+    roughness = (attributes.kind == RT_PATH_PROXY_KIND_PARTICLE)
+        ? RT_PATH_PROXY_PARTICLE_ROUGHNESS : RT_PATH_PROXY_ROUGHNESS;
+    if (attributes.thickness > 0.0 && attributes.thickness < RT_PATH_PROXY_THIN_EXTENT)
+        roughness = max(roughness, RT_PATH_PROXY_THIN_ROUGHNESS);
+    f0 = float3(0.04, 0.04, 0.04);
+    emission = albedo * max(attributes.emission, 0.0) * RT_PATH_PROXY_EMISSION_SCALE;
+}
+
+// Resolve the shading inputs of one hit. Dynamic proxy cubes take the flat/tinted branch above;
+// terrain keeps the exact existing LoadMaterial -> atlas -> LabPBR sidecar chain, including its
+// normal-map perturbation of N.
+void ResolveHitSurface(float3 P, uint instancePlusOne, HitAttributesSample attributes,
+                       float footprint, inout float3 N, out float3 albedo, out float roughness,
+                       out float3 f0, out float3 emission)
+{
+    if (attributes.proxy)
+    {
+        ResolveProxySurface(attributes, albedo, roughness, f0, emission);
+        return;
+    }
+    LoadMaterial(P, instancePlusOne, albedo, roughness, f0, emission);
+    ResolveAtlasAlbedo(attributes, footprint, albedo);
+    ApplyLabPbrTextures(attributes, footprint, N, albedo, roughness, f0, emission);
+}
+
 // ---------------------------------------------------------------------------
 // Shared sky / atmosphere radiance (linear HDR, one field everywhere).
 //
@@ -1336,50 +1429,6 @@ float3 AbsorbThrough(float3 radiance, float distance, float3 sigma, float maxThi
     return radiance * exp(-sigma * d);
 }
 
-// Analytic primary-ray intersection against the scoped dynamic AABB proxies uploaded by Java
-// (entities / particles, bounded by the 32-box path-trace capacity). Not a TLAS mesh, no
-// skinning/texture/UV, no secondary proxy intersections.
-bool IntersectEntityBoxes(float3 origin, float3 dir, float tmin, float tmax,
-                          out float tHit, out float3 hitColor, out float hitEmission,
-                          out float3 hitNormal)
-{
-    tHit = tmax;
-    hitColor = float3(0.0, 0.0, 0.0);
-    hitEmission = 0.0;
-    hitNormal = float3(0.0, 1.0, 0.0);
-    const uint count = min((uint)max(EntityBoxes[0].x, 0.0), 32u);
-    if (count == 0u) return false;
-    const float3 safeDir = float3(
-        abs(dir.x) < 1e-6 ? (dir.x >= 0.0 ? 1e-6 : -1e-6) : dir.x,
-        abs(dir.y) < 1e-6 ? (dir.y >= 0.0 ? 1e-6 : -1e-6) : dir.y,
-        abs(dir.z) < 1e-6 ? (dir.z >= 0.0 ? 1e-6 : -1e-6) : dir.z);
-    const float3 inv = 1.0 / safeDir;
-    bool hit = false;
-    [loop] for (uint index = 0u; index < count; ++index)
-    {
-        const uint base = 1u + index * 4u;
-        const float3 bmin = EntityBoxes[base].xyz;
-        const float3 bmax = EntityBoxes[base + 1u].xyz;
-        const float3 t0 = (bmin - origin) * inv;
-        const float3 t1 = (bmax - origin) * inv;
-        const float3 tn = min(t0, t1);
-        const float3 tf = max(t0, t1);
-        const float tNear = max(max(tn.x, tn.y), max(tn.z, tmin));
-        const float tFar = min(min(tf.x, tf.y), min(tf.z, tHit));
-        if (tNear <= tFar && tNear > 0.0 && tNear < tHit)
-        {
-            tHit = tNear;
-            hitColor = EntityBoxes[base + 2u].rgb;
-            hitEmission = EntityBoxes[base + 2u].w;
-            if (tNear == tn.x) hitNormal = float3(dir.x > 0.0 ? -1.0 : 1.0, 0.0, 0.0);
-            else if (tNear == tn.y) hitNormal = float3(0.0, dir.y > 0.0 ? -1.0 : 1.0, 0.0);
-            else hitNormal = float3(0.0, 0.0, dir.z > 0.0 ? -1.0 : 1.0);
-            hit = true;
-        }
-    }
-    return hit;
-}
-
 float DistributionGgx(float ndoth, float alpha)
 {
     const float a2 = alpha * alpha;
@@ -1639,7 +1688,9 @@ void PathTraceRayGen()
     rng = PcgNext(rng);
 
     // Trace the opaque and translucent TLASes independently and keep the nearer
-    // surface. The main TLAS excludes layer-2, so this is also the water mask.
+    // surface. The main TLAS excludes layer-2, so this is also the water mask. Dynamic
+    // entity/particle proxy cubes are instances of the main TLAS (P-021b), so they arrive here
+    // as ordinary opaque nearest hits with no separate analytic pass and no double hits.
     PathPayload opaque = MakePayload();
     RayDesc ray;
     ray.Origin = rayOrigin;
@@ -1656,13 +1707,7 @@ void PathTraceRayGen()
 
     const bool opaqueHit = opaque.instance != 0u;
     const bool waterHit = wet.instance != 0u;
-    float entityT;
-    float3 entityColor;
-    float entityEmission;
-    float3 entityNormal;
-    const bool entityHit = IntersectEntityBoxes(rayOrigin, primary, 0.01, tmax,
-                                                entityT, entityColor, entityEmission, entityNormal);
-    if (!opaqueHit && !waterHit && !entityHit)
+    if (!opaqueHit && !waterHit)
     {
         // Primary sky: the same SkyRadiance() the secondary lookups use, in the
         // diffuse-background slot. DirectDiffuse.rgb carries the sky and the direct alphas
@@ -1678,13 +1723,9 @@ void PathTraceRayGen()
         OutIndirectSpecular[pix] = zero;
         return;
     }
-    const bool useWater = waterHit && (!opaqueHit || wet.t < opaque.t)
-        && (!entityHit || wet.t < entityT);
-    const bool useEntity = entityHit && (!opaqueHit || entityT < opaque.t)
-        && (!waterHit || entityT < wet.t);
-    const float primaryT = useWater ? wet.t : (useEntity ? entityT : opaque.t);
-    const uint primaryInstance = useWater ? wet.instance
-                                         : (useEntity ? 0u : opaque.instance);
+    const bool useWater = waterHit && (!opaqueHit || wet.t < opaque.t);
+    const float primaryT = useWater ? wet.t : opaque.t;
+    const uint primaryInstance = useWater ? wet.instance : opaque.instance;
     float3 P = rayOrigin + primary * primaryT;
     float3 N;
     float3 albedo;
@@ -1768,11 +1809,9 @@ void PathTraceRayGen()
                     reflectionAttributes, Pr, R, BlockFaceNormal(Pr, R));
                 float3 albR, f0R, emR;
                 float roughR;
-                LoadMaterial(Pr, rp.instance, albR, roughR, f0R, emR);
                 const float reflectionFootprint = surfaceFootprint + rp.t * pixelAngle;
-                ResolveAtlasAlbedo(reflectionAttributes, reflectionFootprint, albR);
-                ApplyLabPbrTextures(reflectionAttributes, reflectionFootprint, Nr, albR,
-                                    roughR, f0R, emR);
+                ResolveHitSurface(Pr, rp.instance, reflectionAttributes, reflectionFootprint, Nr,
+                                  albR, roughR, f0R, emR);
                 float3 ddR, dsR;
                 AddDirect(Pr, Nr, -R, albR, roughR, f0R, true,
                           reflectionFootprint, rng, ddR, dsR);
@@ -1871,11 +1910,9 @@ void PathTraceRayGen()
                         transmissionAttributes, Pt, exitDirection, BlockFaceNormal(Pt, exitDirection));
                     float3 albT, f0T, emT;
                     float roughT;
-                    LoadMaterial(Pt, tp.instance, albT, roughT, f0T, emT);
                     const float transmissionFootprint = surfaceFootprint + tp.t * pixelAngle;
-                    ResolveAtlasAlbedo(transmissionAttributes, transmissionFootprint, albT);
-                    ApplyLabPbrTextures(transmissionAttributes, transmissionFootprint, Nt, albT,
-                                        roughT, f0T, emT);
+                    ResolveHitSurface(Pt, tp.instance, transmissionAttributes,
+                                      transmissionFootprint, Nt, albT, roughT, f0T, emT);
                     float3 ddT, dsT;
                     AddDirect(Pt, Nt, -exitDirection, albT, roughT, f0T, true,
                               transmissionFootprint, rng, ddT, dsT);
@@ -1900,26 +1937,17 @@ void PathTraceRayGen()
         OutIndirectSpecular[pix] = float4(0.0, 0.0, 0.0, 0.0);
         return;
     }
-    if (useEntity)
     {
-        // Scoped proxy shading: primary visibility + direct light + emission, neutral roughness/F0.
-        // Entity proxies are not in a BLAS/TLAS, so they do not appear in secondary GI/reflection/
-        // refraction rays yet; the hybrid carrier still supplies their real raster appearance.
-        N = entityNormal;
-        albedo = saturate(entityColor);
-        roughness = 0.62;
-        f0 = float3(0.04, 0.04, 0.04);
-    }
-    else
-    {
+        // Primary opaque/terrain OR dynamic proxy cube hit. `primaryAttributes.proxy` selects the
+        // flat proxy branch inside ResolveHitSurface; the box face normal comes from the proxy
+        // face record (ResolveHitNormal), and proxies never sample the block atlas/LabPBR maps.
         const HitAttributesSample primaryAttributes = SampleHitAttributes(
             primaryInstance, opaque.primitive_index, opaque.barycentrics, false);
         N = ResolveHitNormal(primaryAttributes, P, primary, BlockFaceNormal(P, primary));
         surfaceFootprint = AtlasPrimaryFootprint(primary, N, primaryT);
-        LoadMaterial(P, primaryInstance, albedo, roughness, f0, emission);
-        ResolveAtlasAlbedo(primaryAttributes, surfaceFootprint, albedo);
-        ApplyLabPbrTextures(primaryAttributes, surfaceFootprint, N, albedo, roughness, f0,
-                            emission);
+        ResolveHitSurface(P, primaryInstance, primaryAttributes, surfaceFootprint, N, albedo,
+                          roughness, f0, emission);
+        // Proxy face records carry lightmap/brightness = 1.0, so this is 1.0 for proxies too.
         primaryAttenuation = HitAttributeAttenuation(primaryAttributes);
     }
     primaryDiffuseAlbedo = albedo;
@@ -2021,11 +2049,9 @@ void PathTraceRayGen()
             next.instance, next.primitive_index, next.barycentrics, false);
         N = ResolveHitNormal(bounceAttributes, P, L, BlockFaceNormal(P, L));
         float3 bounceEmission;
-        LoadMaterial(P, next.instance, albedo, roughness, f0, bounceEmission);
         surfaceFootprint += next.t * pixelAngle;
-        ResolveAtlasAlbedo(bounceAttributes, surfaceFootprint, albedo);
-        ApplyLabPbrTextures(bounceAttributes, surfaceFootprint, N, albedo, roughness, f0,
-                            bounceEmission);
+        ResolveHitSurface(P, next.instance, bounceAttributes, surfaceFootprint, N, albedo,
+                          roughness, f0, bounceEmission);
         specularOnly = false;
         float3 dd, ds;
         AddDirect(P, N, V, albedo, roughness, f0, true, surfaceFootprint, rng, dd, ds);

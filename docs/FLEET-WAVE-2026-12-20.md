@@ -489,3 +489,69 @@ vanilla block-average table unchanged as fallback:
   ignores per-face UV rotation/mirroring; missing sprites get neutral defaults in a LabPBR pack;
   upload buffers are retained with textures on reload (no explicit retire fence, reload-time
   only). Doc `renderer/docs/P-020c-LABPBR.md`.
+
+## Goal round 9 — entity/particle proxy cubes are now real TLAS geometry + live provider-override validation
+
+### P-021b/c first real TLAS mesh slice (`entity-tlas-meshes`)
+
+- `AccelScene` lazily builds one reusable **unit-cube BLAS** (24 verts, 36 indices, 12 tris,
+  `GEOMETRY_FLAG_OPAQUE`, PREFER_FAST_TRACE, 5,820 B on this run) and keeps it for the scene
+  lifetime. On main-TLAS rebuild, terrain instances are followed by **one instance per valid
+  captured box** with `cube_instance_transform(min,max)` scale+translate mapping `[0,1]³` onto the
+  AABB, shared cube BLAS address, `InstanceContributionToHitGroupIndex=0` (opaque SBT), mask 0xFF,
+  cull-disable. Boxes are refreshed from the existing entity/particle capture; `set_entity_proxies`
+  skips equal revisions, rebuilds only on bounds/kind/colour/emission changes (word3-only previous
+  centre updates cause no rebuild), drops invalid boxes, and expires boxes after 90 build calls
+  without keep-alive. Main TLAS can rebuild when moving particles/entities change boxes (cost not
+  yet isolated).
+- **Hit attributes:** each proxy adds one tagged instance-table entry (`HIT_ATTRIBUTE_PROXY_INSTANCE_TAG`
+  0x59585250 `PRXY`) + six 112 B proxy face records: flat colour, emission, thickness (min extent),
+  kind, world-axis cube face normal, lightmap/brightness 1.0. No new descriptor/root constant.
+  `SampleHitAttributes` detects the proxy (never water family); `ResolveHitSurface` branches to
+  `ResolveProxySurface` (flat tint, roughness 0.62/particle 0.80/thin<0.25→0.90, F0 0.04,
+  emission=albedo·emission·4.0 at indirect bounce vertices only); terrain chain unchanged; RR
+  primary signals stay albedo-free and flat colour flows through the first-bounce diffuse guide.
+- **Shader:** removed analytic `IntersectEntityBoxes`; proxies are in the main TLAS and are now
+  hit by primary, NEE sun/block-light shadows, GI bounces, water reflections and transmission
+  rays. t6 entity box buffer remains only as the diagnostic mirror. GPU probe updated (compiled
+  only; not run).
+- **Runtime check `fleet-tlas-proxies` (DLL `63eaad33c7497d70`, max-quality all-on):** diag
+  `[rt-path-trace] entity proxy cube BLAS built: faces=6 tris=12 verts=24 blasBytes=5820`;
+  `TLAS entity proxy instances: proxies=32 terrainInstances=1234 totalInstances=1266 tlasSlot=1
+  proxyTris=384 hitGroup=opaque`. Java log truthfully reports `entities=0 particles=32 boxes=32
+  (TLAS proxy cubes … traced for primary/shadow/GI/reflection/transmission rays … still AABB proxy
+  cubes only: no skinned entity/player models, no block-entity/item/held-item meshes, no textured
+  quads or UV/atlas sampling; particle/kind emission is indirect-bounce only …)`. `pathTrace=747/752`,
+  `nrcPath=747/747`, **34.6 rendered fps** at native 2560×1440, masks raw 1.0000/resolved 1.0000,
+  clean capture [evidence/fleet-tlas-proxies-20261220.png](evidence/fleet-tlas-proxies-20261220.png)
+  and live [evidence/fleet-round9-live-20261220.webp](evidence/fleet-round9-live-20261220.webp).
+  Fps vs the prior 37.9 run is lower in single-run data (dynamic proxy TLAS rebuild + proxy shading
+  suspected; not isolated with GPU timers yet).
+- **Tests:** redstone-rt **199**, redstone-ffx 140, native 86 (+22 ignored), shaders 27+12+8+1,
+  Java **110/110**, Rust workspace green. New doc `renderer/docs/P-021b-TLAS-PROXIES.md`.
+  Limitations: still AABB proxy cubes (no skinned/block-entity/held-item meshes or textured quads);
+  emission only indirect bounce; proxies refresh one frame after movement; expired only after 90
+  builds when path trace is disabled; ignored GPU proxy-scene probe unexecuted; TLAS rebuild cost
+  unmeasured; stale “analytic primary-only” wording remains in some non-authoritative docs/status
+  histories.
+
+### F-010/F-011 live provider override validation (lead)
+
+On the same installed build before the TLAS run, set `rr_stability_bias=75` and
+`fsr4_reactiveness_scale=40` in the factory config (slider positions 0..101; 0=default) and ran
+max-quality `fleet-tuning-live`: **37.0 rendered fps**, masks raw/resolved 1.0000, PASS. Native
+evidence:
+
+- `[rt-denoise] tuning requested (applies when the provider context is next created):
+  stability-bias=0.740000`; after context creation `[rt-denoise] tuning applied: attempted=1
+  applied=1 failed=0 | stability-bias=OK`; provider defaults still log stability-bias=1.000000.
+- `[dx12-fsr] tuning requested (applies when the provider context is next created):
+  reactiveness-scale=390000.000000`; `[dx12-fsr] tuning applied: attempted=1 applied=1 failed=0 |
+  reactiveness-scale=OK`.
+- Java header printed `tuning_requested=stability-bias=0.740000 pending_next_context=1
+  applied_to_current_context=(no context)` before init.
+
+Both providers accepted the overrides (`applied=1 failed=0`); this proves delivery/acceptance, not
+a visual-quality tuning win. Override keys were then removed from the config so the final live
+client runs provider defaults; remaining FSR4/sharpness/RCAS and full slider combination A/Bs are
+still open. Capture artifact `bench/matrix-fleet-tuning-live-path-trace-max-quality.png`.

@@ -2,8 +2,9 @@
 //!
 //! Wired through `redstone-native` (`dx12RtDispatchPathTrace`) and Java only while the opt-in
 //! `rt_path_trace=1` route is active; the shipped default (`rt_path_trace=0`) never allocates or
-//! dispatches it. It remains a prototype renderer (block-average materials, proxy entities,
-//! primary-only dielectric transport, shared G-buffer guides for RR). The four-signal output
+//! dispatches it. It remains a prototype renderer (block-average materials, dynamic entity/particle
+//! proxy cubes in the main TLAS, primary-only dielectric transport, shared G-buffer guides for RR).
+//! The four-signal output
 //! follows AMD RR 1.2.1's albedo-free contract: see `docs/PATH-TRACE-RR-ALBEDO-2026-12-20.md`,
 //! the guide pack/unpack helpers below, and `rt_path_trace.hlsl`.
 //!
@@ -1647,7 +1648,11 @@ pub fn sky_radiance(constants: &PathTraceConstants, direction: [f32; 3]) -> [f32
     radiance
 }
 
-/// CPU mirror of the shader's scoped dynamic entity proxy AABB slab intersection.
+/// CPU slab intersection against one scoped dynamic entity/particle proxy box.
+///
+/// P-021b: the shader no longer intersects proxy AABBs analytically — the boxes are instances of
+/// the shared unit-cube BLAS in the main TLAS (see [`crate::accel`]). This CPU oracle remains as
+/// the analytic reference the GPU probes compare TLAS proxy visibility against.
 pub fn ray_aabb_intersect(
     origin: [f32; 3],
     dir: [f32; 3],
@@ -1971,9 +1976,12 @@ mod tests {
             "StructuredBuffer<uint> LightGrid : register(t4);",
             "StructuredBuffer<uint> MaterialData : register(t5);",
             "StructuredBuffer<float4> EntityBoxes : register(t6);",
-            "bool IntersectEntityBoxes(",
-            "const uint count = min((uint)max(EntityBoxes[0].x, 0.0), 32u);",
-            "if (useEntity)",
+            "#define RT_PATH_PROXY_INSTANCE_TAG 0x59585250u",
+            "const bool isProxy = !waterFamily && inst.reserved0 == RT_PATH_PROXY_INSTANCE_TAG;",
+            "result.proxy = true;",
+            "void ResolveProxySurface(",
+            "void ResolveHitSurface(",
+            "if (attributes.proxy)",
             "RWTexture2D<float4> OutDirectDiffuse : register(u0);",
             "RWTexture2D<float4> OutIndirectDiffuse : register(u1);",
             "RWTexture2D<float4> OutDirectSpecular : register(u2);",
@@ -1994,6 +2002,15 @@ mod tests {
         assert!(source.contains("roughnessCode = (blockFlags >> 8u)"));
         assert!(source.contains("metalCode = (blockFlags >> 16u)"));
         assert!(source.contains("emissiveCode = (blockFlags >> 20u)"));
+        // P-021b: the analytic primary-only proxy intersection is gone; proxies are main-TLAS
+        // cube instances identified through the hit-attribute instance table.
+        assert!(
+            !source.contains("IntersectEntityBoxes"),
+            "the analytic proxy AABB primary path must not remain (double hits / primary-only)"
+        );
+        assert!(!source.contains("useEntity"));
+        assert!(!source.contains("entityHit"));
+        assert!(source.contains("if (!opaqueHit && !waterHit)"));
         // RR 1.2.1 albedo-free contract: primary emission is additive and must not enter a
         // signal that is multiplied by the first-bounce guide after denoising.
         assert!(
@@ -2422,10 +2439,14 @@ mod tests {
             "result.ao = saturate(n.b);",
             "const float3 perturbed = normalize(lerp(N, mapped, 0.35));",
             "if (dot(perturbed, N) > 0.05) N = perturbed;",
-            "ApplyLabPbrTextures(primaryAttributes, surfaceFootprint, N, albedo, roughness, f0,",
-            "ApplyLabPbrTextures(reflectionAttributes, reflectionFootprint, Nr, albR,",
-            "ApplyLabPbrTextures(transmissionAttributes, transmissionFootprint, Nt, albT,",
-            "ApplyLabPbrTextures(bounceAttributes, surfaceFootprint, N, albedo, roughness, f0,",
+            // P-021b: every hit family resolves its material through ResolveHitSurface, which
+            // keeps the LoadMaterial -> atlas -> LabPBR chain for terrain and flat proxy shading
+            // for dynamic TLAS proxy cubes.
+            "ResolveHitSurface(P, primaryInstance, primaryAttributes, surfaceFootprint, N, albedo,",
+            "ResolveHitSurface(Pr, rp.instance, reflectionAttributes, reflectionFootprint, Nr,",
+            "ResolveHitSurface(Pt, tp.instance, transmissionAttributes,",
+            "ResolveHitSurface(P, next.instance, bounceAttributes, surfaceFootprint, N, albedo,",
+            "ApplyLabPbrTextures(attributes, footprint, N, albedo, roughness, f0, emission);",
             "HitAttributesSample SampleHitAttributes(uint instancePlusOne, uint primitiveIndex,",
             "if (instancePlusOne == 0u || instancePlusOne > instanceCount) return result;",
             "const uint face = primitiveIndex >> 1u;",
@@ -2478,17 +2499,14 @@ mod tests {
             "const HitAttributesSample primaryAttributes = SampleHitAttributes(",
             "N = ResolveHitNormal(primaryAttributes, P, primary, BlockFaceNormal(P, primary));",
             "surfaceFootprint = AtlasPrimaryFootprint(primary, N, primaryT);",
-            "ResolveAtlasAlbedo(primaryAttributes, surfaceFootprint, albedo);",
             "primaryAttenuation = HitAttributeAttenuation(primaryAttributes);",
             "directDiffuse *= primaryAttenuation;",
             "directSpecular *= primaryAttenuation;",
             // Water/glass primary uses the geometric face normal instead of the hardcoded +Y.
             "const HitAttributesSample waterAttributes = SampleHitAttributes(",
             "N = ResolveHitNormal(waterAttributes, P, primary, waterFallback);",
-            "LoadMaterial(P, primaryInstance, albedo, roughness, f0, emission);",
-            "ResolveAtlasAlbedo(reflectionAttributes, reflectionFootprint, albR);",
-            "ResolveAtlasAlbedo(transmissionAttributes, transmissionFootprint, albT);",
-            "ResolveAtlasAlbedo(bounceAttributes, surfaceFootprint, albedo);",
+            "LoadMaterial(P, instancePlusOne, albedo, roughness, f0, emission);",
+            "ResolveAtlasAlbedo(attributes, footprint, albedo);",
             // Ray-cone footprint propagation and AnyHit origin hints through the payload.
             "payload.atlas_footprint = atlasFootprintHint;",
             "rp.atlas_footprint = surfaceFootprint;",
@@ -2506,9 +2524,10 @@ mod tests {
         // global normal/attenuation are only overridden for a valid attribute sample.
         assert!(shader.contains("if (!attributes.valid) return 1.0;"));
         assert!(shader.contains("else if (attributes.valid)"));
-        assert!(
-            shader.contains("ResolveAtlasAlbedo(primaryAttributes, surfaceFootprint, albedo);")
-        );
+        assert!(shader.contains(
+            "ResolveHitSurface(P, primaryInstance, primaryAttributes, surfaceFootprint, N, albedo,"
+        ));
+        assert!(shader.contains("if (attributes.proxy)"));
 
         // Native dispatch must pass the hit-attribute binding borrowed from the active TLAS slot.
         let native_state = std::fs::read_to_string(concat!(
@@ -3706,6 +3725,82 @@ mod tests {
         assert!(shader.contains("float3 SkyRadiance(float3 dir)"));
         assert!(shader.contains("float4 AtlasSampleFiltered(float2 uv, float lod, uint width, uint height, uint mipCount)"));
         assert!(shader.contains("#define RT_PATH_CUTOUT_ALPHA_CUTOFF 0.5"));
+    }
+
+    #[test]
+    fn tlas_proxy_cube_shader_tokens_pin_hit_attributes_and_flat_shading() {
+        let source =
+            redstone_shaders::source(redstone_shaders::ShaderId::RtPathTrace).replace("\r\n", "\n");
+        // The proxy instance tag is the same value the CPU instance table writes and the bytes
+        // spell ASCII "PRXY".
+        let tag = format!(
+            "{:#010X}u",
+            crate::hit_attributes::HIT_ATTRIBUTE_PROXY_INSTANCE_TAG
+        );
+        assert_eq!(tag, "0x59585250u");
+        assert!(source.contains(&format!("#define RT_PATH_PROXY_INSTANCE_TAG {tag}")));
+        assert_eq!(crate::hit_attributes::HIT_ATTRIBUTE_PROXY_FACE_COUNT, 6);
+        assert_eq!(
+            crate::hit_attributes::HIT_ATTRIBUTE_PROXY_FACE_NORMALS.len(),
+            6
+        );
+        for token in [
+            // Hit-attribute proxy payload extraction (same 112 B records as terrain, six per box).
+            "result.kind = (uint)max(rec.normal.w, 0.0);",
+            "result.color = rec.rgb.rgb;",
+            "result.emission = max(rec.rgb.w, 0.0);",
+            "result.thickness = max(rec.uv01.x, 0.0);",
+            "const bool isProxy = !waterFamily && inst.reserved0 == RT_PATH_PROXY_INSTANCE_TAG;",
+            // Flat/tinted proxy shading + the shared terrain/proxy material resolver.
+            "void ResolveProxySurface(HitAttributesSample attributes, out float3 albedo, out float roughness,",
+            "albedo = saturate(attributes.color);",
+            "emission = albedo * max(attributes.emission, 0.0) * RT_PATH_PROXY_EMISSION_SCALE;",
+            "if (attributes.proxy)",
+            "ResolveHitSurface(P, primaryInstance, primaryAttributes, surfaceFootprint, N, albedo,",
+            "ResolveHitSurface(Pr, rp.instance, reflectionAttributes, reflectionFootprint, Nr,",
+            "ResolveHitSurface(Pt, tp.instance, transmissionAttributes,",
+            "ResolveHitSurface(P, next.instance, bounceAttributes, surfaceFootprint, N, albedo,",
+            // Primary selection no longer knows about analytic entity hits: the nearest of the
+            // opaque (terrain + proxy cubes) and water TLASes wins.
+            "const bool useWater = waterHit && (!opaqueHit || wet.t < opaque.t);",
+            "const uint primaryInstance = useWater ? wet.instance : opaque.instance;",
+            // Shadow, continuation, reflection and transmission rays all trace Scene, which now
+            // contains the proxy cube instances.
+            "TraceRay(Scene, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH",
+            "| RAY_FLAG_SKIP_CLOSEST_HIT_SHADER,",
+        ] {
+            assert!(
+                source.contains(token),
+                "shader missing proxy token: {token}"
+            );
+        }
+        // Terrain keeps the exact existing LoadMaterial -> atlas -> LabPBR chain inside
+        // ResolveHitSurface; proxy hits return before any of it.
+        let resolver = source
+            .find("void ResolveHitSurface(")
+            .expect("ResolveHitSurface definition");
+        let window = &source[resolver..resolver + 900];
+        for token in [
+            "LoadMaterial(P, instancePlusOne, albedo, roughness, f0, emission);",
+            "ResolveAtlasAlbedo(attributes, footprint, albedo);",
+            "ApplyLabPbrTextures(attributes, footprint, N, albedo, roughness, f0, emission);",
+            "ResolveProxySurface(attributes, albedo, roughness, f0, emission);",
+        ] {
+            assert!(
+                window.contains(token),
+                "ResolveHitSurface missing token: {token}"
+            );
+        }
+        // Emissive proxy radiance stays out of the primary RR signals (albedo-free contract):
+        // ResolveProxySurface only feeds the continuation `bounceEmission`/emission adders, and
+        // primary emission is still never added to a guide-reapplied signal.
+        assert!(
+            source.contains("const float3 radiance = throughput * (dd + ds + bounceEmission);")
+        );
+        assert!(!source.contains("directDiffuse += emission"));
+        assert!(source.contains(
+            "emission = albedo * max(attributes.emission, 0.0) * RT_PATH_PROXY_EMISSION_SCALE;"
+        ));
     }
 
     #[test]

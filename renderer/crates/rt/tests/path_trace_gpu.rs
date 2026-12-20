@@ -750,21 +750,53 @@ fn path_trace_signals_cover_the_synthetic_scene() {
         "expected >=10% of opaque hits with indirect energy, got {nonzero_indirect}/{opaque_hits}"
     );
 
-    // Scoped entity proxy test: upload one bright blue box at [6..7,5..6,8..9]
-    // (visible nearest to 370 pixels in the CPU model below) and dispatch again. The proxy
-    // colour is the first-bounce diffuse guide now (the signals themselves are albedo-free, and
-    // primary emission is intentionally not in any RR signal), so exactly those pixels decode to
-    // a blue-dominant diffuseAlbedo guide, proving the t6 buffer and analytic
-    // IntersectEntityBoxes path executed.
+    // P-021b dynamic proxy cube test: one bright blue box at [6..7,5..6,8..9] (visible nearest
+    // to 370 pixels in the CPU model below) becomes one main-TLAS instance of the shared
+    // 12-triangle unit-cube BLAS (scale+translate AABB transform, SOLID opaque hit group, six
+    // tagged proxy face records in the TLAS slot's hit-attribute snapshot). Rebuild the synthetic
+    // scene with the box set applied and dispatch again. The proxy colour is the first-bounce
+    // diffuse guide (the signals themselves are albedo-free, and primary emission is
+    // intentionally not in any RR signal), so exactly those pixels decode to a blue-dominant
+    // diffuseAlbedo guide, proving the TLAS proxy instance, its hit-attribute payload and the
+    // flat proxy shading branch executed. The t6 EntityBoxes buffer is still uploaded as the
+    // diagnostic mirror but is no longer read by the shader.
     let boxes: [f32; 16] = [
         6.0, 5.0, 8.0, 0.0, // min + kind
         7.0, 6.0, 9.0, 0.0, // max
         0.10, 0.20, 1.00, 4.0, // rgb + emission
         0.0, 0.0, 0.0, 0.0, // reserved
     ];
+    let terrain_instances = scene
+        .active_tlas()
+        .expect("baseline main TLAS")
+        .instance_count();
+    let mut proxy_scene = open_scene(&device).expect("synthetic RT scene for proxy boxes");
+    assert!(
+        proxy_scene.set_entity_proxies(&boxes, 1),
+        "the first proxy set must arm a main-TLAS rebuild"
+    );
+    assert_eq!(proxy_scene.entity_proxy_count(), 1);
+    assert!(proxy_scene.tlas_rebuild_pending());
     let mut context2 = CommandContext::new(&device, CommandSync::new()).expect("second context");
     context2.begin(&device).expect("begin second");
+    proxy_scene
+        .build(&device, &mut context2)
+        .expect("rebuild the main TLAS with the proxy cube instance");
+    assert_eq!(
+        proxy_scene.stats().entity_proxy_instances,
+        1,
+        "the rebuilt main TLAS must contain the proxy cube instance"
+    );
+    assert_eq!(
+        proxy_scene
+            .active_tlas()
+            .expect("rebuilt main TLAS")
+            .instance_count(),
+        terrain_instances + 1,
+        "one proxy instance is appended after the terrain instances"
+    );
     let set2 = descriptor_set(&context2);
+    // Keep the diagnostic t6 mirror populated exactly like the native frame path does.
     pipeline
         .upload_entity_boxes(set2, &boxes)
         .expect("upload entity proxy box");
@@ -772,8 +804,8 @@ fn path_trace_signals_cover_the_synthetic_scene() {
         &device,
         &mut context2,
         &pipeline,
-        &scene,
-        scene.hit_attribute_binding(),
+        &proxy_scene,
+        proxy_scene.hit_attribute_binding(),
         None,
         targets,
         &uniforms,
@@ -812,7 +844,7 @@ fn path_trace_signals_cover_the_synthetic_scene() {
     println!("path_trace: entityProxyPixels={entity_pixels} (expected 370)");
     assert_eq!(
         entity_pixels, 370,
-        "scoped entity proxy box must shade exactly its 370 nearest pixels in the synthetic scene"
+        "the TLAS proxy cube must shade exactly its 370 nearest pixels in the synthetic scene"
     );
     validate(&device, &mut validation, debug_layer);
 }

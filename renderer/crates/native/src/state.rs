@@ -1603,6 +1603,8 @@ pub(crate) struct Session {
     /// Native-owned RGBA16F outputs for the four-signal path-trace RR dispatch, plus their size.
     pub(crate) rt_path_trace_rr_outputs: Option<([Texture; 4], u32, u32)>,
     /// Scoped dynamic entity/particle proxy boxes uploaded by Java only while `rt_path_trace=1`.
+    /// Mirrored to the path-trace `t6` diagnostic buffer and handed to `rt` as main-TLAS proxy
+    /// cube instances (P-021b).
     pub(crate) path_trace_entity_boxes: Vec<f32>,
     /// Content revision of `path_trace_entity_boxes`; bumped only when the sanitized packed
     /// proxy data actually changes so an unchanged per-frame push skips the GPU upload.
@@ -4050,8 +4052,17 @@ impl Bridge {
     }
 
     /// `dx12RtPathTraceSetEntityBoxes`: store scoped dynamic entity/particle AABB proxies for the
-    /// opt-in path tracer. Java calls this only while `rt_path_trace=1`; the buffer is consumed by
-    /// the next `dx12RtDispatchPathTrace` and is not referenced by any shipped-default pass.
+    /// opt-in path tracer. Java calls this only while `rt_path_trace=1`; the buffer is mirrored
+    /// into the path-trace `t6` diagnostic buffer by the next `dx12RtDispatchPathTrace` and is
+    /// NOT referenced by any shipped-default pass.
+    ///
+    /// P-021b: the sanitized boxes are also handed to the RT scene ([`AccelScene::set_entity_proxies`])
+    /// where each valid box becomes a dynamic instance of the shared unit-cube BLAS in the main
+    /// TLAS (one per AABB, scale+translate transform, SOLID opaque hit group, six proxy face
+    /// records in the TLAS slot's hit-attribute snapshot). The scene compares the parsed geometry
+    /// against its retained proxy set and arms the existing TLAS dirty flag only when something
+    /// actually changed, so repeated identical uploads never rebuild; every call also acts as the
+    /// path-tracer keep-alive that keeps the proxy instances alive in the main TLAS.
     fn rt_path_trace_set_entity_boxes(&mut self, boxes: Vec<f32>) -> Result<(), BridgeError> {
         let session = self.ensure_session_mut()?;
         let max_floats = redstone_rt::rtpso::ENTITY_BOX_CAPACITY as usize * 16;
@@ -4077,6 +4088,13 @@ impl Bridge {
             );
             session.path_trace_entity_revision = session.path_trace_entity_revision.wrapping_add(1);
         }
+        // Hand the sanitized boxes to the RT scene as dynamic TLAS proxy cubes. This runs even
+        // when the content did not change: the scene records the revision, compares parsed
+        // geometry (word-3-only updates are no-ops) and resets its keep-alive age.
+        session.rt.set_entity_proxies(
+            &session.path_trace_entity_boxes,
+            session.path_trace_entity_revision,
+        );
         Ok(())
     }
 
@@ -4151,7 +4169,9 @@ impl Bridge {
     ///
     /// Stage-A wiring: four caller-owned RGBA16F signal targets, the caller's
     /// `PathTraceConstants` buffer/offset, and the existing main/water TLAS plus the existing
-    /// block-light store. The pipeline is created lazily only when Java calls this export while
+    /// block-light store. Since P-021b the main TLAS also carries the dynamic entity/particle
+    /// proxy cube instances handed over by `dx12RtPathTraceSetEntityBoxes` (rebuilt by the next
+    /// `dx12RtBuildScene` after a geometry change). The pipeline is created lazily only when Java calls this export while
     /// `rt_path_trace=1`; the default-off client never reaches it.
     #[allow(clippy::too_many_arguments)]
     fn rt_dispatch_path_trace(
@@ -4345,6 +4365,9 @@ impl Bridge {
             );
             return Ok(false);
         }
+        // Diagnostic mirror at t6 (unchanged ABI/descriptor layout). The shader no longer reads
+        // it: the boxes themselves are main-TLAS proxy cube instances uploaded by
+        // `rt_path_trace_set_entity_boxes` and rebuilt into the TLAS by `dx12RtBuildScene`.
         let entity_key = redstone_rt::rtpso::EntityBoxUploadKey::new(
             *path_trace_entity_revision,
             path_trace_entity_boxes,

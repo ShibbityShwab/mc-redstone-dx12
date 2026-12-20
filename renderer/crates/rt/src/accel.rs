@@ -60,8 +60,9 @@ use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R32G32B32_FLOAT;
 use windows::core::Interface;
 
 use crate::hit_attributes::{
-    HIT_ATTRIBUTE_INSTANCE_BYTES, HIT_ATTRIBUTE_RECORD_BYTES, HitAttributeInstance,
-    HitAttributeSet, encode_instance_table,
+    HIT_ATTRIBUTE_INSTANCE_BYTES, HIT_ATTRIBUTE_PROXY_FACE_COUNT, HIT_ATTRIBUTE_PROXY_FACE_NORMALS,
+    HIT_ATTRIBUTE_RECORD_BYTES, HitAttributeInstance, HitAttributeSet, ProxyFaceRecord,
+    encode_instance_table,
 };
 use crate::raw::uav_barrier;
 use crate::scene::{
@@ -118,6 +119,186 @@ pub const fn geometry_flags_for_key(key: RtKey) -> D3D12_RAYTRACING_GEOMETRY_FLA
     }
 }
 
+// ---------------------------------------------------------------------------
+// Dynamic entity/particle proxy cubes (P-021b)
+// ---------------------------------------------------------------------------
+
+/// Floats per captured proxy box record, matching the Java capture layout at `t6`:
+/// `(min.xyz, kind)`, `(max.xyz, reserved)`, `(rgb, emission)`, `(prevCentre.xyz, hasPrev)`.
+pub const ENTITY_PROXY_FLOATS: usize = 16;
+/// Maximum dynamic proxy boxes consumed per frame (mirrors `rtpso::ENTITY_BOX_CAPACITY`).
+pub const ENTITY_PROXY_CAPACITY: usize = 32;
+/// Proxy kinds written by the Java capture record.
+pub const ENTITY_PROXY_KIND_ENTITY: u32 = 0;
+/// Dropped item entity proxy.
+pub const ENTITY_PROXY_KIND_ITEM: u32 = 1;
+/// Particle proxy.
+pub const ENTITY_PROXY_KIND_PARTICLE: u32 = 2;
+/// Highest proxy kind the shader understands; larger values clamp to `ENTITY`.
+pub const ENTITY_PROXY_KIND_MAX: u32 = ENTITY_PROXY_KIND_PARTICLE;
+/// `dx12RtBuildScene` calls without an entity-box upload after which the retained proxy cubes
+/// expire. While the opt-in path tracer is active Java calls `dx12RtPathTraceSetEntityBoxes`
+/// every second rendered frame; this keep-alive window lets the proxies disappear (and tears
+/// down their TLAS instances with one rebuild) if the path tracer is turned off at runtime
+/// instead of leaving stale boxes in the main TLAS for the rest of the session.
+pub const ENTITY_PROXY_STALE_BUILDS: u32 = 90;
+/// Dynamic proxy cube faces in cube BLAS order (`-X, +X, -Y, +Y, -Z, +Z`), matching
+/// [`crate::hit_attributes::HIT_ATTRIBUTE_PROXY_FACE_NORMALS`].
+pub const CUBE_FACES: u32 = 6;
+/// Triangles in the shared unit-cube proxy BLAS.
+pub const CUBE_TRIANGLES: u32 = 12;
+/// Corner positions of the shared unit cube in `[0, 1]^3`, four corners per face, in the same
+/// quad expansion order as terrain faces (`QUAD_INDICES`: even triangle `[0,1,2]`, odd `[2,3,0]`).
+pub const CUBE_VERTICES: [[f32; 3]; 24] = [
+    // -X face (0)
+    [0.0, 0.0, 0.0],
+    [0.0, 0.0, 1.0],
+    [0.0, 1.0, 1.0],
+    [0.0, 1.0, 0.0],
+    // +X face (1)
+    [1.0, 0.0, 0.0],
+    [1.0, 0.0, 1.0],
+    [1.0, 1.0, 1.0],
+    [1.0, 1.0, 0.0],
+    // -Y face (2)
+    [0.0, 0.0, 0.0],
+    [1.0, 0.0, 0.0],
+    [1.0, 0.0, 1.0],
+    [0.0, 0.0, 1.0],
+    // +Y face (3)
+    [0.0, 1.0, 0.0],
+    [1.0, 1.0, 0.0],
+    [1.0, 1.0, 1.0],
+    [0.0, 1.0, 1.0],
+    // -Z face (4)
+    [0.0, 0.0, 0.0],
+    [1.0, 0.0, 0.0],
+    [1.0, 1.0, 0.0],
+    [0.0, 1.0, 0.0],
+    // +Z face (5)
+    [0.0, 0.0, 1.0],
+    [1.0, 0.0, 1.0],
+    [1.0, 1.0, 1.0],
+    [0.0, 1.0, 1.0],
+];
+/// `u32` triangle indices of the shared unit cube: six quads of `QUAD_INDICES` (36 indices).
+pub const CUBE_INDICES: [u32; 36] = [
+    0, 1, 2, 2, 3, 0, // -X
+    4, 5, 6, 6, 7, 4, // +X
+    8, 9, 10, 10, 11, 8, // -Y
+    12, 13, 14, 14, 15, 12, // +Y
+    16, 17, 18, 18, 19, 16, // -Z
+    20, 21, 22, 22, 23, 20, // +Z
+];
+
+/// One validated dynamic entity/particle proxy box (P-021b).
+///
+/// Parsed from the 16-float Java capture record by [`Self::from_record`]; the fourth word
+/// (previous AABB centre + valid flag) is reserved for future motion consumption and ignored by
+/// the TLAS instance build. The box becomes one opaque instance of the shared unit-cube BLAS in
+/// the main TLAS with the [`cube_instance_transform`] scale+translation transform and six proxy
+/// face records in its TLAS slot's hit-attribute snapshot.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct EntityProxy {
+    /// World-space AABB minimum.
+    pub min: [f32; 3],
+    /// World-space AABB maximum (strictly greater than `min` on every axis).
+    pub max: [f32; 3],
+    /// Proxy kind (`0` entity, `1` item, `2` particle).
+    pub kind: u32,
+    /// Linear flat tint colour, clamped to `[0, 1]`.
+    pub color: [f32; 3],
+    /// Emission strength from the capture record (`0` for entities/items, `0.10` particles).
+    pub emission: f32,
+}
+
+impl EntityProxy {
+    /// Parse one 16-float capture record. Returns `None` for a short, non-finite, inverted or
+    /// degenerate (zero-extent) box so no invalid TLAS instance or hit-attribute record is built.
+    #[must_use]
+    pub fn from_record(record: &[f32]) -> Option<Self> {
+        if record.len() < ENTITY_PROXY_FLOATS {
+            return None;
+        }
+        let min = [record[0], record[1], record[2]];
+        let max = [record[4], record[5], record[6]];
+        if !min.iter().chain(max.iter()).all(|value| value.is_finite()) {
+            return None;
+        }
+        let extents = [max[0] - min[0], max[1] - min[1], max[2] - min[2]];
+        if extents
+            .iter()
+            .any(|extent| !extent.is_finite() || *extent <= 0.0)
+        {
+            return None;
+        }
+        let kind = if record[3].is_finite() {
+            (record[3].max(0.0) as u32).min(ENTITY_PROXY_KIND_MAX)
+        } else {
+            ENTITY_PROXY_KIND_ENTITY
+        };
+        let color = [
+            record[8].clamp(0.0, 1.0),
+            record[9].clamp(0.0, 1.0),
+            record[10].clamp(0.0, 1.0),
+        ];
+        let emission = if record[11].is_finite() {
+            record[11].clamp(0.0, 64.0)
+        } else {
+            0.0
+        };
+        Some(Self {
+            min,
+            max,
+            kind,
+            color,
+            emission,
+        })
+    }
+
+    /// AABB extents `max - min`.
+    #[must_use]
+    pub fn extents(&self) -> [f32; 3] {
+        [
+            self.max[0] - self.min[0],
+            self.max[1] - self.min[1],
+            self.max[2] - self.min[2],
+        ]
+    }
+
+    /// Proxy thickness metadata: the smallest AABB extent in world units.
+    #[must_use]
+    pub fn thickness(&self) -> f32 {
+        let extents = self.extents();
+        extents[0].min(extents[1]).min(extents[2])
+    }
+}
+
+/// Parse up to [`ENTITY_PROXY_CAPACITY`] proxy records from the flat 16-float capture buffer.
+///
+/// Records that fail [`EntityProxy::from_record`] are dropped (never fabricated); the result
+/// keeps the capture order, which is also the TLAS instance order after the terrain instances.
+#[must_use]
+pub fn parse_entity_proxies(records: &[f32]) -> Vec<EntityProxy> {
+    records
+        .chunks_exact(ENTITY_PROXY_FLOATS)
+        .take(ENTITY_PROXY_CAPACITY)
+        .filter_map(EntityProxy::from_record)
+        .collect()
+}
+
+/// The shared unit-cube BLAS and the upload buffers it was built from.
+///
+/// Built once per [`AccelScene`] on the first non-empty proxy upload; every proxy box references
+/// this single BLAS through its instance transform. The vertex/index upload buffers stay alive
+/// with the BLAS for the whole scene lifetime.
+#[derive(Debug)]
+struct GpuCubeBlas {
+    vb: Buffer,
+    ib: Buffer,
+    blas: Buffer,
+}
+
 /// The buffer-description stride for raw-byte buffers (the `BRIDGE_BUFFER_STRIDE` convention).
 const RAW_BUFFER_STRIDE: u32 = 1;
 
@@ -141,6 +322,8 @@ struct TlasSlot {
     instances: Option<Buffer>,
     instance_capacity: usize,
     instance_count: u32,
+    /// Dynamic proxy cube instances contained in this slot's main TLAS (`0` for water slots).
+    proxy_instance_count: u32,
     /// Attribute records + instance table rewritten together with this slot's TLAS. Owned by the
     /// slot, so they live exactly as long as the slot's instance buffer and TLAS generation.
     hit_attributes: Option<TlasHitAttributes>,
@@ -246,6 +429,8 @@ pub struct AccelStats {
     pub hit_attribute_faces: u64,
     /// Record bytes in the active main+water hit-attribute snapshots.
     pub hit_attribute_bytes: u64,
+    /// Dynamic entity/particle proxy cube instances in the active main TLAS.
+    pub entity_proxy_instances: u32,
 }
 
 impl AccelStats {
@@ -402,7 +587,9 @@ impl<'a> HitAttributeTableView<'a> {
 /// explicit block-material fallback when attributes are absent.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct HitAttributeBinding<'a> {
-    /// Active main TLAS snapshot (SOLID/CUTOUT, plus any future non-water instances).
+    /// Active main TLAS snapshot (SOLID/CUTOUT terrain instances followed by the P-021b dynamic
+    /// entity/particle proxy cube instances, whose table entries are tagged and own six flat
+    /// proxy face records each).
     pub main: Option<HitAttributeTableView<'a>>,
     /// Active water TLAS snapshot (TRANSLUCENT layer).
     pub water: Option<HitAttributeTableView<'a>>,
@@ -435,6 +622,26 @@ pub struct AccelScene {
     logged_hit_attributes: bool,
     build_frames: u64,
     water_log_signature: Option<u32>,
+    /// Dynamic entity/particle proxy boxes applied from the opt-in path-trace capture; each is a
+    /// scaled/translated instance of `cube_blas` in the main TLAS.
+    entities: Vec<EntityProxy>,
+    /// The shared 12-triangle unit-cube BLAS, built lazily on the first non-empty proxy set and
+    /// reused for every proxy instance and TLAS generation.
+    cube_blas: Option<GpuCubeBlas>,
+    /// The last entity-box content revision handed to [`Self::set_entity_proxies`]. A repeated
+    /// call with the same revision is a keep-alive only: no parse, comparison or rebuild.
+    entity_upload_revision: u64,
+    /// Whether `entity_upload_revision` has been set since the last reset.
+    entity_upload_seen: bool,
+    /// Proxy geometry generations: incremented every time the retained proxy set changes shape
+    /// (never for a keep-alive or a word-3-only update), i.e. exactly when a TLAS rebuild is armed.
+    entity_proxy_generation: u64,
+    /// `build()` calls since the last entity-box upload (keep-alive / expiry, see
+    /// [`ENTITY_PROXY_STALE_BUILDS`]).
+    entity_upload_age: u32,
+    /// Last proxy instance count reported by the `[rt-path-trace] TLAS entity proxy instances`
+    /// evidence line (transition + 600-build cadence; `None` = never logged).
+    logged_proxy_instances: Option<u32>,
 }
 
 impl AccelScene {
@@ -492,7 +699,99 @@ impl AccelScene {
         self.water_tlas_active = None;
         self.tlas_dirty = true;
         self.tlas_serial += 1;
+        // Dynamic proxies belong to the old world: drop the boxes but keep the reusable cube BLAS.
+        // Forcing the next upload to be re-applied (flag cleared) guarantees the new world's
+        // first capture is never skipped because its revision happens to match the old one.
+        self.entities.clear();
+        self.entity_upload_seen = false;
+        self.entity_upload_age = 0;
+        self.entity_proxy_generation = self.entity_proxy_generation.wrapping_add(1);
         counter!("rt.scene.reset").inc();
+    }
+
+    /// Replace the scoped dynamic entity/particle proxy boxes (16 floats per box, up to
+    /// [`ENTITY_PROXY_CAPACITY`] boxes) from the opt-in path-trace capture.
+    ///
+    /// `revision` is the native entity-box content revision. A repeated call with the same
+    /// revision is a keep-alive only and returns immediately; otherwise the sanitized records are
+    /// parsed and compared against the retained proxy set. Only an actual geometry change (box
+    /// bounds, kind, colour or emission) replaces the set, bumps the proxy generation and arms
+    /// the existing TLAS dirty flag so the next [`Self::build`] rebuilds the main TLAS with one
+    /// cube instance per box. A word-3-only update (previous AABB centre / valid flag) leaves the
+    /// retained proxies equal and does not arm a rebuild.
+    ///
+    /// Returns `true` when the retained proxy set changed.
+    pub fn set_entity_proxies(&mut self, boxes: &[f32], revision: u64) -> bool {
+        // Every call (changed or not) is a keep-alive while the path tracer is active.
+        self.entity_upload_age = 0;
+        if self.entity_upload_seen && self.entity_upload_revision == revision {
+            return false;
+        }
+        self.entity_upload_seen = true;
+        self.entity_upload_revision = revision;
+        let next = parse_entity_proxies(boxes);
+        if next == self.entities {
+            return false;
+        }
+        let previous = self.entities.len();
+        self.entities = next;
+        self.entity_proxy_generation = self.entity_proxy_generation.wrapping_add(1);
+        // Empty -> empty cannot happen here (both sides would be equal), so any change is a
+        // geometry change that needs a new main TLAS generation.
+        self.tlas_dirty = true;
+        counter!("rt.entity_proxies.applied").inc();
+        if previous != self.entities.len() {
+            counter!("rt.entity_proxies.count_changed").inc();
+        }
+        true
+    }
+
+    /// Retained dynamic proxy boxes (in capture / TLAS instance order).
+    pub fn entity_proxies(&self) -> &[EntityProxy] {
+        &self.entities
+    }
+
+    /// Number of retained dynamic proxy boxes (0 = no proxy instances in the main TLAS).
+    pub fn entity_proxy_count(&self) -> u32 {
+        self.entities.len() as u32
+    }
+
+    /// Counter bumped on every applied proxy-geometry change (the TLAS dirty-rebuild trigger).
+    pub const fn entity_proxy_generation(&self) -> u64 {
+        self.entity_proxy_generation
+    }
+
+    /// The entity-box content revision last handed to [`Self::set_entity_proxies`].
+    pub const fn entity_upload_revision(&self) -> u64 {
+        self.entity_upload_revision
+    }
+
+    /// Whether the main TLAS is waiting for a rebuild (proxy geometry change or terrain change).
+    pub const fn tlas_rebuild_pending(&self) -> bool {
+        self.tlas_dirty
+    }
+
+    /// Age the retained proxies by one `build()` call and expire them once the keep-alive window
+    /// has elapsed without an upload. Pure CPU; called at the start of [`Self::build`].
+    fn age_entity_proxies(&mut self) -> bool {
+        if self.entities.is_empty() {
+            return false;
+        }
+        if self.entity_upload_age >= ENTITY_PROXY_STALE_BUILDS {
+            let expired = self.entities.len() as u32;
+            self.entities.clear();
+            self.entity_upload_age = 0;
+            self.entity_proxy_generation = self.entity_proxy_generation.wrapping_add(1);
+            self.tlas_dirty = true;
+            evidence(format!(
+                "[rt-path-trace] entity proxy boxes expired: dropped={expired} after \
+                 {ENTITY_PROXY_STALE_BUILDS} build calls without a dx12RtPathTraceSetEntityBoxes \
+                 upload (path trace inactive; main TLAS rebuild armed)"
+            ));
+            return true;
+        }
+        self.entity_upload_age += 1;
+        false
     }
 
     /// Current stats (the `dx12RtStats` line and the GPU probe assertions).
@@ -536,6 +835,9 @@ impl AccelScene {
             hit_attribute_instances,
             hit_attribute_faces,
             hit_attribute_bytes,
+            entity_proxy_instances: self
+                .tlas_active
+                .map_or(0, |slot| self.tlas[slot].proxy_instance_count),
         }
     }
 
@@ -651,6 +953,9 @@ impl AccelScene {
             return Err(AccelError::NoOpenList);
         }
         self.build_frames += 1;
+        // Dynamic proxy boxes expire when the opt-in path tracer stops uploading them (see
+        // `ENTITY_PROXY_STALE_BUILDS`); expiry arms the same dirty flag as a geometry change.
+        self.age_entity_proxies();
         self.flush_retire(device);
 
         // Phase 1: up to 24 BLAS builds, deterministic order so evidence is reproducible.
@@ -869,20 +1174,42 @@ impl AccelScene {
             .map(|(key, section)| (*key, section.blas.gpu_virtual_address()))
             .collect();
         entries.sort_unstable_by_key(|(key, _)| *key);
-        if entries.is_empty() {
+        let proxy_count = self.entities.len();
+        if entries.is_empty() && proxy_count == 0 {
             self.tlas_active = None;
             self.tlas_dirty = false;
             self.tlas_serial += 1;
+            self.log_proxy_instances(0, 0, -1);
             self.try_rebuild_water_tlas(device, device5, context);
             return Ok(());
+        }
+
+        // Dynamic entity/particle proxies share one reusable unit-cube BLAS (6 quads = 12
+        // triangles, expanded exactly like terrain quads) built lazily on the first non-empty
+        // proxy set and instanced into the main TLAS with a per-AABB scale+translate transform.
+        // The cube BLAS is built only when its TLAS is actually about to be rebuilt, so an
+        // unchanged proxy set never touches it.
+        if proxy_count > 0 && self.cube_blas.is_none() {
+            let built = {
+                let guard = ForeignDispatch::begin(context);
+                let Some(list) = guard.command_list() else {
+                    return Err(AccelError::NoOpenList);
+                };
+                let list4: ID3D12GraphicsCommandList4 = list.cast().map_err(|error| {
+                    redstone_gpu::GpuError::hresult("cast GraphicsCommandList4", &error)
+                })?;
+                self.build_cube_blas(device, device5, &list4, list)?
+            };
+            self.cube_blas = Some(built);
         }
 
         let slot = match self.tlas_active {
             Some(active) => (active + 1) % TLAS_SLOTS,
             None => 0,
         };
-        let instance_count = entries.len() as u32;
-        let instance_bytes = entries.len() * INSTANCE_DESC_BYTES;
+        let terrain_count = entries.len();
+        let instance_count = terrain_count + proxy_count;
+        let instance_bytes = instance_count * INSTANCE_DESC_BYTES;
         {
             let guard = ForeignDispatch::begin(context);
             let Some(list) = guard.command_list() else {
@@ -892,13 +1219,17 @@ impl AccelScene {
                 redstone_gpu::GpuError::hresult("cast GraphicsCommandList4", &error)
             })?;
 
-            self.ensure_instances(device, slot, entries.len())?;
-            // Origins are read before the instance buffer is borrowed mutably: the descriptor
-            // bytes are pure data, the buffer write is the only GPU-adjacent step.
-            let descriptors: Vec<(u32, [f32; 3], u64, u32)> = entries
-                .iter()
-                .enumerate()
-                .map(|(index, (key, address))| {
+            self.ensure_instances(device, slot, instance_count)?;
+            // Descriptors are pure data built before the instance buffer is borrowed mutably:
+            // terrain keeps its sorted instance IDs and origin-only identity transforms, then
+            // each proxy box follows as an opaque hit-group instance of the shared cube BLAS
+            // with the scale+translate transform that maps the unit cube onto its AABB.
+            let descriptors: Vec<TlasInstanceDesc> = {
+                let cube_address = self
+                    .cube_blas
+                    .as_ref()
+                    .map(|cube| cube.blas.gpu_virtual_address());
+                let terrain = entries.iter().enumerate().map(|(index, (key, address))| {
                     let origin = self.scene.get(*key).map_or([0.0f32; 3], |section| {
                         [
                             section.origin[0] as f32,
@@ -906,9 +1237,26 @@ impl AccelScene {
                             section.origin[2] as f32,
                         ]
                     });
-                    (index as u32, origin, *address, hit_group_for_key(*key))
-                })
-                .collect();
+                    TlasInstanceDesc {
+                        instance_id: index as u32,
+                        transform: identity_instance_transform(origin),
+                        address: *address,
+                        hit_group: hit_group_for_key(*key),
+                    }
+                });
+                let proxies =
+                    self.entities
+                        .iter()
+                        .enumerate()
+                        .map(|(index, proxy)| TlasInstanceDesc {
+                            instance_id: (terrain_count + index) as u32,
+                            transform: cube_instance_transform(proxy.min, proxy.max),
+                            address: cube_address
+                                .expect("cube BLAS is built before proxy instances"),
+                            hit_group: HIT_GROUP_OPAQUE,
+                        });
+                terrain.chain(proxies).collect()
+            };
             {
                 let instances = self.tlas[slot].instances.as_mut().expect("instance buffer");
                 {
@@ -918,18 +1266,22 @@ impl AccelScene {
                             what: "instance",
                             source,
                         })?;
-                    write_instance_descs(mapped.as_mut_slice(), &descriptors);
+                    write_instance_descs_transformed(mapped.as_mut_slice(), &descriptors);
                 }
                 instances.unmap();
             }
             // Upload the hit-attribute snapshot beside the instance descriptors. It is owned by
             // this TLAS slot and rewritten only when this slot is reused for a newer generation.
+            // Proxy instances append six flat proxy face records each (tagged in the instance
+            // table) after the terrain record stream; their entries also extend the instance
+            // count root constant so the shader reads them instead of treating them as absent.
             upload_tlas_hit_attributes(
                 device,
                 &mut self.tlas[slot],
                 &mut self.pending,
                 self.tlas_serial,
                 &entries,
+                &self.entities,
                 &self.gpu,
             )?;
 
@@ -939,7 +1291,7 @@ impl AccelScene {
                     .as_ref()
                     .expect("instance buffer")
                     .gpu_virtual_address(),
-                instance_count,
+                instance_count as u32,
             );
             let mut prebuild = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO::default();
             // SAFETY: the inputs point at the live instance buffer; `prebuild` is an out-struct.
@@ -964,13 +1316,145 @@ impl AccelScene {
             unsafe { list4.BuildRaytracingAccelerationStructure(&build, None) };
             uav_barrier(list, tlas.raw());
         }
-        self.tlas[slot].instance_count = instance_count;
+        self.tlas[slot].instance_count = instance_count as u32;
+        self.tlas[slot].proxy_instance_count = proxy_count as u32;
         self.tlas_active = Some(slot);
         self.tlas_dirty = false;
         self.tlas_serial += 1;
         counter!("rt.scene.tlas.built").inc();
+        self.log_proxy_instances(proxy_count as u32, terrain_count as u32, slot as i32);
         self.try_rebuild_water_tlas(device, device5, context);
         Ok(())
+    }
+
+    /// Evidence line for the dynamic proxy instances in the main TLAS (first appearance, any
+    /// switch between empty/non-empty, and every 600 builds while proxies are present).
+    fn log_proxy_instances(&mut self, proxies: u32, terrain: u32, slot: i32) {
+        let should_log = match self.logged_proxy_instances {
+            None => proxies > 0,
+            Some(previous) => {
+                (previous == 0) != (proxies == 0) || (proxies > 0 && self.build_frames % 600 == 0)
+            }
+        };
+        if should_log {
+            evidence(format!(
+                "[rt-path-trace] TLAS entity proxy instances: proxies={proxies} \
+                 terrainInstances={terrain} totalInstances={} tlasSlot={slot} proxyTris={} \
+                 hitGroup=opaque (shared {CUBE_TRIANGLES}-tri unit-cube BLAS, per-AABB \
+                 scale+translate transforms; traced by primary/shadow/GI/reflection rays; flat \
+                 tinted proxy payload in hit attributes t7/t8)",
+                proxies + terrain,
+                proxies * CUBE_TRIANGLES
+            ));
+        }
+        self.logged_proxy_instances = Some(proxies);
+    }
+
+    /// Build the shared unit-cube BLAS used by every dynamic entity/particle proxy instance.
+    ///
+    /// Geometry: [`CUBE_VERTICES`] (24 positions, four per face) and [`CUBE_INDICES`] (six quads
+    /// expanded exactly like terrain, 12 triangles). Flags: `D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE`
+    /// so proxies never reach the cutout AnyHit shader and always use the SOLID hit group. Failure
+    /// is a TLAS failure (previous slot stays active, the scene stays dirty and retries next
+    /// frame); the scratch is retired through the existing gate.
+    fn build_cube_blas(
+        &mut self,
+        device: &Device,
+        device5: &ID3D12Device5,
+        list4: &ID3D12GraphicsCommandList4,
+        list: &ID3D12GraphicsCommandList,
+    ) -> Result<GpuCubeBlas, AccelError> {
+        let geometry = CpuGeometry {
+            positions: CUBE_VERTICES.to_vec(),
+            indices: CUBE_INDICES.to_vec(),
+        };
+        let vertex_bytes = (geometry.positions.len() * BLAS_VERTEX_STRIDE as usize) as u64;
+        let index_bytes = (geometry.indices.len() * std::mem::size_of::<u32>()) as u64;
+        let mut vb = Buffer::create(
+            device,
+            BufferUsage::UPLOAD,
+            BufferDescription::for_buffer(BLAS_VERTEX_STRIDE as u32, vertex_bytes)?,
+        )?;
+        {
+            let mut mapped = vb
+                .map(MapAccess::Write, 0, vertex_bytes)
+                .map_err(|source| AccelError::Upload {
+                    what: "cube vertex",
+                    source,
+                })?;
+            write_positions(mapped.as_mut_slice(), &geometry.positions);
+        }
+        vb.unmap();
+        let mut ib = Buffer::create(
+            device,
+            BufferUsage::UPLOAD,
+            BufferDescription::for_buffer(4, index_bytes)?,
+        )?;
+        {
+            let mut mapped =
+                ib.map(MapAccess::Write, 0, index_bytes)
+                    .map_err(|source| AccelError::Upload {
+                        what: "cube index",
+                        source,
+                    })?;
+            write_indices(mapped.as_mut_slice(), &geometry.indices);
+        }
+        ib.unmap();
+
+        let geometry_desc = blas_geometry(
+            vb.gpu_virtual_address(),
+            ib.gpu_virtual_address(),
+            &geometry,
+            D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE,
+        );
+        let inputs = D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS {
+            Type: D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL,
+            Flags: D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE,
+            NumDescs: 1,
+            DescsLayout: D3D12_ELEMENTS_LAYOUT_ARRAY,
+            Anonymous: D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS_0 {
+                pGeometryDescs: &geometry_desc,
+            },
+        };
+        let mut prebuild = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO::default();
+        // SAFETY: the inputs point at a live geometry descriptor and `prebuild` is a correctly
+        // sized out-struct.
+        unsafe {
+            device5.GetRaytracingAccelerationStructurePrebuildInfo(&inputs, &mut prebuild);
+        }
+        if prebuild.ResultDataMaxSizeInBytes == 0 || prebuild.ScratchDataSizeInBytes == 0 {
+            return Err(AccelError::EmptyBlasPrebuild);
+        }
+        let blas = Buffer::create(
+            device,
+            BufferUsage::from_raw(BufferUsage::RAYTRACING_ACCELERATION),
+            BufferDescription::for_buffer(RAW_BUFFER_STRIDE, prebuild.ResultDataMaxSizeInBytes)?,
+        )?;
+        let scratch = Buffer::create(
+            device,
+            BufferUsage::from_raw(BufferUsage::UAV),
+            BufferDescription::for_buffer(RAW_BUFFER_STRIDE, prebuild.ScratchDataSizeInBytes)?,
+        )?;
+        let build = D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC {
+            Inputs: inputs,
+            DestAccelerationStructureData: blas.gpu_virtual_address(),
+            ScratchAccelerationStructureData: scratch.gpu_virtual_address(),
+            ..Default::default()
+        };
+        // SAFETY: the list is open (guarded by the caller), both addresses belong to live buffers,
+        // and the geometry descriptor outlives the call.
+        unsafe { list4.BuildRaytracingAccelerationStructure(&build, None) };
+        uav_barrier(list, blas.raw());
+        // The scratch is dead after the build executes; the TLAS-serial gate keeps it alive until
+        // a newer TLAS exists and the queue fence has passed.
+        self.retire(vec![scratch]);
+        evidence(format!(
+            "[rt-path-trace] entity proxy cube BLAS built: faces={CUBE_FACES} \
+             tris={CUBE_TRIANGLES} verts={} blasBytes={} (shared by every proxy instance)",
+            geometry.positions.len(),
+            prebuild.ResultDataMaxSizeInBytes
+        ));
+        Ok(GpuCubeBlas { vb, ib, blas })
     }
 
     /// Build the water TLAS and fold a failure into its own counter (the main TLAS stays active).
@@ -1129,6 +1613,7 @@ impl AccelScene {
                 &mut self.pending,
                 self.tlas_serial,
                 &entries,
+                &[],
                 &self.gpu,
             )?;
 
@@ -1500,20 +1985,74 @@ fn ensure_tlas_hit_attribute_storage(
     Ok(())
 }
 
+/// Build the hit-attribute payload of the dynamic proxy instances that follows the terrain
+/// records starting at `terrain_faces`.
+///
+/// Returns `(instance_entries, face_records, total_faces)`:
+/// * one [`HitAttributeInstance::proxy`] entry per box, in `proxies` order, with
+///   `first_face = terrain_faces + box_index * 6`, `face_count = 6`, the proxy tag in
+///   `reserved[0]` and the box index in `reserved[1]`;
+/// * six [`ProxyFaceRecord`]s per box in cube BLAS face order (`-X, +X, -Y, +Y, -Z, +Z`) carrying
+///   the box colour, emission, kind and thickness and the world-axis face normal;
+/// * `terrain_faces + proxies.len() * 6`.
+fn build_proxy_attribute_payload(
+    proxies: &[EntityProxy],
+    terrain_faces: u64,
+) -> Result<(Vec<HitAttributeInstance>, Vec<ProxyFaceRecord>, u64), AccelError> {
+    let mut entries = Vec::with_capacity(proxies.len());
+    let mut records = Vec::with_capacity(proxies.len() * HIT_ATTRIBUTE_PROXY_FACE_COUNT as usize);
+    for (index, proxy) in proxies.iter().enumerate() {
+        let first_face = terrain_faces
+            .checked_add(records.len() as u64)
+            .ok_or(AccelError::HitAttributeOverflow)?;
+        let first_face = u32::try_from(first_face).map_err(|_| AccelError::HitAttributeOverflow)?;
+        let box_index = u32::try_from(index).map_err(|_| AccelError::HitAttributeOverflow)?;
+        entries.push(HitAttributeInstance::proxy(first_face, box_index));
+        let thickness = proxy.thickness();
+        for normal in HIT_ATTRIBUTE_PROXY_FACE_NORMALS {
+            records.push(ProxyFaceRecord {
+                color: proxy.color,
+                emission: proxy.emission,
+                normal,
+                kind: proxy.kind,
+                thickness,
+            });
+        }
+    }
+    let total_faces = terrain_faces
+        .checked_add(records.len() as u64)
+        .ok_or(AccelError::HitAttributeOverflow)?;
+    Ok((entries, records, total_faces))
+}
+
 /// Upload one TLAS slot's hit-attribute snapshot (record stream + instance table).
+///
+/// Terrain instances keep their decoded face records in sorted `RtKey` order. Dynamic proxy cube
+/// instances (`proxies`, main TLAS only, already in the same order as the instance descriptors
+/// that follow the terrain instances) each append six [`ProxyFaceRecord`]s after the terrain
+/// stream and get an instance-table entry tagged with
+/// [`crate::hit_attributes::HIT_ATTRIBUTE_PROXY_INSTANCE_TAG`]. The table is the shader's
+/// `InstanceID + 1 -> (first_face, face_count)` map, so extending it with the proxy entries is
+/// what makes the shader's main-instance count cover the proxy instances.
 fn upload_tlas_hit_attributes(
     device: &Device,
     slot: &mut TlasSlot,
     pending: &mut Vec<PendingFree>,
     tlas_serial: u64,
     entries: &[(RtKey, u64)],
+    proxies: &[EntityProxy],
     gpu: &HashMap<RtKey, GpuSection>,
 ) -> Result<u64, AccelError> {
     let attribute_sets: Vec<Option<Arc<HitAttributeSet>>> = entries
         .iter()
         .map(|(key, _)| gpu.get(key).and_then(|section| section.attributes.clone()))
         .collect();
-    let (instance_table, total_faces) = build_hit_attribute_table(&attribute_sets)?;
+    let (mut instance_table, terrain_faces) = build_hit_attribute_table(&attribute_sets)?;
+    // Append one proxy instance entry + six face records per captured proxy box. `terrain_faces`
+    // is the record offset where the proxy records start.
+    let (proxy_entries, proxy_records, total_faces) =
+        build_proxy_attribute_payload(proxies, terrain_faces)?;
+    instance_table.extend(proxy_entries);
     let total_bytes = total_faces
         .checked_mul(HIT_ATTRIBUTE_RECORD_BYTES as u64)
         .ok_or(AccelError::HitAttributeOverflow)?;
@@ -1545,6 +2084,10 @@ fn upload_tlas_hit_attributes(
                 let end = offset + set.byte_len();
                 set.write_bytes(&mut out[offset..end]);
                 offset = end;
+            }
+            for record in &proxy_records {
+                record.encode(&mut out[offset..offset + HIT_ATTRIBUTE_RECORD_BYTES]);
+                offset += HIT_ATTRIBUTE_RECORD_BYTES;
             }
             debug_assert_eq!(offset, out.len());
         }
@@ -1586,30 +2129,92 @@ fn write_indices(bytes: &mut [u8], indices: &[u32]) {
     }
 }
 
-/// One `D3D12_RAYTRACING_INSTANCE_DESC` per `(instance_id, world_origin, blas_address, hit_group)`.
+/// One TLAS instance descriptor: instance ID, row-major 3x4 affine transform, BLAS address and
+/// `InstanceContributionToHitGroupIndex`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TlasInstanceDesc {
+    /// Explicit `InstanceID()` (24-bit field). Terrain keeps its sorted index; dynamic proxy
+    /// cubes follow the terrain instances so the hit-attribute instance table lines up.
+    pub instance_id: u32,
+    /// Row-major 3x4 affine transform: translation in columns `[0][3]`, `[1][3]`, `[2][3]`.
+    pub transform: [f32; 12],
+    /// BLAS GPU virtual address.
+    pub address: u64,
+    /// SBT hit-group record selected through `InstanceContributionToHitGroupIndex`.
+    pub hit_group: u32,
+}
+
+/// Translation-only identity-rotation transform for a terrain section origin.
+#[must_use]
+pub const fn identity_instance_transform(origin: [f32; 3]) -> [f32; 12] {
+    [
+        1.0, 0.0, 0.0, origin[0], //
+        0.0, 1.0, 0.0, origin[1], //
+        0.0, 0.0, 1.0, origin[2],
+    ]
+}
+
+/// Scale+translate transform mapping the shared unit cube `[0, 1]^3` (see [`CUBE_VERTICES`])
+/// onto the world AABB `[min, max]`: row-major `sx,0,0,min.x / 0,sy,0,min.y / 0,0,sz,min.z`.
+///
+/// No rotation is involved, so the six cube-face normals in
+/// [`crate::hit_attributes::HIT_ATTRIBUTE_PROXY_FACE_NORMALS`] are also the world-space normals of
+/// the proxy box faces.
+#[must_use]
+pub const fn cube_instance_transform(min: [f32; 3], max: [f32; 3]) -> [f32; 12] {
+    [
+        max[0] - min[0],
+        0.0,
+        0.0,
+        min[0],
+        0.0,
+        max[1] - min[1],
+        0.0,
+        min[1],
+        0.0,
+        0.0,
+        max[2] - min[2],
+        min[2],
+    ]
+}
+
+/// Write a translated-identity instance descriptor per `(instance_id, world_origin, address,
+/// hit_group)` tuple (the terrain form used by the existing tests and water TLAS).
+fn write_instance_descs(bytes: &mut [u8], entries: &[(u32, [f32; 3], u64, u32)]) {
+    debug_assert_eq!(bytes.len(), entries.len() * INSTANCE_DESC_BYTES);
+    let transformed: Vec<TlasInstanceDesc> = entries
+        .iter()
+        .map(
+            |(instance_id, origin, address, hit_group)| TlasInstanceDesc {
+                instance_id: *instance_id,
+                transform: identity_instance_transform(*origin),
+                address: *address,
+                hit_group: *hit_group,
+            },
+        )
+        .collect();
+    write_instance_descs_transformed(bytes, &transformed);
+}
+
+/// One `D3D12_RAYTRACING_INSTANCE_DESC` per [`TlasInstanceDesc`].
 ///
 /// The 3x4 transform is row-major with the translation in `[0][3]`, `[1][3]`, `[2][3]`; the two
 /// bitfield words are `InstanceID:24 | InstanceMask:8` and
 /// `InstanceContributionToHitGroupIndex:24 | Flags:8`. Culling is disabled because Minecraft's
 /// winding is not DXR's front-face convention (`dx12_rt_scene.cpp:1706-1707`).
-fn write_instance_descs(bytes: &mut [u8], entries: &[(u32, [f32; 3], u64, u32)]) {
+fn write_instance_descs_transformed(bytes: &mut [u8], entries: &[TlasInstanceDesc]) {
     debug_assert_eq!(bytes.len(), entries.len() * INSTANCE_DESC_BYTES);
-    for (instance, (instance_id, origin, address, hit_group)) in entries.iter().enumerate() {
+    for (instance, entry) in entries.iter().enumerate() {
         let base = instance * INSTANCE_DESC_BYTES;
-        let transform = [
-            1.0f32, 0.0, 0.0, origin[0], //
-            0.0, 1.0, 0.0, origin[1], //
-            0.0, 0.0, 1.0, origin[2],
-        ];
-        for (index, value) in transform.iter().enumerate() {
+        for (index, value) in entry.transform.iter().enumerate() {
             let offset = base + index * 4;
             bytes[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
         }
-        let word1 = (instance_id & 0x00FF_FFFF) | (0xFF << 24);
-        let word2 = (hit_group & 0x00FF_FFFF) | (INSTANCE_FLAG_CULL_DISABLE << 24);
+        let word1 = (entry.instance_id & 0x00FF_FFFF) | (0xFF << 24);
+        let word2 = (entry.hit_group & 0x00FF_FFFF) | (INSTANCE_FLAG_CULL_DISABLE << 24);
         bytes[base + 48..base + 52].copy_from_slice(&word1.to_le_bytes());
         bytes[base + 52..base + 56].copy_from_slice(&word2.to_le_bytes());
-        bytes[base + 56..base + 64].copy_from_slice(&address.to_le_bytes());
+        bytes[base + 56..base + 64].copy_from_slice(&entry.address.to_le_bytes());
     }
 }
 
@@ -1663,11 +2268,18 @@ const _: () = {
     assert!(FACE_STRIDE == 32);
     assert!(BLAS_BUILDS_PER_FRAME == 24);
     assert!(TLAS_SLOTS == 4);
+    assert!(ENTITY_PROXY_CAPACITY as u32 == crate::rtpso::ENTITY_BOX_CAPACITY);
+    assert!(ENTITY_PROXY_FLOATS as u32 == crate::rtpso::ENTITY_BOX_FLOATS);
+    assert!(CUBE_FACES as usize == HIT_ATTRIBUTE_PROXY_FACE_NORMALS.len());
+    assert!(CUBE_FACES as usize * 4 == CUBE_VERTICES.len());
+    assert!(CUBE_TRIANGLES as usize * 3 == CUBE_INDICES.len());
+    assert!(CUBE_TRIANGLES == CUBE_FACES * 2);
 };
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::hit_attributes::HIT_ATTRIBUTE_PROXY_INSTANCE_TAG;
 
     #[test]
     fn retire_gate_requires_every_submitted_fence_and_a_newer_tlas() {
@@ -2053,5 +2665,508 @@ mod tests {
             index_count: 3,
             index32: false,
         }
+    }
+
+    /// One 16-float entity-box capture record in the Java/native layout:
+    /// `(min.xyz, kind)`, `(max.xyz, 0)`, `(rgb, emission)`, `(prevCentre.xyz, hasPrev)`.
+    fn box_record(
+        min: [f32; 3],
+        max: [f32; 3],
+        kind: f32,
+        color: [f32; 3],
+        emission: f32,
+        previous: [f32; 4],
+    ) -> [f32; 16] {
+        [
+            min[0],
+            min[1],
+            min[2],
+            kind,
+            max[0],
+            max[1],
+            max[2],
+            0.0,
+            color[0],
+            color[1],
+            color[2],
+            emission,
+            previous[0],
+            previous[1],
+            previous[2],
+            previous[3],
+        ]
+    }
+
+    fn flat(records: &[[f32; 16]]) -> Vec<f32> {
+        records.iter().flatten().copied().collect()
+    }
+
+    fn sample_box() -> [f32; 16] {
+        box_record(
+            [6.0, 5.0, 8.0],
+            [7.0, 6.0, 9.0],
+            ENTITY_PROXY_KIND_PARTICLE as f32,
+            [0.10, 0.20, 1.00],
+            0.10,
+            [0.0; 4],
+        )
+    }
+
+    #[test]
+    fn entity_proxy_records_parse_only_valid_boxes_and_clamp_the_payload() {
+        let proxy = EntityProxy::from_record(&sample_box()).expect("valid proxy box");
+        assert_eq!(proxy.min, [6.0, 5.0, 8.0]);
+        assert_eq!(proxy.max, [7.0, 6.0, 9.0]);
+        assert_eq!(proxy.extents(), [1.0, 1.0, 1.0]);
+        assert_eq!(proxy.thickness(), 1.0);
+        assert_eq!(proxy.kind, ENTITY_PROXY_KIND_PARTICLE);
+        assert_eq!(proxy.color, [0.10, 0.20, 1.00]);
+        assert_eq!(proxy.emission, 0.10);
+
+        // Short records, non-finite bounds, inverted and zero-extent boxes are rejected so no
+        // degenerate instance is ever built.
+        assert!(EntityProxy::from_record(&[0.0; 15]).is_none());
+        let mut non_finite = sample_box();
+        non_finite[0] = f32::NAN;
+        assert!(EntityProxy::from_record(&non_finite).is_none());
+        let mut nan_max = sample_box();
+        nan_max[5] = f32::INFINITY;
+        assert!(EntityProxy::from_record(&nan_max).is_none());
+        let inverted = box_record(
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 1.0],
+            0.0,
+            [1.0; 3],
+            0.0,
+            [0.0; 4],
+        );
+        assert!(EntityProxy::from_record(&inverted).is_none());
+        let degenerate = box_record(
+            [1.0, 0.0, 0.0],
+            [1.0, 1.0, 1.0],
+            0.0,
+            [1.0; 3],
+            0.0,
+            [0.0; 4],
+        );
+        assert!(EntityProxy::from_record(&degenerate).is_none());
+
+        // Kind, colour and emission are sanitized: kind clamps to the known range, colour to
+        // [0, 1], emission to a finite non-negative value; a non-finite kind falls back to entity.
+        let wild = box_record(
+            [-1.0, -2.0, -3.0],
+            [4.0, 5.0, 6.0],
+            99.0,
+            [-0.5, 2.0, 0.5],
+            1.0e9,
+            [0.0; 4],
+        );
+        let clamped = EntityProxy::from_record(&wild).expect("clamped proxy");
+        assert_eq!(clamped.kind, ENTITY_PROXY_KIND_MAX);
+        assert_eq!(clamped.color, [0.0, 1.0, 0.5]);
+        assert_eq!(clamped.emission, 64.0);
+        assert_eq!(clamped.thickness(), 5.0);
+        let mut bad_kind = sample_box();
+        bad_kind[3] = f32::NAN;
+        bad_kind[11] = f32::NAN;
+        let fallback = EntityProxy::from_record(&bad_kind).expect("fallback proxy");
+        assert_eq!(fallback.kind, ENTITY_PROXY_KIND_ENTITY);
+        assert_eq!(fallback.emission, 0.0);
+
+        // The flat parser caps at 32 boxes and preserves order, dropping invalid records.
+        let mut records: Vec<[f32; 16]> = (0..40)
+            .map(|index| {
+                let x = index as f32;
+                box_record(
+                    [x, 0.0, 0.0],
+                    [x + 0.5, 1.0, 1.0],
+                    0.0,
+                    [1.0; 3],
+                    0.0,
+                    [0.0; 4],
+                )
+            })
+            .collect();
+        records[1] = [f32::NAN; 16];
+        let parsed = parse_entity_proxies(&flat(&records));
+        assert_eq!(parsed.len(), ENTITY_PROXY_CAPACITY - 1);
+        assert_eq!(parsed[0].min[0], 0.0);
+        assert_eq!(
+            parsed[1].min[0], 2.0,
+            "the invalid record at index 1 is dropped"
+        );
+        assert_eq!(parsed.last().expect("last").min[0], 31.0);
+    }
+
+    #[test]
+    fn cube_instance_transform_maps_the_unit_cube_onto_the_proxy_aabb() {
+        let min = [-1.0f32, 2.0, 3.0];
+        let max = [1.0, 4.0, 7.0];
+        let transform = cube_instance_transform(min, max);
+        assert_eq!(
+            transform,
+            [2.0, 0.0, 0.0, -1.0, 0.0, 2.0, 0.0, 2.0, 0.0, 0.0, 4.0, 3.0]
+        );
+        let map = |point: [f32; 3]| {
+            [
+                transform[0] * point[0]
+                    + transform[1] * point[1]
+                    + transform[2] * point[2]
+                    + transform[3],
+                transform[4] * point[0]
+                    + transform[5] * point[1]
+                    + transform[6] * point[2]
+                    + transform[7],
+                transform[8] * point[0]
+                    + transform[9] * point[1]
+                    + transform[10] * point[2]
+                    + transform[11],
+            ]
+        };
+        // The eight corners of the unit cube map exactly onto the eight AABB corners.
+        let mut corners = Vec::new();
+        for x in [0.0f32, 1.0] {
+            for y in [0.0f32, 1.0] {
+                for z in [0.0f32, 1.0] {
+                    corners.push(map([x, y, z]));
+                }
+            }
+        }
+        for corner in &corners {
+            assert!(corner[0] == min[0] || corner[0] == max[0]);
+            assert!(corner[1] == min[1] || corner[1] == max[1]);
+            assert!(corner[2] == min[2] || corner[2] == max[2]);
+        }
+        for (axis, extent) in [2.0f32, 2.0, 4.0].into_iter().enumerate() {
+            let lo = corners.iter().map(|c| c[axis]).fold(f32::MAX, f32::min);
+            let hi = corners.iter().map(|c| c[axis]).fold(f32::MIN, f32::max);
+            assert_eq!((lo, hi), (min[axis], min[axis] + extent));
+        }
+        // No rotation: the linear part is diagonal, so the six cube-face normals stay world-axis.
+        for (index, value) in transform.iter().enumerate() {
+            let row = index / 4;
+            let column = index % 4;
+            if column < 3 && row != column {
+                assert_eq!(*value, 0.0, "transform[{index}] must be zero (no rotation)");
+            }
+        }
+        assert_eq!(
+            identity_instance_transform([16.0, 32.0, 48.0]),
+            [
+                1.0, 0.0, 0.0, 16.0, 0.0, 1.0, 0.0, 32.0, 0.0, 0.0, 1.0, 48.0
+            ]
+        );
+    }
+
+    #[test]
+    fn cube_mesh_is_twelve_unit_triangles_with_six_quad_faces() {
+        assert_eq!(CUBE_FACES, 6);
+        assert_eq!(CUBE_TRIANGLES, 12);
+        assert_eq!(CUBE_VERTICES.len(), 24);
+        assert_eq!(CUBE_INDICES.len(), 36);
+        for index in CUBE_INDICES {
+            assert!((index as usize) < CUBE_VERTICES.len());
+        }
+        for vertex in CUBE_VERTICES {
+            for axis in vertex {
+                assert!(axis == 0.0 || axis == 1.0, "unit cube corner");
+            }
+        }
+        // Each face is one of the six axis-aligned planes, in HIT_ATTRIBUTE_PROXY_FACE_NORMALS
+        // order (-X, +X, -Y, +Y, -Z, +Z): the face's four corners share the plane coordinate.
+        for (face, normal) in HIT_ATTRIBUTE_PROXY_FACE_NORMALS.iter().enumerate() {
+            let axis = normal.iter().position(|value| *value != 0.0).expect("axis");
+            let plane = if normal[axis] > 0.0 { 1.0 } else { 0.0 };
+            for corner in 0..4 {
+                let vertex = CUBE_VERTICES[face * 4 + corner];
+                assert_eq!(
+                    vertex[axis], plane,
+                    "face {face} corner {corner} on its plane"
+                );
+            }
+            // The two triangles of the quad reference corners [0,1,2] and [2,3,0].
+            let vertex_base = (face * 4) as u32;
+            let expected = [
+                vertex_base,
+                vertex_base + 1,
+                vertex_base + 2,
+                vertex_base + 2,
+                vertex_base + 3,
+                vertex_base,
+            ];
+            assert_eq!(&CUBE_INDICES[face * 6..face * 6 + 6], &expected);
+        }
+    }
+
+    #[test]
+    fn tlased_proxy_instances_follow_terrain_with_the_solid_hit_group_and_contiguous_ids() {
+        // Terrain descriptors keep the existing per-key hit group; proxy cubes select the SOLID
+        // opaque hit group (SBT contribution 0: ClosestHit only, no cutout AnyHit).
+        let solid = RtKey::new(1, crate::scene::LAYER_SOLID);
+        let cutout = RtKey::new(2, crate::scene::LAYER_CUTOUT);
+        assert_eq!(HIT_GROUP_OPAQUE, 0);
+        assert_eq!(HIT_GROUP_CUTOUT, 1);
+        assert_eq!(crate::dxr::rtpso::PATH_TRACE_HIT_GROUP_RECORDS, 2);
+        assert_eq!(hit_group_for_key(solid), HIT_GROUP_OPAQUE);
+        assert_eq!(hit_group_for_key(cutout), HIT_GROUP_CUTOUT);
+
+        let descriptors = [
+            TlasInstanceDesc {
+                instance_id: 0,
+                transform: identity_instance_transform([16.0, 0.0, 0.0]),
+                address: 0x1000,
+                hit_group: hit_group_for_key(solid),
+            },
+            TlasInstanceDesc {
+                instance_id: 1,
+                transform: identity_instance_transform([32.0, 0.0, 0.0]),
+                address: 0x2000,
+                hit_group: hit_group_for_key(cutout),
+            },
+            TlasInstanceDesc {
+                instance_id: 2,
+                transform: cube_instance_transform([6.0, 5.0, 8.0], [7.0, 6.0, 9.0]),
+                address: 0x9000,
+                hit_group: HIT_GROUP_OPAQUE,
+            },
+            TlasInstanceDesc {
+                instance_id: 3,
+                transform: cube_instance_transform([0.0, 0.0, 0.0], [2.0, 1.0, 4.0]),
+                address: 0x9000,
+                hit_group: HIT_GROUP_OPAQUE,
+            },
+        ];
+        let mut bytes = vec![0u8; descriptors.len() * INSTANCE_DESC_BYTES];
+        write_instance_descs_transformed(&mut bytes, &descriptors);
+        let f32_at = |offset: usize| {
+            f32::from_le_bytes(bytes[offset..offset + 4].try_into().expect("4 bytes"))
+        };
+        let u32_at = |offset: usize| {
+            u32::from_le_bytes(bytes[offset..offset + 4].try_into().expect("4 bytes"))
+        };
+        let u64_at = |offset: usize| {
+            u64::from_le_bytes(bytes[offset..offset + 8].try_into().expect("8 bytes"))
+        };
+        for (slot, descriptor) in descriptors.iter().enumerate() {
+            let base = slot * INSTANCE_DESC_BYTES;
+            for (index, value) in descriptor.transform.iter().enumerate() {
+                assert_eq!(
+                    f32_at(base + index * 4),
+                    *value,
+                    "slot {slot} transform {index}"
+                );
+            }
+            assert_eq!(u32_at(base + 48) & 0x00FF_FFFF, descriptor.instance_id);
+            assert_eq!(u32_at(base + 48) >> 24, 0xFF, "instance mask");
+            assert_eq!(u32_at(base + 52) & 0x00FF_FFFF, descriptor.hit_group);
+            assert_eq!(u32_at(base + 52) >> 24, INSTANCE_FLAG_CULL_DISABLE);
+            assert_eq!(u64_at(base + 56), descriptor.address);
+        }
+        // Proxy instances: scale+translate transform, the shared cube BLAS address and the
+        // opaque SBT contribution (0) — never the cutout group.
+        for slot in 2..4 {
+            let base = slot * INSTANCE_DESC_BYTES;
+            assert_eq!(u32_at(base + 52) & 0x00FF_FFFF, HIT_GROUP_OPAQUE);
+            assert_eq!(u64_at(base + 56), 0x9000);
+            let sx = f32_at(base);
+            let sy = f32_at(base + 20);
+            let sz = f32_at(base + 40);
+            assert!(sx > 0.0 && sy > 0.0 && sz > 0.0);
+            assert_eq!(f32_at(base + 4), 0.0);
+            assert_eq!(f32_at(base + 16), 0.0);
+        }
+        assert_eq!(f32_at(2 * INSTANCE_DESC_BYTES + 12), 6.0);
+        assert_eq!(f32_at(3 * INSTANCE_DESC_BYTES + 12), 0.0);
+        assert_eq!(f32_at(3 * INSTANCE_DESC_BYTES + 40), 4.0);
+    }
+
+    #[test]
+    fn proxy_hit_attribute_payload_maps_each_instance_to_six_tagged_face_records() {
+        // Two proxies after 29 terrain faces: records [29..35) and [35..41); the instance table
+        // entries carry the proxy tag so the shader classifies the hits as proxies, and each face
+        // record carries colour/emission/kind/thickness plus the matching cube face normal.
+        let first = EntityProxy::from_record(&sample_box()).expect("first proxy");
+        let second = EntityProxy::from_record(&box_record(
+            [-2.0, 0.0, 4.0],
+            [0.0, 3.0, 5.0],
+            ENTITY_PROXY_KIND_ITEM as f32,
+            [0.80, 0.72, 0.46],
+            0.0,
+            [0.0; 4],
+        ))
+        .expect("second proxy");
+        let (entries, records, total) =
+            build_proxy_attribute_payload(&[first, second], 29).expect("payload");
+        assert_eq!(total, 29 + 2 * 6);
+        assert_eq!(entries.len(), 2);
+        assert_eq!(records.len(), 12);
+        assert_eq!(entries[0].first_face, 29);
+        assert_eq!(entries[0].face_count, 6);
+        assert_eq!(entries[0].reserved, [HIT_ATTRIBUTE_PROXY_INSTANCE_TAG, 0]);
+        assert!(entries[0].is_proxy());
+        assert_eq!(entries[1].first_face, 35);
+        assert_eq!(entries[1].face_count, 6);
+        assert_eq!(entries[1].reserved, [HIT_ATTRIBUTE_PROXY_INSTANCE_TAG, 1]);
+        for (index, record) in records.iter().enumerate() {
+            let box_index = index / 6;
+            let face = index % 6;
+            let proxy = [first, second][box_index];
+            assert_eq!(record.color, proxy.color);
+            assert_eq!(record.emission, proxy.emission);
+            assert_eq!(record.kind, proxy.kind);
+            assert_eq!(record.thickness, proxy.thickness());
+            assert_eq!(record.normal, HIT_ATTRIBUTE_PROXY_FACE_NORMALS[face]);
+        }
+        // Encoding each record yields the exact 112 B layout the shader reads; the six face
+        // records of one proxy differ only in the normal row's xyz words.
+        let mut encoded: Vec<u8> = Vec::new();
+        for record in &records[..6] {
+            let mut bytes = [0u8; HIT_ATTRIBUTE_RECORD_BYTES];
+            record.encode(&mut bytes);
+            encoded.extend_from_slice(&bytes);
+        }
+        assert_eq!(encoded.len(), 6 * 112);
+        for face in 0..6 {
+            let base = face * 112;
+            let read = |offset: usize| {
+                f32::from_le_bytes(
+                    encoded[base + offset..base + offset + 4]
+                        .try_into()
+                        .unwrap(),
+                )
+            };
+            assert_eq!(read(0), first.thickness());
+            assert_eq!(read(80), first.color[0]);
+            assert_eq!(read(92), first.emission);
+            assert_eq!(read(108), first.kind as f32);
+            assert_eq!(
+                [read(96), read(100), read(104)],
+                HIT_ATTRIBUTE_PROXY_FACE_NORMALS[face]
+            );
+        }
+        // Empty proxy set: no extra entries, no records, total faces unchanged.
+        let (entries, records, total) =
+            build_proxy_attribute_payload(&[], 29).expect("empty payload");
+        assert!(entries.is_empty());
+        assert!(records.is_empty());
+        assert_eq!(total, 29);
+    }
+
+    #[test]
+    fn entity_proxy_revision_rebuild_dirty_and_expiry_are_change_driven() {
+        let mut scene = AccelScene::new();
+        assert_eq!(scene.entity_proxy_count(), 0);
+        assert_eq!(scene.entity_proxy_generation(), 0);
+        assert!(!scene.tlas_rebuild_pending());
+        assert!(
+            !scene.set_entity_proxies(&[], 0),
+            "empty -> empty is not a change"
+        );
+        assert!(!scene.tlas_rebuild_pending());
+
+        let one = flat(&[sample_box()]);
+        assert!(scene.set_entity_proxies(&one, 1), "first box is a change");
+        assert_eq!(scene.entity_proxy_count(), 1);
+        assert_eq!(scene.entity_proxy_generation(), 1);
+        assert!(
+            scene.tlas_rebuild_pending(),
+            "a geometry change arms the TLAS rebuild"
+        );
+        assert_eq!(scene.entity_upload_revision(), 1);
+
+        // Simulate a completed TLAS rebuild: the dirty flag clears, then repeated keep-alive
+        // uploads with the same revision stay clean (no parse, no rebuild).
+        scene.tlas_dirty = false;
+        assert!(!scene.set_entity_proxies(&one, 1));
+        assert!(!scene.tlas_rebuild_pending());
+        assert_eq!(scene.entity_proxy_generation(), 1);
+
+        // A new revision that only changes word3 (previous AABB centre / valid flag) parses to an
+        // identical proxy set: no rebuild is armed, but the revision is recorded.
+        let mut moved_metadata = sample_box();
+        moved_metadata[12] = 6.5;
+        moved_metadata[13] = 5.5;
+        moved_metadata[14] = 8.5;
+        moved_metadata[15] = 1.0;
+        assert!(!scene.set_entity_proxies(&flat(&[moved_metadata]), 2));
+        assert_eq!(scene.entity_upload_revision(), 2);
+        assert!(!scene.tlas_rebuild_pending());
+        assert_eq!(scene.entity_proxy_generation(), 1);
+
+        // A real bounds change under a new revision replaces the proxy set and arms the rebuild.
+        let moved = box_record(
+            [6.0, 5.0, 8.0],
+            [7.0, 6.5, 9.0],
+            ENTITY_PROXY_KIND_PARTICLE as f32,
+            [0.10, 0.20, 1.00],
+            0.10,
+            [0.0; 4],
+        );
+        assert!(scene.set_entity_proxies(&flat(&[moved]), 3));
+        assert_eq!(scene.entity_proxy_generation(), 2);
+        assert!(scene.tlas_rebuild_pending());
+        assert_eq!(scene.entity_proxies()[0].max[1], 6.5);
+
+        // A colour-only change also changes the shader payload of the TLAS slot snapshot, so it
+        // must arm a rebuild.
+        scene.tlas_dirty = false;
+        let recoloured = box_record(
+            [6.0, 5.0, 8.0],
+            [7.0, 6.5, 9.0],
+            ENTITY_PROXY_KIND_PARTICLE as f32,
+            [0.90, 0.20, 0.10],
+            0.10,
+            [0.0; 4],
+        );
+        assert!(scene.set_entity_proxies(&flat(&[recoloured]), 4));
+        assert!(scene.tlas_rebuild_pending());
+        assert_eq!(scene.entity_proxy_generation(), 3);
+        scene.tlas_dirty = false;
+
+        // An empty upload under a new revision clears every proxy and arms one rebuild; repeating
+        // the empty upload with the same revision stays clean.
+        assert!(scene.set_entity_proxies(&[], 5));
+        assert_eq!(scene.entity_proxy_count(), 0);
+        assert_eq!(scene.entity_proxy_generation(), 4);
+        assert!(scene.tlas_rebuild_pending());
+        scene.tlas_dirty = false;
+        assert!(!scene.set_entity_proxies(&[], 5));
+        assert!(!scene.tlas_rebuild_pending());
+        assert_eq!(scene.entity_proxy_generation(), 4);
+
+        // Keep-alive age: with proxies retained, each build call ages them; a fresh upload resets
+        // the age; without one the boxes expire after ENTITY_PROXY_STALE_BUILDS builds and arm a
+        // rebuild that removes their instances from the main TLAS.
+        assert!(scene.set_entity_proxies(&one, 6));
+        assert_eq!(scene.entity_proxy_count(), 1);
+        scene.tlas_dirty = false;
+        for _ in 0..60 {
+            assert!(
+                !scene.age_entity_proxies(),
+                "still inside the keep-alive window"
+            );
+        }
+        // A repeated upload (same revision) is a keep-alive: it resets the age without a rebuild.
+        assert!(!scene.set_entity_proxies(&one, 6));
+        assert!(!scene.tlas_rebuild_pending());
+        for _ in 0..ENTITY_PROXY_STALE_BUILDS {
+            assert!(
+                !scene.age_entity_proxies(),
+                "still inside the keep-alive window"
+            );
+        }
+        assert_eq!(
+            scene.entity_proxy_count(),
+            1,
+            "not expired before the limit"
+        );
+        assert!(scene.age_entity_proxies(), "expires at the limit");
+        assert_eq!(scene.entity_proxy_count(), 0);
+        assert!(
+            scene.tlas_rebuild_pending(),
+            "expiry arms the removing rebuild"
+        );
+        assert_eq!(scene.entity_proxy_generation(), 6);
+        assert!(!scene.age_entity_proxies(), "nothing left to expire");
     }
 }

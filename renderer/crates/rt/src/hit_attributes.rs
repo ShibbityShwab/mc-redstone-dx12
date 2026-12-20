@@ -65,8 +65,8 @@
 //! |---|---|---|---|
 //! | 0 | `u32` | `first_face` | index of the instance's first 112 B record in the snapshot data buffer |
 //! | 4 | `u32` | `face_count` | number of records owned by this instance (`0` = no attributes; fallback) |
-//! | 8 | `u32` | reserved | zero |
-//! | 12 | `u32` | reserved | zero |
+//! | 8 | `u32` | reserved | zero for terrain; [`HIT_ATTRIBUTE_PROXY_INSTANCE_TAG`] for a proxy cube |
+//! | 12 | `u32` | reserved | zero for terrain; proxy box index for a proxy cube |
 //!
 //! Shader lookup: `record = first_face + (PrimitiveIndex() >> 1)` (guarded by `first_face +
 //! (primitive >> 1) < first_face + face_count`). Main and water TLASes have independent instance
@@ -77,6 +77,16 @@
 //! Every section decoded through [`crate::scene::RtScene`] has a sidecar (`Some`); an absent
 //! sidecar or a `face_count == 0` table entry is explicit ("attributes absent"), never fabricated
 //! from block averages. Consumers must keep the documented block-material fallback when absent.
+//!
+//! # Dynamic proxy cubes (P-021b)
+//!
+//! Scoped dynamic entity/particle boxes are instanced into the main TLAS as scaled/translated
+//! copies of one shared 12-triangle unit-cube BLAS (see [`crate::accel`]). Their instance-table
+//! entries set `reserved[0] = HIT_ATTRIBUTE_PROXY_INSTANCE_TAG`, `reserved[1]` = box index and
+//! `face_count = HIT_ATTRIBUTE_PROXY_FACE_COUNT` (6). Each proxy owns six [`ProxyFaceRecord`]s
+//! appended after the terrain record stream; the record keeps the same 112 B size but reuses the
+//! reserved fourth floats to carry the flat proxy payload (see [`ProxyFaceRecord::encode`] and the
+//! `Proxy` section of `rt_path_trace.hlsl`). Terrain records are unchanged.
 
 #![forbid(unsafe_code)]
 
@@ -111,6 +121,34 @@ pub const RECORD_NORMAL_OFFSET: usize = 96;
 
 /// Bytes in one instance-table entry (`first_face`, `face_count`, two reserved words).
 pub const HIT_ATTRIBUTE_INSTANCE_BYTES: usize = 16;
+
+/// `HitAttributeInstance::reserved[0]` tag marking a dynamic proxy cube instance (P-021b).
+///
+/// Dynamic entity/particle proxy cubes are instances of the shared unit-cube BLAS in the main
+/// TLAS and ride the same per-slot hit-attribute snapshot as terrain. Their instance-table entry
+/// carries this tag in `reserved[0]` (terrain entries keep 0) and the box index in `reserved[1]`,
+/// so the shader can tell a proxy hit from a terrain hit without another descriptor or root
+/// constant. The little-endian bytes spell ASCII `PRXY` (`0x59, 0x58, 0x52, 0x50`) and the value
+/// is mirrored by `RT_PATH_PROXY_INSTANCE_TAG` in `rt_path_trace.hlsl` (pinned by a CPU
+/// source-contract test).
+pub const HIT_ATTRIBUTE_PROXY_INSTANCE_TAG: u32 = 0x5958_5250;
+
+/// Face records owned by one proxy cube instance: one per cube face. The shared unit-cube BLAS is
+/// six quads (twelve triangles) expanded exactly like terrain quads, so `PrimitiveIndex() >> 1`
+/// selects one of these six records.
+pub const HIT_ATTRIBUTE_PROXY_FACE_COUNT: u32 = 6;
+
+/// World-axis geometric normal of each proxy cube face, in cube BLAS face order:
+/// `-X, +X, -Y, +Y, -Z, +Z` (see `accel::CUBE_VERTICES` / `CUBE_INDICES`). A proxy instance only
+/// scales and translates the unit cube (never rotates it), so these stay world-space normals.
+pub const HIT_ATTRIBUTE_PROXY_FACE_NORMALS: [[f32; 3]; HIT_ATTRIBUTE_PROXY_FACE_COUNT as usize] = [
+    [-1.0, 0.0, 0.0],
+    [1.0, 0.0, 0.0],
+    [0.0, -1.0, 0.0],
+    [0.0, 1.0, 0.0],
+    [0.0, 0.0, -1.0],
+    [0.0, 0.0, 1.0],
+];
 
 /// [`HIT_ATTRIBUTE_INSTANCE_BYTES`] as the `u64` used by GPU buffer views.
 pub const HIT_ATTRIBUTE_INSTANCE_BYTES_U64: u64 = HIT_ATTRIBUTE_INSTANCE_BYTES as u64;
@@ -459,6 +497,26 @@ impl HitAttributeInstance {
         }
     }
 
+    /// An entry for a dynamic proxy cube instance whose six face records start at `first_face`.
+    ///
+    /// `reserved[0]` carries [`HIT_ATTRIBUTE_PROXY_INSTANCE_TAG`] (so the shader's
+    /// `SampleHitAttributes` can mark the hit as a proxy) and `reserved[1]` the proxy's box index
+    /// inside the captured frame (diagnostic only; the shader does not read it).
+    #[must_use]
+    pub const fn proxy(first_face: u32, box_index: u32) -> Self {
+        Self {
+            first_face,
+            face_count: HIT_ATTRIBUTE_PROXY_FACE_COUNT,
+            reserved: [HIT_ATTRIBUTE_PROXY_INSTANCE_TAG, box_index],
+        }
+    }
+
+    /// Whether this entry belongs to a dynamic proxy cube instance.
+    #[must_use]
+    pub const fn is_proxy(&self) -> bool {
+        self.reserved[0] == HIT_ATTRIBUTE_PROXY_INSTANCE_TAG
+    }
+
     /// Write this entry as one 16 B little-endian record.
     pub fn encode(&self, out: &mut [u8]) {
         assert!(
@@ -487,6 +545,65 @@ pub fn encode_instance_table(entries: &[HitAttributeInstance], out: &mut [u8]) {
     for (index, entry) in entries.iter().enumerate() {
         let start = index * HIT_ATTRIBUTE_INSTANCE_BYTES;
         entry.encode(&mut out[start..start + HIT_ATTRIBUTE_INSTANCE_BYTES]);
+    }
+}
+
+/// One dynamic proxy cube face encoded in the 112 B hit-attribute record layout (P-021b).
+///
+/// The record keeps the terrain record size so the same `StructuredBuffer<HitAttributeRecord>`
+/// binding and `PrimitiveIndex() >> 1` face mapping serve both families. Proxy records reuse the
+/// reserved fourth floats of the `rgb` and `normal` rows and the unused `uv01` row for the flat
+/// proxy payload; `rt_path_trace.hlsl`'s `SampleHitAttributes` reads them only when the instance
+/// table entry carries [`HIT_ATTRIBUTE_PROXY_INSTANCE_TAG`]:
+///
+/// | Field | Bytes | Meaning |
+/// |---|---|---|
+/// | `uv01.x` | 0 | `thickness`: smallest AABB extent in world units (0 = unknown) |
+/// | `uv01.yzw`, `uv23` | 4..32 | zero |
+/// | `lightmap01`, `lightmap23` | 32..64 | `1.0` (keeps the generic attenuation at 1.0) |
+/// | `brightness` | 64..80 | `1.0` |
+/// | `rgb.xyz` | 80..92 | linear flat tint colour |
+/// | `rgb.w` | 92..96 | proxy emission (scaled x4 at shading, like LabPBR emissive) |
+/// | `normal.xyz` | 96..108 | world-axis cube face normal |
+/// | `normal.w` | 108..112 | proxy kind (`0` entity, `1` item, `2` particle) |
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ProxyFaceRecord {
+    /// Linear flat tint colour.
+    pub color: [f32; 3],
+    /// Scaled emission strength from the capture record (0 for entities/items).
+    pub emission: f32,
+    /// World-space cube face normal from [`HIT_ATTRIBUTE_PROXY_FACE_NORMALS`].
+    pub normal: [f32; 3],
+    /// Proxy kind from the capture record (`0` entity, `1` item, `2` particle).
+    pub kind: u32,
+    /// Smallest AABB extent in world units (carried as the proxy's thickness metadata).
+    pub thickness: f32,
+}
+
+impl ProxyFaceRecord {
+    /// Write this proxy face as one 112 B little-endian record (see the table above).
+    ///
+    /// `out` must hold at least [`HIT_ATTRIBUTE_RECORD_BYTES`] bytes; only that prefix is written.
+    pub fn encode(&self, out: &mut [u8]) {
+        assert!(
+            out.len() >= HIT_ATTRIBUTE_RECORD_BYTES,
+            "proxy hit attribute record needs {HIT_ATTRIBUTE_RECORD_BYTES} bytes, got {}",
+            out.len()
+        );
+        out[..HIT_ATTRIBUTE_RECORD_BYTES].fill(0);
+        write_f32(out, RECORD_UV01_OFFSET, self.thickness);
+        for corner in 0..CORNERS_PER_RECORD {
+            let light_offset = RECORD_LIGHTMAP01_OFFSET + corner * 8;
+            write_f32(out, light_offset, 1.0);
+            write_f32(out, light_offset + 4, 1.0);
+            write_f32(out, RECORD_BRIGHTNESS_OFFSET + corner * 4, 1.0);
+        }
+        for axis in 0..3 {
+            write_f32(out, RECORD_RGB_OFFSET + axis * 4, self.color[axis]);
+            write_f32(out, RECORD_NORMAL_OFFSET + axis * 4, self.normal[axis]);
+        }
+        write_f32(out, RECORD_RGB_OFFSET + 12, self.emission);
+        write_f32(out, RECORD_NORMAL_OFFSET + 12, self.kind as f32);
     }
 }
 
@@ -522,6 +639,9 @@ const _: () = {
     assert!(RECORD_NORMAL_OFFSET + 16 == HIT_ATTRIBUTE_RECORD_BYTES);
     assert!(CORNERS_PER_RECORD == 4);
     assert!(HIT_ATTRIBUTE_INSTANCE_BYTES == 16);
+    assert!(HIT_ATTRIBUTE_PROXY_INSTANCE_TAG == 0x5958_5250);
+    assert!(HIT_ATTRIBUTE_PROXY_FACE_COUNT == 6);
+    assert!(HIT_ATTRIBUTE_PROXY_FACE_COUNT as usize == HIT_ATTRIBUTE_PROXY_FACE_NORMALS.len());
     assert!(QUAD_INDICES[0] == 0 && QUAD_INDICES[1] == 1 && QUAD_INDICES[2] == 2);
     assert!(QUAD_INDICES[3] == 2 && QUAD_INDICES[4] == 3 && QUAD_INDICES[5] == 0);
 };
@@ -1026,5 +1146,77 @@ mod tests {
         scene.reset();
         assert!(scene.hit_attributes(other).is_none());
         assert!(scene.iter().all(|section| section.attributes.is_none()));
+    }
+
+    #[test]
+    fn proxy_face_record_encodes_the_flat_payload_in_the_112_byte_layout() {
+        let record = ProxyFaceRecord {
+            color: [0.10, 0.20, 1.00],
+            emission: 0.40,
+            normal: HIT_ATTRIBUTE_PROXY_FACE_NORMALS[3],
+            kind: 2,
+            thickness: 0.25,
+        };
+        let mut bytes = [0xAAu8; HIT_ATTRIBUTE_RECORD_BYTES + 8];
+        record.encode(&mut bytes);
+        assert_eq!(bytes.len(), 120);
+        assert!(
+            bytes[HIT_ATTRIBUTE_RECORD_BYTES..]
+                .iter()
+                .all(|byte| *byte == 0xAA)
+        );
+        // Thickness is carried in uv01.x; the rest of the uv rows are zero.
+        assert_eq!(f32_at(&bytes, RECORD_UV01_OFFSET), 0.25);
+        assert!(
+            bytes[4..RECORD_LIGHTMAP01_OFFSET]
+                .iter()
+                .all(|byte| *byte == 0)
+        );
+        // Light-map and brightness rows are 1.0 so the generic attenuation is exactly 1.
+        for offset in (RECORD_LIGHTMAP01_OFFSET..RECORD_RGB_OFFSET).step_by(4) {
+            assert_eq!(f32_at(&bytes, offset), 1.0, "offset {offset}");
+        }
+        // rgb.xyz = colour, rgb.w = emission; normal.xyz = face normal, normal.w = kind.
+        assert_eq!(f32_at(&bytes, RECORD_RGB_OFFSET), 0.10);
+        assert_eq!(f32_at(&bytes, RECORD_RGB_OFFSET + 4), 0.20);
+        assert_eq!(f32_at(&bytes, RECORD_RGB_OFFSET + 8), 1.00);
+        assert_eq!(f32_at(&bytes, RECORD_RGB_OFFSET + 12), 0.40);
+        assert_eq!(f32_at(&bytes, RECORD_NORMAL_OFFSET), 0.0);
+        assert_eq!(f32_at(&bytes, RECORD_NORMAL_OFFSET + 4), 1.0);
+        assert_eq!(f32_at(&bytes, RECORD_NORMAL_OFFSET + 8), 0.0);
+        assert_eq!(f32_at(&bytes, RECORD_NORMAL_OFFSET + 12), 2.0);
+        // Every cube face normal is a distinct unit axis vector.
+        for (face, normal) in HIT_ATTRIBUTE_PROXY_FACE_NORMALS.iter().enumerate() {
+            let length = normal.iter().map(|v| v * v).sum::<f32>();
+            assert!((length - 1.0).abs() < 1e-6);
+            for other in HIT_ATTRIBUTE_PROXY_FACE_NORMALS.iter().skip(face + 1) {
+                assert_ne!(normal, other);
+            }
+        }
+    }
+
+    #[test]
+    fn proxy_instance_entries_carry_the_tag_face_count_and_box_index() {
+        let entry = HitAttributeInstance::proxy(42, 7);
+        assert_eq!(entry.first_face, 42);
+        assert_eq!(entry.face_count, HIT_ATTRIBUTE_PROXY_FACE_COUNT);
+        assert_eq!(entry.reserved, [HIT_ATTRIBUTE_PROXY_INSTANCE_TAG, 7]);
+        assert!(entry.is_proxy());
+        // Terrain entries keep the zero reserved words and are never misread as proxies.
+        let terrain = HitAttributeInstance::new(0, 29);
+        assert!(!terrain.is_proxy());
+        assert_eq!(terrain.reserved, [0, 0]);
+        // The tag bytes spell ASCII "PRXY"; the HLSL constant spells the same value 0x59585250.
+        assert_eq!(&HIT_ATTRIBUTE_PROXY_INSTANCE_TAG.to_le_bytes(), b"PRXY");
+        let mut bytes = [0u8; HIT_ATTRIBUTE_INSTANCE_BYTES * 2];
+        encode_instance_table(&[terrain, entry], &mut bytes);
+        assert_eq!(u32_at(&bytes, 0), 0);
+        assert_eq!(u32_at(&bytes, 4), 29);
+        assert_eq!(u32_at(&bytes, 8), 0);
+        assert_eq!(u32_at(&bytes, 12), 0);
+        assert_eq!(u32_at(&bytes, 16), 42);
+        assert_eq!(u32_at(&bytes, 20), 6);
+        assert_eq!(u32_at(&bytes, 24), HIT_ATTRIBUTE_PROXY_INSTANCE_TAG);
+        assert_eq!(u32_at(&bytes, 28), 7);
     }
 }

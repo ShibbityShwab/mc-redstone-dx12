@@ -145,6 +145,16 @@ clean capture/live; no real LabPBR pack exists locally so per-texel shading is C
 only (ignored GPU probe compiled). Tests rt190/ffx140/native86/Java110, ABI 204/199/206 OK. Live
 client running max-quality all-on, config aligned. Next: real LabPBR pack A/B, real TLAS entity
 geometry, NRC guide agreement, factory smoke.
+**Goal round 9:** entity/particle proxies upgraded from analytic primary AABBs to real main-TLAS
+instances of a shared 12-tri unit-cube BLAS (5,820 B) with scale+translate AABB transforms, tagged
+proxy hit attributes (colour/emission/thickness/kind) and flat `ResolveProxySurface` shading;
+traced by primary/shadow/GI/reflection/transmission rays. Runtime `fleet-tlas-proxies` (DLL
+`63eaad33c7497d70`): proxies=32, terrainInstances=1234, totalInstances=1266, proxyTris=384,
+pathTrace=747/752, nrcPath=747/747, 34.6 fps, masks 1.0, clean capture/live; still AABB proxy cubes
+(no skinned/block-entity/item meshes or textured quads), rebuild cost unmeasured. Also live-validated
+provider overrides: RR stability-bias=0.74 applied 1/1 OK and FSR4 reactiveness-scale=390000 applied
+1/1 OK (`fleet-tuning-live`, 37.0 fps); overrides removed for default live. Tests redstone-rt 199,
+Java 110, Rust workspace green. Live max-quality client running defaults, config aligned.
 Default-hybrid no-regression: after pinning LOD off in the bench shipped-profile, a focused
 direct smoke measured 103.9 fps (p50 9.44 ms, p99 12.64 ms, windowFocused=true, masks within ~1.5%).
 Automated factory smoke rows were marked `windowFocused=false` by the new telemetry and were
