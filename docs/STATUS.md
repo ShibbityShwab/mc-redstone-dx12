@@ -323,6 +323,13 @@ DLL13cf6344 + padded jar): moderate 24.4fps/masks1.0/gpuFrame34.62ms/0 anomalies
 no obvious ghost trails; BENCH PASS. Final live fleet-round27-live vanilla 29.6fps masks1.0 clean,
 config aligned. Goal still active: smoke fps gate failing, realistic LabPBR look-dev, NRC A/B,
 real skinned meshes and world-pass timing remain open.
+**Goal round 28 — valid non-emissive LabPBR material evidence:** after the padded-UV fix,
+`fleet-emission-fixed-off` (mild synthetic pack `_s=(120,128,0,0)` + `_n` bump, non-emissive) vs
+vanilla `fleet-round26-timing` same pose/build family: full mean abs1.193/255,p50 1,p95 5,p99 11,
+max130,22.8% pixels>2; wall mean abs1.024 (p99 7; means65.63 vs65.83); grass2.331 (p99 13; means
+94.66 vs94.31); sky0.72 (means209.60 vs209.55). Local roughness/normal modulation genuine, no
+brightness shift; synthetic all-block palette only, realistic look-dev open. No code/relaunch this
+round; round27 live client remains running final build, max-quality all-on, config aligned.
 Default-hybrid no-regression: after pinning LOD off in the bench shipped-profile, a focused
 direct smoke measured 103.9 fps (p50 9.44 ms, p99 12.64 ms, windowFocused=true, masks within ~1.5%).
 Automated factory smoke rows were marked `windowFocused=false` by the new telemetry and were

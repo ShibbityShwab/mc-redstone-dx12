@@ -1160,6 +1160,31 @@ running max-quality all-on with config aligned.
   **1.0000**, clean live [evidence/fleet-round27-live-20261221.webp](evidence/fleet-round27-live-20261221.webp);
   client running max-quality all-on, config aligned, DLL `13cf6344…` + padded-UV jar.
 
+## Goal round 28 — non-emissive LabPBR pack now shows genuine material modulation vs vanilla
+
+With the padded-UV loader fix in place, the already-captured **non-emissive** synthetic pack
+(`_s=(120,128,0,0)` — smoother than neutral: roughness≈0.28 vs neutral≈0.70, dielectric F0, no
+metal/emission — plus a mild `_n` bump) can be compared against the vanilla capture from the same
+max-quality-smoke pose on the same final build family (`fleet-emission-fixed-off` vs
+`fleet-round26-timing`, both 2560×1440):
+
+- full-image mean absolute diff **1.193/255**, p50 1, p95 5, p99 11, max 130, **22.8% pixels >2**;
+- wall region mean abs 1.024 (p99 7; mean **65.63** pack vs **65.83** vanilla);
+- grass region mean abs **2.331** (p99 13; mean 94.66 pack vs 94.31 vanilla);
+- sky mean abs 0.72 (p99 4; mean 209.60 vs 209.55 essentially unchanged).
+
+This is the first clean, non-blown-out evidence that the per-texel LabPBR maps genuinely affect the
+rendered path output without a global brightness shift: local specular/roughness/normal changes
+concentrated on lit terrain (grass/leaves strongest), sky unchanged, means stable. It corroborates
+round 25's emissive A=0→100 result and replaces the previously retracted synthetic-pack claims with
+valid post-fix evidence. Captures:
+[mild pack](evidence/fleet-labpbr-mild-20261221.png),
+[vanilla baseline](evidence/fleet-labpbr-mild-vanilla-baseline-20261221.png).
+
+No new code or live relaunch this round; round-27 live client remains running on the final build,
+max-quality all-on, config aligned. Caveat: this is still a synthetic all-block extreme palette
+(uniform smoothness/bump), not a realistic production LabPBR pack; look-dev remains open.
+
 ## Goal round 17 — R-002 root cause fixed with dedicated RR-independent primary guide
 
 `guide-channel-fix` diagnosed round 16's sparse material guide:
