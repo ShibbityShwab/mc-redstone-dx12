@@ -194,6 +194,13 @@ masks 1.0, clean capture. Modest savings because water bounds cover most rays ar
 full recovery of secondary cost. Final live `fleet-round13-live` timing off 30.6fps masks1.0.
 Tests rt207/shaders/native check green, Java110 unchanged. Live client running max-quality all-on
 config aligned.
+**Goal round 14 (verification):** sustained live run on guide build reaches NRC `bridgeGate=1.0000`
+at frames 3960/4320/9060/11940 (143–407 s, reset=0, guides=path-primary) — full confidence gate
+opens with enough settled frames; live screenshots clean. Fresh full-coverage benchmark
+`fleet-nrc-open-gate` (DLL `d2382ea8`, 30.2 fps, masks1.0) ended at frame~2460 with oscillating
+gate (0.96→0.117→0.002–0.006→0.085) due to resets, so short capture is not a stable full-gate
+probe. Final live `fleet-round14-live` timing off 30.0 fps masks1.0. No code changes; next: paired
+on/off image diff at gate 1.0 and remaining mesh/LabPBR/factory items.
 Default-hybrid no-regression: after pinning LOD off in the bench shipped-profile, a focused
 direct smoke measured 103.9 fps (p50 9.44 ms, p99 12.64 ms, windowFocused=true, masks within ~1.5%).
 Automated factory smoke rows were marked `windowFocused=false` by the new telemetry and were

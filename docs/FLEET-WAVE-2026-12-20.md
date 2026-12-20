@@ -743,4 +743,36 @@ optics:
 - **Final live `fleet-round13-live`** (DLL `d2382ea8…`, timing off): **30.6 rendered fps**, masks
   raw/resolved 1.0000, clean live
   [evidence/fleet-round13-live-20261221.webp](evidence/fleet-round13-live-20261221.webp); live
-  client left running max-quality all-on with config aligned.
+client left running max-quality all-on with config aligned.
+
+## Goal round 14 — NRC guide confidence in sustained live runs + open-gate capture
+
+Round-12 short runs ended before NRC confidence could settle, but the **sustained live client on
+the guide build** (round-13 DLL `d2382ea8`, path-primary guides active) logs preserved in
+`bench/nrc-guides-on-full.diag.log` reached:
+
+| frame | time in session | `bridgeGate` | reset | guides |
+|---:|---:|---:|---:|---|
+| 3960 | 143.6 s | **1.0000** | 0 | path-primary |
+| 4320 | 155.4 s | **1.0000** | 0 | path-primary |
+| 9060 | 310.8 s | **1.0000** | 0 | path-primary |
+| 11940 | 406.9 s | **1.0000** | 0 | path-primary |
+
+So with path-primary guides and enough settled frames, the ramp×confidence gate reaches **full
+1.0**, allowing the existing ≤4% relative local-display correction to be used on trained cells;
+live screenshots during sustained runs showed no smear. The diag file accumulates across processes
+(22k lines); these `frame 3960+` entries are from the earlier live process, not the 1900-frame
+benchmark run appended after it.
+
+The fresh full-coverage benchmark capture run `fleet-nrc-open-gate` (same build, timing off,
+68.9 s): **30.2 fps**, masks raw/resolved 1.0000, clean capture
+[evidence/fleet-nrc-open-gate-20261221.png](evidence/fleet-nrc-open-gate-20261221.png); its
+session ended at frame ~2460 and gate oscillated with scene resets/confidence
+(0.9606 at frame 1980, 0.1171 at 2040, 0.0021–0.0056 around 2100–2280, 0.0850 at 2400), so the
+benchmark's short capture window is not a stable full-gate probe. Sustained live runs are the
+valid full-gate evidence. A paired on/off image diff at gate 1.0 remains a useful next check.
+
+**Final live `fleet-round14-live`:** DLL `d2382ea8…`, timing off, **30.0 rendered fps**, masks
+raw/resolved 1.0000, clean live
+[evidence/fleet-round14-live-20261221.webp](evidence/fleet-round14-live-20261221.webp); client
+left running max-quality all-on with config aligned (no code changes this round).
