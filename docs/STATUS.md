@@ -22,7 +22,8 @@ Details, prior art, and caveats: [RT-RESUME-2026-12-20.md](RT-RESUME-2026-12-20.
 
 **2026-12-20 owner-reported overlay + AMD Redstone/FSR audit swarm:** eight read-only audits are
 under [docs/audits-2026-12-20](audits-2026-12-20/) and the prioritized new work list is
-[WORK-BACKLOG-2026-12-20.md](WORK-BACKLOG-2026-12-20.md). Commit `34abd89` fixes the washed sky
+[WORK-BACKLOG-2026-12-20.md](WORK-BACKLOG-2026-12-20.md); P0 root-cause/evidence handoff is
+[RT-P0-OVERLAY-FIX-2026-12-20.md](RT-P0-OVERLAY-FIX-2026-12-20.md). Commits `34abd89`/`0452ad7` fix the washed sky
 (double tone-map of the already display-referred RGBA8 carrier), restores true previous-view depth
 for path-trace G-buffers, generates path-trace rays from the raster jittered/bobbed inverse
 view-projection (matching capture MVs and RR jitter), ports the missing RayRegen motion-reset
@@ -30,6 +31,9 @@ policy, resets/recreates path-trace RR on cuts/resizes, stops recurring reflecti
 builds the camera block once per frame, and wires the previously no-op FG motion gate. Full
 path-trace RR albedo contract, FSR4/RR provider tuning keys, real materials/UV/LabPBR, TLAS
 entities, NRC-on-path-trace, and GPU pass timestamps remain open work items in the backlog.
+Final integrated smoke `RUN-20261220-202240-30ef17` passed (retry 106.1 fps) and the final
+path-trace build is left running in-world at 113.0 fps with clean sky/motion captures; the repo
+defaults are unchanged.
 
 ## 1. Current truth
 
