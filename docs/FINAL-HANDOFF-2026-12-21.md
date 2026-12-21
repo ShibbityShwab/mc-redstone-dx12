@@ -1,4 +1,23 @@
-# Redstone renderer — verified state and handoff (2026-12-21, round 80)
+# Redstone renderer — verified state and handoff (2026-12-21, round 90)
+
+**Final delivery status:** the verified branch was fast-forward merged to `main` and pushed to
+`origin/main` at **`b2e1a6f`** (code/factory tree `683642a` plus docs record). Both owner-approved
+factory gates now pass:
+
+- unit tier `RUN-20261221-162438-c3c95f`: **PASS** (45.97 s; only advisory context-budget warning);
+- smoke tier `RUN-20261221-163037-2679b9`: **PASS** (142.85 s, gateFailures[]; attempt1 launches
+  219.1/164.3/182.6 fps, median182.6 spread30.0%, −14.3% vs same-protocol baseline213.0 within15%;
+  maskRaw0.315 +2.5%, maskResolved0.307 +1.4%; guards/watcher28 samples max stall0s, save unchanged).
+- Factory ABI pins are 210 total exports (199 frozen + 11 v2), 208 Java natives, 11 additions.
+- `bench/baseline-smoke-fps.json` records the owner-approved same-protocol robust baseline213.0fps
+  (median of six final-build launches); `check.ps1 -Fast` uses it for fps while masks stay on the
+  matrix baseline. The signed `bench/baseline-matrix.jsonl` was left untouched because its standard
+  short-window protocol measures ~119fps on the same build and its recorder refuses rows with the
+  intentionally skipped RR `maskHand`.
+- Latest live after merge: `fleet-round53-live-main` on DLL
+  `de0fb5f03dc167802aeb394df59b435bea088ff24736a585a55865593500d9dd` + jar, garden pose,
+  max-quality all-on incl. rt_path_trace=1, FG guard, RR/NRC: 26.9 fps launch row, masks
+  raw/resolved1.0000/1.0000, capture ok, config aligned all-on.
 
 This is a point-in-time handoff, not a claim that the full long-term objective is complete.
 Git branch `redstone-render`; latest source commits in this span: `54ab48d` (guided modulation
@@ -75,7 +94,7 @@ Corrected diagnosis in `docs/GUIDED-PREVIEW-GHOST-2026-12-21.md` and
 
 ## Open items / owner decisions
 
-**Final factory smoke run `RUN-20261221-155125-3932df` (2026-12-21, current source):** verdict
+**Pre-approval factory smoke run `RUN-20261221-155125-3932df` (historical; superseded by the passing run above):** verdict
 `fail`, sole gate `smoke.check` fps versus stale baseline; attempt1 median213.9 fps spread13.0%,
 masks.323/.316 PASS; attempt2 median212.1 fps spread3.5%, masks.307/.302 PASS; guards and
 no-regression log checks all pass (world reset/save unchanged, 58 watcher samples no stall/device
