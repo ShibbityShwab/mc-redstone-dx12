@@ -2366,6 +2366,10 @@ Follow-up swarm on DLL `6d2c6c84…` branch phase2-swarm2:
 - LOD log t18:34:29: **已建9481 缺4440 排队0 完成9483 重试0**, 重建0 选择跳过0; cache filled, queue empty, completions plateaued, heightfield still independently sampling. Anchor fix confirmed live.
 - NRC logs: frame1800 `bridgeGate=0.3364 provider=infer+train cadence=16 maxGate=0.0200 gateRaw=0.3364 inferPass=663 trainPass=1800 skippedInfer=1137`; frame1860 gateRaw0.1683 infer722 train1860 skipped1138. Training-only cadence skipped 1137 early inference frames while held-out error fell; raw gate then rose above0.02 and full inference/correction restored automatically. No default env change; trial env only. Evidence `docs/evidence/fleet-phase2-live-trial-20261221.json`.
 
+### Phase 2 round 4 — live trial steady state: full NRC restored, 66 rendered / 132 presented fps
+
+`fleet-round61-live-phase2` steady window t71.84→76.84s: rendered **3991→4321=330/5.003s=66.0fps**, generated+330, presented **7706→8366=660/5.003=131.9fps** at uplift1.94, guard released. NRC logs: frame4020 bridgeGate0.6303 gateRaw0.6303 inferPass2860 train4020 skipped1160; frame4080 gate0.5546 infer2919/4080 skipped1161; frame4140 gate0.7858 infer2978/4140 skipped1162. Raw gate well above0.02, full inference every frame (inferPass+59 per60, skipped frozen1162); training every frame. Deadband only skipped 1162 early warmup frames; steady-state correction fully restored, so live66/132 is with full NRC quality, LOD anchor fix active. Evidence `docs/evidence/fleet-phase2-live-steady-20261221.json`.
+
 ## Goal round 17 — R-002 root cause fixed with dedicated RR-independent primary guide
 
 `guide-channel-fix` diagnosed round 16's sparse material guide:

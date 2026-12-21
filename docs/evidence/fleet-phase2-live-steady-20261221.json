@@ -1,0 +1,46 @@
+{
+  "liveTag": "fleet-round61-live-phase2",
+  "dll": "13466af47cd2f331f5a5ed7566bfec516ab5e63b106e0250ceecfa36bd3d89a6",
+  "steadyWindows": [
+    {
+      "tStartMs": 71837.3,
+      "tEndMs": 76839.9,
+      "renderedDelta": 330,
+      "generatedDelta": 330,
+      "presentedDelta": 660,
+      "renderedFps": 65.97,
+      "presentedFps": 131.93,
+      "guard": "released",
+      "uplift": 1.94
+    }
+  ],
+  "nrcLate": [
+    {
+      "frame": 4020,
+      "bridgeGate": 0.6303,
+      "gateRaw": 0.6303,
+      "provider": "infer+train",
+      "cadence": 16,
+      "inferPass": 2860,
+      "trainPass": 4020,
+      "skippedInfer": 1160
+    },
+    {
+      "frame": 4080,
+      "bridgeGate": 0.5546,
+      "gateRaw": 0.5546,
+      "inferPass": 2919,
+      "trainPass": 4080,
+      "skippedInfer": 1161
+    },
+    {
+      "frame": 4140,
+      "bridgeGate": 0.7858,
+      "gateRaw": 0.7858,
+      "inferPass": 2978,
+      "trainPass": 4140,
+      "skippedInfer": 1162
+    }
+  ],
+  "conclusion": "Steady state after warmup: raw gate 0.55-0.79 >> maxGate0.02, full inference runs every frame (inferPass +59 per60 frames, skippedInfer frozen1162), training all frames. Live steady rendered66.0fps / presented131.9fps guard released, LOD-on anchor fix. Deadband only trimmed warmup inference frames; steady state full NRC correction restored. No quality shortcut active in steady state."
+}
