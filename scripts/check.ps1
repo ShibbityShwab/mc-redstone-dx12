@@ -1,9 +1,11 @@
 # check.ps1 - one command that answers "is this checkout still good?".
 #
 #   .\scripts\check.ps1                 # build Rust DLL + java, then full matrix vs baseline
-#   .\scripts\check.ps1 -Fast           # build, then one smoke scenario (~15 s in-world)
+#   .\scripts\check.ps1 -Fast           # build, then 3 same-build smoke launches; gate median fps
+#   .\scripts\check.ps1 -Fast -SmokeFpsRepeats 5   # same, with 5 launches (allowed range 3..9)
 #   .\scripts\check.ps1 -SkipBuild      # gate the already-built payload
 #   .\scripts\check.ps1 -KeepClient     # leave the client in-world when done
+#   .\scripts\check.ps1 -Fast -DryRun   # print the planned launches; no build/client/writes
 #   .\scripts\check.ps1 -SelfTest       # exercise the mask gate + log patterns on fixtures;
 #                                       # no build, no client, no launch, no file writes
 #   .\scripts\check.ps1 -SkipBuild -InstanceId DX12-26.4-factory -PidScoped `
@@ -45,15 +47,22 @@ param(
     [string]$InstanceId = '',
     [switch]$PidScoped,
     [string]$ClientStateFile = '',
+    # -Fast fps robustness: 0 = auto (3 launches), otherwise 3..9 launches. Each
+    # launch warms up 600 frames and measures a 600-frame window at maxFps=240;
+    # the committed baseline fps is compared with the median, never refreshed.
+    [int]$SmokeFpsRepeats = 0,
     # Documented reduced mask gate (owner-approved). An unparsable/absent baseline mask
     # series is a hard failure unless this pair is supplied, and the waiver is printed.
     [switch]$AllowMaskDrop,
     [string]$MaskDropReason = '',
+    # Print the build/bench launch plan and exit; no build, client, GPU or writes.
+    [switch]$DryRun,
     # Fixture-only gate self-check: no build, no client, no launch, no writes.
     [switch]$SelfTest
 )
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'common.ps1')
+. (Join-Path $PSScriptRoot 'smoke-fps-lib.ps1')
 
 $repo = Get-Dx12RepoRoot $RepoRoot
 $benchDir = Join-Path $repo 'bench'
@@ -249,6 +258,12 @@ if ($SelfTest) {
     $cov = Get-MaskCoverageResult -Compared 0 -Dropped 27 -Missing 0 -Added 0 -Waived $true
     Check-That (-not $cov.Fail) 'coverage: documented opt-out waives dropped coverage'
 
+    # -- smoke fps median helpers (same functions the factory smoke gate uses) --
+    Check-That ((Get-SmokeFpsMedian @(40.0, 100.0, 60.0)) -eq 60.0) `
+        'smoke fps: median of 3 ignores launch order'
+    Check-That ((Get-SmokeFpsMedian @(10.0, 20.0, 30.0, 40.0)) -eq 25.0) `
+        'smoke fps: even-count median averages the middle pair'
+
     # -- log-pattern contract, both implementations --
     $byName = @{}
     foreach ($c in Get-NoRegressionChecks $false) { $byName[$c.Name] = $c }
@@ -310,7 +325,21 @@ if ($AllowMaskDrop -and -not $MaskDropReason) {
         "-MaskDropReason '<why this run may pass without mask coverage>'.")
 }
 
-if ($Fast -and -not $Scenarios) { $Scenarios = Join-Path $benchDir 'scenarios\smoke.json' }
+if ($Fast) {
+    if ($SmokeFpsRepeats -eq 0) { $SmokeFpsRepeats = 3 }
+    if ($SmokeFpsRepeats -lt 3 -or $SmokeFpsRepeats -gt 9) {
+        throw ("-SmokeFpsRepeats must be 3..9 for -Fast (got $SmokeFpsRepeats). " +
+            "The smoke fps gate never falls back to a single-launch measurement.")
+    }
+} else {
+    if ($SmokeFpsRepeats -gt 1) {
+        throw ("-SmokeFpsRepeats is only valid with -Fast (got $SmokeFpsRepeats). " +
+            "A non-Fast run still executes one full matrix.")
+    }
+    $SmokeFpsRepeats = 1
+}
+
+if ($Fast -and -not $Scenarios) { $Scenarios = Join-Path $benchDir 'scenarios\smoke-fps.json' }
 if (-not $Scenarios) { $Scenarios = Join-Path $benchDir 'scenarios\sun-times.json' }
 if (-not (Test-Path $Scenarios)) { throw "scenario file not found: $Scenarios" }
 if (-not (Test-Path $baselinePath)) {
@@ -322,6 +351,48 @@ if (-not (Test-Path $baselinePath)) {
 Write-Host ("=== check.ps1  repo=" + $repo)
 Write-Host ("scenarios: " + $Scenarios)
 Write-Host ("baseline : " + $baselinePath)
+
+# fps tolerance is 15% (see the numeric gate comment); masks stay at 10%.
+$tolFps = 15.0
+$tolMask = 10.0
+$smokeWarmupFrames = 600
+$smokeFpsFrames = 600
+$smokeMaxFps = 240
+$smokeMinWindowSec = 2.0
+
+function Get-SmokeBenchInvocation([int]$Launch) {
+    $launchTag = if ($SmokeFpsRepeats -gt 1) { "$Tag-r$Launch" } else { $Tag }
+    $benchArgs = @('-Mode', 'matrix', '-Scenarios', $Scenarios, '-Tag', $launchTag, '-NoBuild', '-RepoRoot', $repo)
+    if ($InstanceId) { $benchArgs += @('-InstanceId', $InstanceId) }
+    if ($PidScoped) { $benchArgs += @('-PidScoped') }
+    if ($ClientStateFile) { $benchArgs += @('-ClientStateFile', $ClientStateFile) }
+    if ($Fast) {
+        $benchArgs += @('-WarmupFrames', "$smokeWarmupFrames",
+            '-FpsFrames', "$smokeFpsFrames", '-MaxFps', "$smokeMaxFps")
+    }
+    # Leave only the final launch in-world when -KeepClient is requested; passing
+    # it to an earlier launch would make the next launch race an owned client.
+    if ($KeepClient -and $Launch -eq $SmokeFpsRepeats) { $benchArgs += '-KeepClient' }
+    return [pscustomobject]@{
+        Launch = $Launch
+        Tag    = $launchTag
+        Args   = $benchArgs
+        Jsonl  = Join-Path $benchDir ("matrix-$launchTag.jsonl")
+    }
+}
+
+if ($DryRun) {
+    Write-Host ""
+    Write-Host ("== dry run: {0} launch(es); no build, client, GPU or file writes ==" -f $SmokeFpsRepeats) -ForegroundColor Cyan
+    $benchScript = Join-Path $PSScriptRoot 'bench.ps1'
+    for ($launch = 1; $launch -le $SmokeFpsRepeats; $launch++) {
+        $plan = Get-SmokeBenchInvocation $launch
+        Write-Host ("would run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File " +
+            $benchScript + " " + ($plan.Args -join ' '))
+    }
+    Write-Host "dry run complete: baseline and policy untouched; no build, no client, no launch, no writes."
+    exit 0
+}
 
 # ---------------------------------------------------------------------------
 # 1. Build (Rust renderer from renderer/, java from java-mod/) unless -SkipBuild.
@@ -338,30 +409,103 @@ if (-not $SkipBuild) {
 # ---------------------------------------------------------------------------
 # 2. Run the matrix (this launches the client; it owns it for the run).
 # ---------------------------------------------------------------------------
-$benchArgs = @('-Mode', 'matrix', '-Scenarios', $Scenarios, '-Tag', $Tag, '-NoBuild', '-RepoRoot', $repo)
-if ($InstanceId) { $benchArgs += @('-InstanceId', $InstanceId) }
-if ($PidScoped) { $benchArgs += @('-PidScoped') }
-if ($ClientStateFile) { $benchArgs += @('-ClientStateFile', $ClientStateFile) }
-if ($KeepClient) { $benchArgs += '-KeepClient' }
-$bench = Invoke-Step 'bench matrix' (Join-Path $PSScriptRoot 'bench.ps1') $benchArgs
-if ($bench.Exit -ne 0) { $failures.Add('bench failed') | Out-Null }
+$launchTags = New-Object System.Collections.Generic.List[string]
+$launchPaths = New-Object System.Collections.Generic.List[string]
+$launchRows = New-Object System.Collections.Generic.List[object]
+$launchMissing = $false
 
-$jsonl = Join-Path $benchDir ("matrix-$Tag.jsonl")
-if (-not (Test-Path $jsonl)) {
-    throw "bench run produced no $jsonl"
+for ($launch = 1; $launch -le $SmokeFpsRepeats; $launch++) {
+    $plan = Get-SmokeBenchInvocation $launch
+    $launchTag = $plan.Tag
+    $launchLabel = if ($SmokeFpsRepeats -gt 1) { "bench matrix $launch/$SmokeFpsRepeats" } else { 'bench matrix' }
+    $bench = Invoke-Step $launchLabel (Join-Path $PSScriptRoot 'bench.ps1') $plan.Args
+    if ($bench.Exit -ne 0) {
+        $failures.Add("bench launch $launch failed") | Out-Null
+        $launchMissing = $true
+    }
+
+    $jsonl = $plan.Jsonl
+    $launchTags.Add($launchTag) | Out-Null
+    $launchPaths.Add($jsonl) | Out-Null
+    if (-not (Test-Path -LiteralPath $jsonl)) {
+        Fail ("bench launch $launch produced no " + $jsonl)
+        $launchMissing = $true
+        continue
+    }
+    $launchRowsRaw = @(Get-Content -LiteralPath $jsonl |
+        Where-Object { $_ -and $_.Trim() } | ForEach-Object { $_ | ConvertFrom-Json })
+    if ($launchRowsRaw.Count -ne 1) {
+        Fail ("bench launch $launch produced $($launchRowsRaw.Count) row(s); smoke expects exactly 1")
+        $launchMissing = $true
+        continue
+    }
+    $launchRows.Add($launchRowsRaw[0]) | Out-Null
+}
+
+$baseline = @(Get-Content -LiteralPath $baselinePath |
+    Where-Object { $_ -and $_.Trim() } | ForEach-Object { $_ | ConvertFrom-Json })
+$current = @()
+if (-not $launchMissing -and $launchRows.Count -eq $SmokeFpsRepeats) {
+    $current = @($launchRows.ToArray())
+    if ($Fast) {
+        $baseSmoke = $baseline | Where-Object { $_.id -eq 't-09000' } | Select-Object -First 1
+        $baselineFps = if ($null -ne $baseSmoke -and $null -ne $baseSmoke.fps) { [double]$baseSmoke.fps } else { 0.0 }
+        $summary = Get-SmokeFpsSummary -Rows $current -Tags $launchTags.ToArray() `
+            -JsonlPaths $launchPaths.ToArray() -BaselineFps $baselineFps -TolerancePct $tolFps `
+            -MaxFps $smokeMaxFps -MinWarmupFrames $smokeWarmupFrames `
+            -MinWindowSeconds $smokeMinWindowSec -MinMeasuredFrames $smokeFpsFrames `
+            -MinSamples $SmokeFpsRepeats
+
+        Write-Host ""
+        Write-Host ("== smoke fps measurement ({0} launch(es), same build/profile) ==" -f $summary.Launches) -ForegroundColor Cyan
+        Write-Host ("configured: warmup={0}f window={1}f minWindow={2}s maxFps={3} baseline={4:N1} tolerance={5:N1}%" -f `
+                $smokeWarmupFrames, $smokeFpsFrames, $smokeMinWindowSec, $smokeMaxFps, $baselineFps, $tolFps)
+        foreach ($s in $summary.Samples) {
+            $p50Text = if ($null -ne $s.P50Ms) { "{0:N2}" -f $s.P50Ms } else { 'n/a' }
+            $fpsText = if ($null -ne $s.Fps) { "{0:N1}" -f $s.Fps } else { 'n/a' }
+            Write-Host ("  launch {0}/{1} tag={2} fps={3} p50={4}ms seconds={5:N2} frames={6:N0} warmup={7} focus={8} maxFps={9}" -f `
+                    $s.Launch, $summary.Launches, $s.Tag, $fpsText, $p50Text,
+                    $s.Seconds, $s.MeasuredFrames, $s.WarmupFrames, $s.FocusLabel, $s.MaxFps)
+        }
+        if ($null -ne $summary.MedianFps) {
+            $spreadText = if ($null -ne $summary.SpreadPct) { "{0:N1}%" -f $summary.SpreadPct } else { 'n/a' }
+            $deltaText = if ($null -ne $summary.BaselineDeltaPct) { "{0:+0.0;-0.0}%" -f $summary.BaselineDeltaPct } else { 'n/a' }
+            $p50MedianText = if ($null -ne $summary.P50MsMedian) { "{0:N2}" -f $summary.P50MsMedian } else { 'n/a' }
+            Write-Host ("  SMOKE FPS MEDIAN {0:N1} fps | min={1:N1} max={2:N1} range={3:N1} spread={4} (range/median) | p50 median={5} ms | delta={6}" -f `
+                    $summary.MedianFps, $summary.MinFps, $summary.ObservedMaxFps, $summary.RangeFps,
+                $spreadText, $p50MedianText, $deltaText)
+        }
+        foreach ($err in $summary.Errors) { Fail ("smoke fps: " + [string]$err) }
+
+        $summaryPath = Join-Path $benchDir ("matrix-$Tag.fps-summary.json")
+        try {
+            $summaryJson = ($summary | ConvertTo-Json -Depth 20) + "`n"
+            [IO.File]::WriteAllText($summaryPath, $summaryJson, (New-Object System.Text.UTF8Encoding($false)))
+            Write-Host ("smoke fps summary: " + $summaryPath)
+        } catch {
+            Fail ("smoke fps summary could not be written: " + $_.Exception.Message)
+        }
+
+        if ($null -ne $summary.MedianFps) {
+            # The numeric gate below sees the median fps; mask fields stay from launch 1.
+            $aggregateRow = $current[0].PSObject.Copy()
+            $aggregateRow.fps = [double]$summary.MedianFps
+            $current = @($aggregateRow)
+        }
+    }
+} else {
+    Fail ("smoke fps: expected $SmokeFpsRepeats complete launch row(s), got $($launchRows.Count); no median gate")
 }
 
 # ---------------------------------------------------------------------------
 # 3. Compare renderer numbers with the committed baseline.
 # ---------------------------------------------------------------------------
-$current = @(Get-Content $jsonl | ForEach-Object { if ($_ -and $_.Trim()) { $_ | ConvertFrom-Json } })
-$baseline = @(Get-Content $baselinePath | ForEach-Object { if ($_ -and $_.Trim()) { $_ | ConvertFrom-Json } })
 Write-Host ""
 Write-Host ("== numeric gate: " + $current.Count + " current row(s), " + $baseline.Count + " baseline row(s) ==") -ForegroundColor Cyan
 
 function Find-BaselineRow($row, [int]$index) {
     if ($Fast) {
-        # smoke.json has one row; compare it with the baseline's first t-09000 row.
+        # smoke / smoke-fps have one row; compare it with the baseline's first t-09000 row.
         return $baseline | Where-Object { $_.id -eq 't-09000' } | Select-Object -First 1
     }
     if ($index -lt $baseline.Count) { return $baseline[$index] }
@@ -378,8 +522,8 @@ function Find-BaselineRow($row, [int]$index) {
 # per-row median of 3 runs (scripts/baseline-median.ps1) and the fps tolerance is
 # 15% here (masks/images stay at 10%). A real fps regression must exceed 15% to
 # count; correctness still comes from the mask/image rows and the log lines.
-$tolFps = 15.0
-$tolMask = 10.0
+# -Fast gates the MEDIAN of N>=3 same-build launches (not a single 75-frame row)
+# against this same tolerance; the committed baseline is never refreshed here.
 $checked = 0
 $maskCompared = 0
 $maskAdded = 0

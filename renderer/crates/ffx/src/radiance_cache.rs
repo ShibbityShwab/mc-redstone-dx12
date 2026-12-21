@@ -46,6 +46,7 @@
 
 use std::ffi::c_void;
 use std::ptr;
+use std::sync::OnceLock;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -2585,6 +2586,10 @@ struct NrcFrameState {
     resets: i64,
     last_reset_frame: i64,
     reset_next: bool,
+    /// `DX12_NRC_FIXED_GATE` reset lock: armed after the bridge-entry reset and held until
+    /// the bridge route ends. While true, no reset class reaches the provider or restarts
+    /// `train_steps` (the forced gate does not depend on either).
+    fixed_gate_locked: bool,
     /// Non-explicit resets suppressed by the cooldown (`g.resetSuppressed`).
     reset_suppressed: i64,
     train_steps: i64,
@@ -2636,6 +2641,7 @@ impl Default for NrcFrameState {
             resets: 0,
             last_reset_frame: -1_000_000,
             reset_next: true,
+            fixed_gate_locked: false,
             reset_suppressed: 0,
             train_steps: 0,
             cal_k_amb: 0.20,
@@ -3748,6 +3754,132 @@ fn path_bridge_confidence(diag: NrcDiag) -> f32 {
     ratio * ratio
 }
 
+/// Environment variable for the opt-in deterministic gate test control (F-013-A).
+///
+/// Unset (or empty) leaves the production gate path completely unchanged. A finite value in
+/// `[0, 1]` forces the path-trace bridge correction gate (`Misc5.z`) to that value on every
+/// bridge frame and holds the cache state reset-free after the bridge-entry reset, so two
+/// separate runs that differ only in this value (for example `1` vs `0`) can be compared
+/// frame-for-frame without the coverage ramp or the confidence readback moving the gate. See
+/// `renderer/docs/NRC-PATH-BRIDGE-TUNING.md` for the semantics and bench invocation.
+pub const NRC_FIXED_GATE_ENV: &str = "DX12_NRC_FIXED_GATE";
+
+/// Parsed value of [`NRC_FIXED_GATE_ENV`]. `Invalid` is kept distinct from `Unset` so a typo
+/// can be reported once instead of silently looking like a default run.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum FixedGateEnv {
+    Unset,
+    Invalid,
+    Fixed(f32),
+}
+
+/// Parse the raw environment value without touching the process environment.
+///
+/// Only finite values in `[0, 1]` are accepted; surrounding whitespace is ignored and an empty
+/// value means "unset". `-0.0` is canonicalised to `0.0` so it matches the shader's `> 0.0`
+/// closed-gate test the same way a textual `0` does.
+fn parse_fixed_gate(raw: Option<&str>) -> FixedGateEnv {
+    let Some(raw) = raw else {
+        return FixedGateEnv::Unset;
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return FixedGateEnv::Unset;
+    }
+    match trimmed.parse::<f32>() {
+        Ok(value) if value.is_finite() && (0.0..=1.0).contains(&value) => {
+            FixedGateEnv::Fixed(if value == 0.0 { 0.0 } else { value })
+        }
+        _ => FixedGateEnv::Invalid,
+    }
+}
+
+/// Read [`NRC_FIXED_GATE_ENV`] once per process. An unparseable value is logged once and
+/// treated as unset, so the default behaviour is preserved for any bad input.
+fn fixed_gate_override() -> Option<f32> {
+    static PARSED: OnceLock<FixedGateEnv> = OnceLock::new();
+    static INVALID_LOGGED: OnceLock<()> = OnceLock::new();
+    let parsed =
+        *PARSED.get_or_init(|| parse_fixed_gate(std::env::var(NRC_FIXED_GATE_ENV).ok().as_deref()));
+    match parsed {
+        FixedGateEnv::Fixed(value) => Some(value),
+        FixedGateEnv::Unset => None,
+        FixedGateEnv::Invalid => {
+            if INVALID_LOGGED.set(()).is_ok() {
+                evidence(format!(
+                    "[dx12-nrc-gi] ignoring {NRC_FIXED_GATE_ENV}: expected a finite number in \
+                     [0,1]; the default ramp*confidence gate path is unchanged"
+                ));
+            }
+            None
+        }
+    }
+}
+
+/// Effective path-trace bridge correction gate written to `Misc5.z`.
+///
+/// With no test control this is the production `coverage ramp * measured confidence`; with
+/// `DX12_NRC_FIXED_GATE` set it is the fixed value, independent of training progress and of
+/// the (possibly stale or still-warming) hold-out diagnostics.
+fn bridge_gate_value(
+    train_steps: i64,
+    grid_count: u32,
+    train_samples: u32,
+    bridge_confidence: f32,
+    fixed_gate: Option<f32>,
+) -> f32 {
+    match fixed_gate {
+        Some(value) => {
+            if value.is_finite() {
+                value.clamp(0.0, 1.0)
+            } else {
+                0.0
+            }
+        }
+        None => path_bridge_ramp(train_steps, grid_count, train_samples) * bridge_confidence,
+    }
+}
+
+/// Apply the fixed-gate reset lock to one frame's raw reset decision.
+///
+/// Returns `(effective, suppressed_by_lock)`. While the lock is held the effective outcome is
+/// always `None` (the provider never sees `FFX_RADIANCE_CACHE_RESET`, `train_steps` and the
+/// scene box keep running) and the raw outcome is returned as suppressed so the caller can
+/// clear `reset_next` and log it. With the lock off, the raw outcome passes through unchanged.
+fn fixed_gate_lock_outcome(
+    outcome: Option<ResetOutcome>,
+    lock_active: bool,
+) -> (Option<ResetOutcome>, Option<ResetOutcome>) {
+    if lock_active {
+        (None, outcome)
+    } else {
+        (outcome, None)
+    }
+}
+
+/// Whether the fixed-gate reset lock drops this frame's reset decision.
+///
+/// The control only exists on the path-trace bridge route; hybrid NRC keeps the frozen reset
+/// logic. `locked` is false on the bridge-entry frame (so that frame's one init reset is
+/// applied) and becomes true only after that frame has been recorded.
+fn fixed_gate_lock_active(bridge: bool, control_active: bool, locked: bool) -> bool {
+    bridge && control_active && locked
+}
+
+/// Whether this is the bridge-entry frame on which the fixed-gate lock arms.
+///
+/// Arming is evaluated after the bridge-entry reset has been handled, so the entry frame itself
+/// is never locked (its `reset_next = true` init reset still reaches the provider and gives the
+/// NRC cache a clean start) and every following frame of the bridge session is reset-free.
+fn fixed_gate_should_arm(
+    bridge: bool,
+    bridge_entered: bool,
+    control_active: bool,
+    locked: bool,
+) -> bool {
+    bridge && bridge_entered && control_active && !locked
+}
+
 /// Which NRC stages are actually consumed this frame.
 ///
 /// In path-trace bridge mode at the normal composite view (`debug_view == 0`)
@@ -4215,6 +4347,9 @@ impl NrcRuntime {
         // Bridge confidence from the diagnostics just parsed (one-frame lag as well). It is
         // only consumed when `inputs.path_indirect` is present below; hybrid NRC ignores it.
         let bridge_confidence = path_bridge_confidence(self.diag);
+        // Opt-in `DX12_NRC_FIXED_GATE` test control: `None` (unset/invalid) keeps the production
+        // gate and reset logic bit-for-bit unchanged.
+        let fixed_gate = fixed_gate_override();
 
         let NrcRuntime {
             config,
@@ -4244,6 +4379,7 @@ impl NrcRuntime {
         // hybrid targets and path targets are different distributions and mixing them would make
         // the prediction (and the additive correction) meaningless for a warm-up window.
         let bridge = inputs.path_indirect.is_some();
+        let bridge_entered = bridge && !*path_bridge_active;
         if bridge != *path_bridge_active {
             *path_bridge_active = bridge;
             frame_state.reset_next = true;
@@ -4259,6 +4395,11 @@ impl NrcRuntime {
                      forcing cache reset",
                 );
             }
+        }
+        if !bridge {
+            // The bridge session ended: the next bridge entry gets its normal one reset and
+            // re-arms the fixed-gate reset lock.
+            frame_state.fixed_gate_locked = false;
         }
 
         // Copy the previous frame's counters/metric/predictions into the readback buffer. The copy
@@ -4283,7 +4424,7 @@ impl NrcRuntime {
         frame_state.last_camera_delta = camera_delta;
         frame_state.last_sun_deg = sun_deg;
         frame_state.last_motion_reset = inputs.motion_reset;
-        let outcome = decide_reset(
+        let raw_outcome = decide_reset(
             frame_state,
             &cfg,
             bbox_shift,
@@ -4292,6 +4433,13 @@ impl NrcRuntime {
             inputs.motion_reset,
             frame,
         );
+        // Fixed-gate reset lock: only in bridge mode with the control active and only after the
+        // bridge-entry reset has been applied. Any reset the frozen decision asks for from then
+        // on (init/config/camera-jump/scene-box/sun-jump/teleport, or a cooldown suppression)
+        // is dropped before it reaches the provider or restarts `train_steps`.
+        let lock_active =
+            fixed_gate_lock_active(bridge, fixed_gate.is_some(), frame_state.fixed_gate_locked);
+        let (outcome, lock_suppressed) = fixed_gate_lock_outcome(raw_outcome, lock_active);
         let reset = matches!(outcome, Some(ResetOutcome::Reset { .. }));
         if let Some(ResetOutcome::Reset { reason, detail }) = outcome {
             frame_state.reset_next = false;
@@ -4334,6 +4482,40 @@ impl NrcRuntime {
                 ));
             }
         }
+        if let Some(suppressed) = lock_suppressed {
+            let (reason, detail) = match suppressed {
+                ResetOutcome::Reset { reason, detail }
+                | ResetOutcome::Suppressed { reason, detail } => (reason, detail),
+            };
+            frame_state.reset_next = false;
+            frame_state.reset_suppressed += 1;
+            if frame_state.reset_suppressed % 60 == 1 {
+                evidence(format!(
+                    "[dx12-nrc-gi] reset suppressed by fixed-gate lock at frame {frame}: would \
+                     have been {reason} ({detail:.4}); {} suppressed so far \
+                     ({NRC_FIXED_GATE_ENV} active)",
+                    frame_state.reset_suppressed
+                ));
+            }
+        }
+        if fixed_gate_should_arm(
+            bridge,
+            bridge_entered,
+            fixed_gate.is_some(),
+            frame_state.fixed_gate_locked,
+        ) {
+            // Arm the lock *after* the bridge-entry reset was handled above, so the provider
+            // cache starts from a clean init exactly once; every later frame in this bridge
+            // session is reset-free.
+            frame_state.fixed_gate_locked = true;
+            evidence(format!(
+                "[dx12-nrc-gi] fixed-gate control ARMED ({NRC_FIXED_GATE_ENV}={:.4}): \
+                 bridgeGate is pinned for this bridge session; coverage ramp/confidence bypassed; \
+                 cache resets suppressed after the bridge-entry reset (#{} at frame {frame})",
+                fixed_gate.unwrap_or(0.0),
+                frame_state.resets
+            ));
+        }
         let do_train = cfg.train_samples > 0 && frame % u64::from(cfg.train_every.max(1)) == 0;
         let effective_train = if do_train { cfg.train_samples } else { 0 };
         // The frozen host computes this frame's rate from the *completed* training-frame count and
@@ -4371,9 +4553,13 @@ impl NrcRuntime {
             // train_samples) frames, min 240); the confidence term additionally fades it while
             // the hold-out error is far above the target's own Monte-Carlo noise.
             params.misc5[3] = 1.0;
-            params.misc5[2] =
-                path_bridge_ramp(frame_state.train_steps, state.grid_count, cfg.train_samples)
-                    * bridge_confidence;
+            params.misc5[2] = bridge_gate_value(
+                frame_state.train_steps,
+                state.grid_count,
+                cfg.train_samples,
+                bridge_confidence,
+                fixed_gate,
+            );
         }
         let stage_plan = bridge_stage_plan(bridge, cfg.debug_view, params.misc5[2]);
         // SAFETY: `state.params` was mapped for 544 bytes at creation and stays mapped.
@@ -4550,8 +4736,13 @@ impl NrcRuntime {
         // (ramp * confidence), targets = full grid in EmitGrid or only the
         // sampled cells on demand, plus whether the two hybrid-only stages ran.
         let bridge_note = if bridge {
+            let lock_note = if fixed_gate.is_some() {
+                " gateLock=fixed"
+            } else {
+                ""
+            };
             format!(
-                " bridgeGate={:.4} targets={} calib={} predCopy={} guides={}",
+                " bridgeGate={:.4} targets={} calib={} predCopy={} guides={}{lock_note}",
                 params.misc5[2],
                 if stage_plan.emit_full_grid_targets {
                     "full-grid"
@@ -6289,6 +6480,187 @@ mod tests {
             path_bridge_confidence(diag(0.2, f32::INFINITY, 100, 90, true)),
             0.0
         );
+    }
+
+    #[test]
+    fn fixed_gate_env_accepts_only_finite_values_in_the_unit_interval() {
+        // Unset and empty mean "no control": the default gate path is untouched.
+        assert_eq!(parse_fixed_gate(None), FixedGateEnv::Unset);
+        assert_eq!(parse_fixed_gate(Some("")), FixedGateEnv::Unset);
+        assert_eq!(parse_fixed_gate(Some("   \t")), FixedGateEnv::Unset);
+        // Endpoints and a fractional value, with surrounding whitespace tolerated.
+        assert_eq!(parse_fixed_gate(Some("0")), FixedGateEnv::Fixed(0.0));
+        assert_eq!(parse_fixed_gate(Some(" 1 ")), FixedGateEnv::Fixed(1.0));
+        assert_eq!(parse_fixed_gate(Some("0.25")), FixedGateEnv::Fixed(0.25));
+        assert_eq!(parse_fixed_gate(Some("1.000")), FixedGateEnv::Fixed(1.0));
+        // -0.0 is canonicalised to +0.0: the shader's `> 0.0` test treats both as closed.
+        assert_eq!(parse_fixed_gate(Some("-0.0")), FixedGateEnv::Fixed(0.0));
+        // Anything outside [0,1] or not a finite decimal is rejected, never clamped into use.
+        for bad in [
+            "-0.01", "1.01", "2", "NaN", "nan", "inf", "-inf", "infinity", "true", "one", "0,5",
+            "1e400",
+        ] {
+            assert_eq!(
+                parse_fixed_gate(Some(bad)),
+                FixedGateEnv::Invalid,
+                "{bad:?} must be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn fixed_gate_overrides_the_coverage_ramp_and_confidence_terms() {
+        const GRID_R1: u32 = 2560 * 1440;
+        const TRAIN: u32 = 2048;
+        let no_data = NrcDiag::default();
+        let confident = NrcDiag {
+            valid: true,
+            n_heldout: 100,
+            n_drift: 90,
+            rel_l1_heldout: 0.10,
+            rel_drift_heldout: 0.10,
+            ..NrcDiag::default()
+        };
+        let no_conf = path_bridge_confidence(no_data);
+        let full_conf = path_bridge_confidence(confident);
+        assert_eq!(no_conf, 0.0);
+        assert_close(full_conf, 1.0);
+        // Production path (no control): closed during warm-up / without diagnostics, open at
+        // full coverage with full confidence. This is the behaviour that must not change.
+        assert_eq!(bridge_gate_value(0, GRID_R1, TRAIN, no_conf, None), 0.0);
+        assert_eq!(
+            bridge_gate_value(1, GRID_R1, TRAIN, full_conf, None),
+            path_bridge_ramp(1, GRID_R1, TRAIN)
+        );
+        assert_eq!(
+            bridge_gate_value(1800, GRID_R1, TRAIN, full_conf, None),
+            1.0
+        );
+        assert_eq!(bridge_gate_value(1800, GRID_R1, TRAIN, no_conf, None), 0.0);
+        // Control = 1 wins with zero training and no diagnostics at all.
+        assert_eq!(
+            bridge_gate_value(0, GRID_R1, TRAIN, no_conf, Some(1.0)),
+            1.0
+        );
+        // Control = 0 wins even when the production terms would open the gate completely.
+        assert_eq!(
+            bridge_gate_value(100_000, GRID_R1, TRAIN, full_conf, Some(0.0)),
+            0.0
+        );
+        // A fractional forced value passes through unchanged.
+        assert_eq!(
+            bridge_gate_value(0, GRID_R1, TRAIN, 0.0, Some(0.375)),
+            0.375
+        );
+        // Explicit Some values are still defensively clamped / NaN-safe.
+        assert_eq!(bridge_gate_value(0, GRID_R1, TRAIN, 0.0, Some(2.0)), 1.0);
+        assert_eq!(bridge_gate_value(0, GRID_R1, TRAIN, 0.0, Some(-1.0)), 0.0);
+        assert_eq!(
+            bridge_gate_value(0, GRID_R1, TRAIN, 0.0, Some(f32::NAN)),
+            0.0
+        );
+        // The host stage plan follows the forced gate, so gate=1 uses the full-grid target
+        // filter and gate=0 the deferred sampled-only plan, identical to a natural closed/open
+        // gate. That keeps the two arms' composites consistent with their Misc5.z values.
+        let forced_one = bridge_gate_value(0, GRID_R1, TRAIN, no_conf, Some(1.0));
+        let forced_zero = bridge_gate_value(100_000, GRID_R1, TRAIN, full_conf, Some(0.0));
+        assert!(bridge_stage_plan(true, 0, forced_one).emit_full_grid_targets);
+        assert!(!bridge_stage_plan(true, 0, forced_zero).emit_full_grid_targets);
+        assert!(!bridge_stage_plan(true, 0, forced_one).calibration);
+        assert!(!bridge_stage_plan(true, 0, forced_zero).calibration);
+    }
+
+    #[test]
+    fn fixed_gate_lock_suppresses_every_reset_class_after_the_bridge_entry_reset() {
+        let jump = Some(ResetOutcome::Reset {
+            reason: "camera-jump",
+            detail: 20.0,
+        });
+        let cooldown = Some(ResetOutcome::Suppressed {
+            reason: "scene-box",
+            detail: 0.2,
+        });
+        // Locked frame: both a would-be reset and a would-be cooldown suppression become a
+        // lock suppression (effective None), so no reset reaches the provider.
+        assert_eq!(fixed_gate_lock_outcome(jump, true), (None, jump));
+        assert_eq!(fixed_gate_lock_outcome(cooldown, true), (None, cooldown));
+        assert_eq!(fixed_gate_lock_outcome(None, true), (None, None));
+        // Lock off (default, or the bridge-entry frame before arming): passthrough.
+        assert_eq!(fixed_gate_lock_outcome(jump, false), (jump, None));
+        assert_eq!(fixed_gate_lock_outcome(cooldown, false), (cooldown, None));
+        assert_eq!(fixed_gate_lock_outcome(None, false), (None, None));
+
+        // State machine over the frames of one bridge session:
+        //   entry frame: not yet locked -> reset allowed -> arm
+        //   following frames: locked -> every reset suppressed, arm is a no-op
+        //   bridge leaves (hybrid): lock clears; next entry re-arms after its reset
+        let mut locked = false;
+        assert!(!fixed_gate_lock_active(true, true, locked));
+        assert!(fixed_gate_should_arm(true, true, true, locked));
+        locked = true;
+        assert!(fixed_gate_lock_active(true, true, locked));
+        assert!(!fixed_gate_should_arm(true, false, true, locked));
+        // A hybrid frame is never locked even if a stale flag were set.
+        assert!(!fixed_gate_lock_active(false, true, locked));
+        assert!(!fixed_gate_should_arm(false, false, true, locked));
+        // Control unset: never locked, never armed, whatever the bridge state.
+        assert!(!fixed_gate_lock_active(true, false, false));
+        assert!(!fixed_gate_should_arm(true, true, false, false));
+    }
+
+    /// The pure helpers above are only useful if `record_frame` actually calls them. Pin the
+    /// wiring and the untouched production fallback without needing a live GPU frame:
+    /// env read -> gate value -> Misc5.z, the bridge-entry/arm/reset-lock call sites, and the
+    /// original `ramp * confidence` expression as the no-control branch.
+    #[test]
+    fn fixed_gate_control_is_wired_into_record_frame_with_default_fallback() {
+        let source = include_str!("radiance_cache.rs");
+        // Every marker is assembled at run time from fragments, so this test's own text is
+        // never a verbatim match: each assertion can only pass if the production code has it.
+        let markers = [
+            [
+                "pub const NRC_FIXED_GATE_ENV: &str = ",
+                "\"DX12_NRC_FIXED_GATE\";",
+            ]
+            .concat(),
+            ["let fixed_gate = ", "fixed_gate_override();"].concat(),
+            ["let bridge_entered = bridge ", "&& !*path_bridge_active;"].concat(),
+            [
+                "fixed_gate_lock_active(bridge, ",
+                "fixed_gate.is_some(), frame_state.fixed_gate_locked)",
+            ]
+            .concat(),
+            ["fixed_gate_lock_outcome(raw_outcome, ", "lock_active)"].concat(),
+            ["fixed_gate_", "should_arm("].concat(),
+            ["params.misc5[2] = ", "bridge_gate_value("].concat(),
+            ["gateLock=", "fixed"].concat(),
+            ["reset suppressed by ", "fixed-gate lock"].concat(),
+            [
+                "path_bridge_ramp(train_steps, grid_count, train_samples) ",
+                "* bridge_confidence",
+            ]
+            .concat(),
+        ];
+        for marker in markers {
+            assert!(
+                source.contains(marker.as_str()),
+                "fixed-gate control source lost {marker:?}"
+            );
+        }
+        // The old inline gate expression at the record_frame call site is gone: all gate
+        // computation now goes through bridge_gate_value, whose None branch is the original
+        // formula pinned above. (The fragments are joined at run time so this test's own
+        // source text cannot satisfy the negative check.)
+        let old_inline = [
+            "path_bridge_ramp(frame_state.train_steps, ",
+            "state.grid_count, cfg.train_samples)",
+        ]
+        .concat();
+        assert!(!source.contains(&old_inline));
+        // The control is env-only and confined to this module: no Java/JNI/setter plumbing was
+        // added for it, and the shader still reads the same Misc5.z field.
+        let setter = ["set_fixed_", "gate"].concat();
+        assert!(!source.contains(&setter));
     }
 
     /// Source contract for the path-trace bridge tuning (F-013-A, 2026-12-20). The visual

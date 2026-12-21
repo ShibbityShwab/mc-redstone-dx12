@@ -1,0 +1,113 @@
+{
+    "Schema":  "factory/smoke-fps-summary/1",
+    "Launches":  3,
+    "Tags":  [
+                 "check-r1",
+                 "check-r2",
+                 "check-r3"
+             ],
+    "JsonlPaths":  [
+                       "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12\\bench\\matrix-check-r1.jsonl",
+                       "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12\\bench\\matrix-check-r2.jsonl",
+                       "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12\\bench\\matrix-check-r3.jsonl"
+                   ],
+    "BaselineFps":  118.797003,
+    "TolerancePct":  15,
+    "MaxFps":  240,
+    "MinWarmupFrames":  600,
+    "MinMeasuredFrames":  600,
+    "MinWindowSeconds":  2,
+    "MedianFps":  212.629137,
+    "MinFps":  200.14565,
+    "ObservedMaxFps":  218.0677,
+    "RangeFps":  17.922050000000013,
+    "SpreadPct":  8.4287836807615015,
+    "P50MsMedian":  4.2934,
+    "BaselineDeltaPct":  78.985270360734589,
+    "FpsWithinTolerance":  false,
+    "DllSha256":  "6b5251fdc9b129c946012ca3a1c6dfee600f2a1d28e060e9a51197cbf2ace6b2",
+    "JarName":  "redstonerender-1.6-ourDLL.jar",
+    "EffectiveConfigFingerprint":  "amd_fg=1;dx12_bench=0;fg_interp_gate_px=0;hdr=1;hdr_paper_white_nits=203;hud_native=1;lod_cache=1;lod_distance=256;lod_enabled=0;lod_quality=1;nrc_debug_view=0;nrc_gain=100;nrc_res_div=2;nrc_train_every=1;render_scale=67;rt_denoise=1;rt_hand_denoise=1;rt_hand_denoise_strength=60;rt_lighting=0;rt_mask_arm=0;rt_nrc=1;rt_path_trace=0;rt_samples=4;rt_shadow_strength=55;rt_shadows=1;rt_sun_angle=0.267;rt_sun_cone_live=0;rtx_lights=0;rtx_reflections=0;rtx_sky=0;upscale_mode=0;upscale_sharpness=60",
+    "JarHashStable":  false,
+    "Valid":  true,
+    "Errors":  [
+
+               ],
+    "Samples":  [
+                    {
+                        "Launch":  1,
+                        "Tag":  "check-r1",
+                        "Jsonl":  "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12\\bench\\matrix-check-r1.jsonl",
+                        "Fps":  200.14565,
+                        "Seconds":  3.042784,
+                        "MeasuredFrames":  608.9999814896,
+                        "WarmupFrames":  600,
+                        "P50Ms":  4.3516,
+                        "WindowFocused":  true,
+                        "WindowFocus":  {
+                                            "method":  "Minecraft.isWindowActive() (Window.isFocused())",
+                                            "atStart":  true,
+                                            "atEnd":  true,
+                                            "allFrames":  true,
+                                            "focusedFrames":  609,
+                                            "unfocusedFrames":  0,
+                                            "unknownFrames":  0
+                                        },
+                        "FocusLabel":  "True/allFrames=True",
+                        "MaxFps":  240,
+                        "DllSha256":  "6b5251fdc9b129c946012ca3a1c6dfee600f2a1d28e060e9a51197cbf2ace6b2",
+                        "JarName":  "redstonerender-1.6-ourDLL.jar",
+                        "JarSha256":  "074ef376a2f8b66f145fd6ffca27066768dc878acd6e934b3098d8c94024e7b0"
+                    },
+                    {
+                        "Launch":  2,
+                        "Tag":  "check-r2",
+                        "Jsonl":  "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12\\bench\\matrix-check-r2.jsonl",
+                        "Fps":  212.629137,
+                        "Seconds":  2.84533,
+                        "MeasuredFrames":  605.00006238021,
+                        "WarmupFrames":  600,
+                        "P50Ms":  4.2934,
+                        "WindowFocused":  true,
+                        "WindowFocus":  {
+                                            "method":  "Minecraft.isWindowActive() (Window.isFocused())",
+                                            "atStart":  true,
+                                            "atEnd":  true,
+                                            "allFrames":  true,
+                                            "focusedFrames":  605,
+                                            "unfocusedFrames":  0,
+                                            "unknownFrames":  0
+                                        },
+                        "FocusLabel":  "True/allFrames=True",
+                        "MaxFps":  240,
+                        "DllSha256":  "6b5251fdc9b129c946012ca3a1c6dfee600f2a1d28e060e9a51197cbf2ace6b2",
+                        "JarName":  "redstonerender-1.6-ourDLL.jar",
+                        "JarSha256":  "9dc3f541a580068ed307ac10f555707a5f940eac29ef83a5545424362f7dcdd0"
+                    },
+                    {
+                        "Launch":  3,
+                        "Tag":  "check-r3",
+                        "Jsonl":  "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12\\bench\\matrix-check-r3.jsonl",
+                        "Fps":  218.0677,
+                        "Seconds":  2.792711,
+                        "MeasuredFrames":  609.00006453470007,
+                        "WarmupFrames":  600,
+                        "P50Ms":  4.2689,
+                        "WindowFocused":  true,
+                        "WindowFocus":  {
+                                            "method":  "Minecraft.isWindowActive() (Window.isFocused())",
+                                            "atStart":  true,
+                                            "atEnd":  true,
+                                            "allFrames":  true,
+                                            "focusedFrames":  609,
+                                            "unfocusedFrames":  0,
+                                            "unknownFrames":  0
+                                        },
+                        "FocusLabel":  "True/allFrames=True",
+                        "MaxFps":  240,
+                        "DllSha256":  "6b5251fdc9b129c946012ca3a1c6dfee600f2a1d28e060e9a51197cbf2ace6b2",
+                        "JarName":  "redstonerender-1.6-ourDLL.jar",
+                        "JarSha256":  "b2938d16e0fbed01126f803de2b667920d9b091f755e332de2982bd47c7b5cec"
+                    }
+                ]
+}

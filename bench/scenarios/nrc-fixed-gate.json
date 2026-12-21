@@ -1,0 +1,41 @@
+{
+  "_comment": "F-013-A frame-matched NRC attribution: run twice with the SAME scenario and tag, setting DX12_NRC_FIXED_GATE=1 for the NRC-on arm and DX12_NRC_FIXED_GATE=0 for the NRC-off arm. The env pins Misc5.z (bridgeGate) for the whole bridge session, bypasses the coverage ramp/confidence readback, and suppresses every cache reset after the bridge-entry init reset, so gate resets cannot move the image between the two captures. AMD FG is pinned off here so the presented swapchain capture is a rendered path-trace frame, not an interpolated one. Example: $env:DX12_NRC_FIXED_GATE='1'; .\\scripts\\bench.ps1 -Mode matrix -Scenarios bench\\scenarios\\nrc-fixed-gate.json -Tag nrc-fixed-gate1 -NoBuild (then '0' with -Tag nrc-fixed-gate0); clear DX12_NRC_FIXED_GATE afterwards. Do not change the profile between arms; keep one row per launch so bridge entry re-arms the reset lock.",
+  "pose": [
+    20.17,
+    68.62,
+    -381.82,
+    45.0,
+    0.0
+  ],
+  "profile": {
+    "render_scale": 100,
+    "hud_native": 1,
+    "upscale_mode": 0,
+    "upscale_sharpness": 100,
+    "amd_fg": 0,
+    "rt_shadows": 1,
+    "rt_samples": 8,
+    "rt_sun_angle": 0.267,
+    "rt_shadow_strength": 100,
+    "rt_denoise": 1,
+    "rt_hand_denoise": 1,
+    "rt_hand_denoise_strength": 100,
+    "rt_nrc": 1,
+    "nrc_res_div": 1,
+    "nrc_gain": 100,
+    "rt_path_trace": 1,
+    "rtx_lights": 1,
+    "rtx_sky": 1,
+    "rtx_reflections": 1
+  },
+  "scenarios": [
+    {
+      "id": "path-trace-nrc-fixed-gate",
+      "time": 9000,
+      "samples": 1,
+      "warmup": 3600,
+      "settle": "built",
+      "capture": true
+    }
+  ]
+}

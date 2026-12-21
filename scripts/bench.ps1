@@ -15,6 +15,7 @@
 #   .\bench.ps1 -Mode matrix -Scenarios ... -Determinism -Tag det
 #   .\bench.ps1 -Mode matrix -Scenarios bench\scenarios\parity-dynamic.json -StableSettle -Tag parity
 #   .\bench.ps1 -Mode matrix -Scenarios ... -GpuTiming -Tag gputiming
+#   .\bench.ps1 -Mode matrix -Scenarios bench\scenarios\smoke-fps.json -WarmupFrames 600 -FpsFrames 600 -MaxFps 240 -Tag smoke-med
 #   .\bench.ps1 -Mode matrix -Scenarios ... -NoBuild -DllPath renderer\out\dx12_mc.dll -PidScoped -InstanceId DX12-26.4-factory
 #   .\bench.ps1 -Mode parallel -Instances 2 -Scenarios bench\scenarios\s3-p2.json
 #   .\bench.ps1 -Mode matrix -Scenarios ... -DryRun
@@ -39,6 +40,15 @@ param(
     # for paired performance measurements (default 120 = shipped cap).
     [string]$Overrides = '',
     [int]$MaxFps = 120,
+    # Warm-up/sample/fps-window knobs written to redstonerender.properties. These
+    # are the fallback when the scenario row does not set its own "warmup"/"samples";
+    # use a scenario without those per-row overrides (e.g. smoke-fps.json) for them
+    # to take effect. Ranges mirror Dx12BenchEntrypoint's clamps, but reject instead
+    # of silently clamping.
+    [int]$WarmupFrames = 120,
+    [int]$FpsFrames = 75,
+    [int]$Samples = 5,
+    [int]$SampleStride = 14,
     # Window size for matrix runs (default 1280x720). Opt-lane paired measurements
     # need a heavier operating point than the 120 fps cap to expose real cost.
     [int]$WinWidth = 1280,
@@ -137,6 +147,18 @@ if (-not $Scenarios) {
 }
 if (-not (Test-Path $Scenarios)) { Die "scenario file not found: $Scenarios" }
 $Scenarios = (Resolve-Path $Scenarios).Path
+if ($WarmupFrames -lt 20 -or $WarmupFrames -gt 900) {
+    Die "-WarmupFrames must be 20..900 (got $WarmupFrames; Dx12BenchEntrypoint clamps to this range)"
+}
+if ($FpsFrames -lt 30 -or $FpsFrames -gt 900) {
+    Die "-FpsFrames must be 30..900 (got $FpsFrames; Dx12BenchEntrypoint clamps to this range)"
+}
+if ($Samples -lt 1 -or $Samples -gt 8) {
+    Die "-Samples must be 1..8 (got $Samples; Dx12BenchEntrypoint clamps to this range)"
+}
+if ($SampleStride -lt 4 -or $SampleStride -gt 240) {
+    Die "-SampleStride must be 4..240 (got $SampleStride; Dx12BenchEntrypoint clamps to this range)"
+}
 
 # ---------------------------------------------------------------------------
 # Shipped profile. All AMD Redstone SDK features are ON as of 2026-12-09 late
@@ -280,10 +302,10 @@ function Write-Profile([string]$cfg, $profileMap, [string]$tagValue, [int]$insta
     Set-KeyFile $cfg 'bench_scenarios' $scFwd
     Set-KeyFile $cfg 'bench_out' $outFwd
     Set-KeyFile $cfg 'bench_capture' '1'
-    Set-KeyFile $cfg 'bench_warmup' '120'
-    Set-KeyFile $cfg 'bench_frames' '75'
-    Set-KeyFile $cfg 'bench_samples' '5'
-    Set-KeyFile $cfg 'bench_sample_stride' '14'
+    Set-KeyFile $cfg 'bench_warmup' "$WarmupFrames"
+    Set-KeyFile $cfg 'bench_frames' "$FpsFrames"
+    Set-KeyFile $cfg 'bench_samples' "$Samples"
+    Set-KeyFile $cfg 'bench_sample_stride' "$SampleStride"
     Set-KeyFile $cfg 'bench_adapter' $script:adapterName
     Set-KeyFile $cfg 'bench_settle' $script:settleMode
     Set-KeyFile $cfg 'bench_settle_check' '10'

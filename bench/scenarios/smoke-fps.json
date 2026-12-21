@@ -1,0 +1,8 @@
+{
+  "_comment": "Factory smoke fps-median scenario: the committed smoke pose/time, with per-row warmup/samples omitted so scripts/bench.ps1 -WarmupFrames/-FpsFrames/-Samples/-SampleStride control the measurement (profile defaults otherwise, not smoke.json's short per-row warmup).",
+  "pose": [20.17, 68.62, -381.82, 45.0],
+  "profile": { "rt_hand_denoise": 1 },
+  "scenarios": [
+    { "id": "smoke", "time": 9000, "capture": false }
+  ]
+}

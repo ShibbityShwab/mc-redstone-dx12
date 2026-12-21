@@ -1323,6 +1323,78 @@ options restored.
   in-world block-entity/held-item proxy acceptance, NRC fixed-frame A/B, full-primary quality,
   realistic LabPBR look-dev/coloured F0, non-proxy meshes, world/raster timing labels, owner gates.
 
+## Round 32 — NRC fixed-gate attribution control + robust multi-launch smoke fps gate
+
+### NRC fixed-gate A/B (`nrc-determinism`)
+
+- Added opt-in env **`DX12_NRC_FIXED_GATE=<0..1>`** in `ffx::radiance_cache` (`radiance_cache.rs`,
+  read once per process): on every path-trace bridge frame `Misc5.z` is pinned to the value
+  (coverage ramp/confidence bypassed; stage plan >0 full-grid / ==0 sampled-only early-out).
+  Bridge-entry reset still happens once; a reset lock drops later resets while active and logs
+  `reset suppressed by fixed-gate lock …`. Invalid/out-of-range values ignored with one log.
+  Unset/empty leaves production path unchanged. Hybrid NRC untouched. Tests: redstone-ffx
+  **151** (4 new), rt 220, native 88, shaders green. Doc `renderer/docs/NRC-PATH-BRIDGE-TUNING.md`
+  new section; scenario `bench/scenarios/nrc-fixed-gate.json` (same max-quality profile as
+  `max-quality-nrc-gate1`, warmup 3600, samples 1, capture on, **amd_fg 0** so capture is a rendered
+  frame; id `path-trace-nrc-fixed-gate`, 1280×720).
+- **Runtime paired captures** on DLL `6b5251fdc9b129c946012ca3a1c6dfee600f2a1d28e060e9a51197cbf2ace6b2`
+  (no FG; two separate launches, env 1 then 0):
+  - gate=1: 40.14 s, **100.6 fps**, masks raw 0.9440 / resolved 0.0000 (resolved telemetry missing),
+    capture ok; gate=0: 42.80 s, **92.6 fps**, masks raw 0.9440 / resolved 0.0000, capture ok.
+  - diag: `fixed-gate control ARMED (DX12_NRC_FIXED_GATE=1.0000) … resets suppressed after the
+    bridge-entry reset (#3 at frame 397)` and `…=0.0000 … (#3 at frame 401)`; sampled periodic
+    frames through 4140 show `gateLock=fixed` and `bridgeGate=1.0000 targets=full-grid` vs
+    `bridgeGate=0.0000 targets=sampled-only`. One later `RESET #4 reason=init` at frame 4180 appears
+    after the last sampled periodic frame (teardown/re-entry not isolated) — the lock held across
+    the sampled window, but the session tail needs confirmation.
+  - **gate1 vs gate0 image:** full mean abs **1.0193/255**, p50 0, p95 5, p99 9, max 56,
+    **29.66% pixels >1**, **19.83% >2**. Wall mean abs 0.928 (p99 8; signed mean +0.231, 66.042 vs
+    65.811); grass 1.1184 (p99 7; signed −0.272; 94.666 vs 94.938); sky 0.4241 (p99 15; signed +0.017,
+    212.913 vs 212.896 — residual cloud drift). Both arms run the same Java NRC additive pass and
+    differ only in `GiTex`/gate value; earlier non-matched on/off captures were mean abs 1.19, p99 22,
+    49.7% >2. Attribution is tighter now, but vanilla clouds/dynamics still contribute residual;
+    NRC correction is bounded/small (p99 9/255) with no global brightness shift. Evidence
+    [gate1](evidence/fleet-nrc-fixed-gate1-20261221.png),
+    [gate0](evidence/fleet-nrc-fixed-gate0-20261221.png). Not an NRC performance A/B (gates run
+    inference/training).
+
+### Robust multi-launch smoke fps gate (`smoke-gate-robust`)
+
+- `scripts/check.ps1 -Fast` now defaults to **3 same-build launches**
+  (`-SmokeFpsRepeats 3`, allowed 3–9) of `bench/scenarios/smoke-fps.json` with **600-frame warm-up
+  and 600-frame fps window**, `maxFps=240`; reports every launch + **median**, min/max, range,
+  spread % (range/median), p50 median, focus, maxFps, baseline delta; records
+  `bench/matrix-<Tag>.fps-summary.json`. Rejects short windows/warm-up, invalid fps, missing focus,
+  mixed DLL/jar-name/effective profiles, incomplete launches. Gates median against unchanged
+  baseline `t-09000` within unchanged 15% tolerance; masks/log gates unchanged; baseline/policy
+  untouched. `-KeepClient` applies only to final launch; `-DryRun` shows plan. `scripts/bench.ps1`
+  adds `-WarmupFrames/-FpsFrames/-Samples/-SampleStride` with validation. Pure aggregation library
+  `scripts/smoke-fps-lib.ps1` + tests **38 checks PASS**; `check.ps1 -SelfTest` 45 checks PASS;
+  `factory/cli.py selftest` **36 tests OK** (three new factory tests). Docs
+  `docs/SMOKE-FPS-MEDIAN-2026-12-21.md`, `docs/HARNESS.md`.
+- **End-to-end runtime** `scripts/check.ps1 -Fast -SmokeFpsRepeats 3 -InstanceId DX12-26.4-factory
+  -PidScoped -ClientStateFile bench/check-client-state.json` on DLL `6b5251fd…` + jar
+  `b2938d16e0fbed01`: three launches **200.1, 212.6, 218.1 fps**, **median 212.6 fps**, range 17.9,
+  **spread 8.4%**, p50 median 4.29 ms; windows 2.79–3.04 s, 605–609 measured frames after 600 warm-up,
+  focus true/all frames. Masks raw **0.308**/resolved **0.303** coverage within 10%. Numeric fps gate
+  **FAIL: +79.0% off baseline 118.8** — the stale baseline is invalidated (current DLL/jar vs
+  `57c15dcd…`/`3a7ec822…`) and the symmetric tolerance fails even though current is much faster.
+  This is honest evidence the old baseline must be refreshed with owner permission; no silent
+  baseline edit was made. Summary [evidence/smoke-fps-median-20261221.json](evidence/smoke-fps-median-20261221.json),
+  run log [evidence/smoke-fps-median-run-20261221.log](evidence/smoke-fps-median-run-20261221.log).
+
+### Final state round 32
+
+- **Final build:** DLL **`6b5251fdc9b129c946012ca3a1c6dfee600f2a1d28e060e9a51197cbf2ace6b2`**
+  (includes NRC fixed-gate control; Java unchanged 152 tests; Rust ffx 151 / rt 220 / native 88 /
+  shaders green; fmt OK; ABI unchanged). Commit to follow.
+- **Live `fleet-round32-live`:** vanilla factory instance, max-quality all-on, timing off,
+  **30.0 fps**, masks raw 0.9600 / resolved 0.9150, clean live
+  [evidence/fleet-round32-live-20261221.webp](evidence/fleet-round32-live-20261221.webp); config
+  aligned, options `resourcePacks:[]`. Client left running.
+- Goal active (round 32/120). Next: confirm NRC gate tail reset behavior, owner-approved baseline
+  refresh, full-primary quality, in-world proxy acceptance, realistic LabPBR look-dev.
+
 ## Goal round 17 — R-002 root cause fixed with dedicated RR-independent primary guide
 
 `guide-channel-fix` diagnosed round 16's sparse material guide:

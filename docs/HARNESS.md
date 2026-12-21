@@ -134,8 +134,15 @@ brightness and content, fps.
 
 **Caveats stated up front:**
 
-* fps is measured over 75 frames (~0.63 s at 120 fps) after a 10-frame gap; it is
-  a steady-state number, not a benchmark of launch behaviour.
+* fps defaults to 75 frames (~0.63 s at 120 fps) after a 10-frame gap; it is
+  a steady-state number, not a benchmark of launch behaviour. `bench.ps1` exposes
+  `-WarmupFrames`, `-FpsFrames`, `-Samples` and `-SampleStride`; per-row
+  `warmup`/`samples` values in the scenario take precedence over the profile knobs.
+  Since 2026-12-21 `check.ps1 -Fast` (used by the factory smoke tier) runs three
+  same-build launches of `bench/scenarios/smoke-fps.json` with a 600-frame warm-up,
+  a 600-frame window and maxFps=240, records every sample plus spread/focus, and
+  gates the median against the unchanged committed baseline (see
+  `docs/SMOKE-FPS-MEDIAN-2026-12-21.md`).
 * Row 1 runs after a **preamble** that waits for the driver's own session-start
   mask series (frames 120–360) to finish. That series does a blocking readback per
   sample; starting earlier would put five `deviceWaitIdle` stalls inside row 1's

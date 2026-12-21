@@ -697,3 +697,185 @@ bridge fields at all.
   (negligible against the existing path trace and inference/training), and no new pass or
   dispatch. Descriptor tables gained 2 SRVs (NRC) and 2 UAVs (path trace); heap sizes and
   root signatures were updated in the same change.
+
+## Deterministic fixed-gate control for frame-matched attribution (F-013-A, 2026-12-21, round 10)
+
+### Why
+
+The production bridge gate is `Misc5.z = coverage ramp * measured confidence`
+(`bridge_gate_value` with no control set). The ramp is driven by `train_steps`, which every
+cache reset restarts at zero, and confidence comes from the previous frame's hold-out readback
+(zero without data). On a short or fluctuating capture the gate can therefore still be
+climbing — or can be reset to zero by an init/config/camera-jump/scene-box/sun-jump/teleport
+reset — while a paired run lands on a different gate. A paired on/off image difference then
+mixes the NRC correction with the gate's own variance and is not attributable to NRC.
+
+### Environment control
+
+`DX12_NRC_FIXED_GATE=<0..1>` (read once per process by the Rust ffx layer; no JNI/Java
+plumbing, no ABI change, no shader change):
+
+| Value | Behaviour |
+|---|---|
+| unset or empty | Production `ramp * confidence` gate and the frozen reset logic, **bit-for-bit unchanged**. This is the default. |
+| finite number in `[0,1]` (whitespace tolerated: `0`, `0.25`, `1`, `0.5`) | On every **path-trace bridge** frame, `Misc5.z` is set to the fixed value; the coverage ramp and the confidence readback are bypassed. It applies from the first bridge frame (warm-up included), not only after the ramp would have opened. |
+| anything else (`-0.1`, `1.5`, `nan`, `inf`, text) | Ignored with one `[dx12-nrc-gi] ignoring DX12_NRC_FIXED_GATE ...` log line; the default gate path is used. Values are never clamped into use. |
+
+Reset lock semantics while the control is active **and** the route is the path-trace bridge:
+
+* The bridge-entry frame still performs its normal one init reset (`reset_next = true` set by
+  the route transition; `RESET #1 ... reason=init` on a fresh path-trace run). That gives the
+  NRC cache a clean start.
+* After that frame the lock is armed. Every later reset decision in the same bridge session —
+  explicit `init`, a learning-rate config change, `camera-jump`, `scene-box`, `sun-jump`,
+  `teleport(motion)`, and cooldown suppressions — is dropped before it reaches the provider:
+  no `FFX_RADIANCE_CACHE_RESET`, `train_steps` is not restarted, `resets` does not increment,
+  and `reset_next` is cleared. Counted in `reset_suppressed`; the first and every 60th such
+  event logs `reset suppressed by fixed-gate lock ...`.
+* When a frame is not on the bridge route (hybrid NRC, or a path-trace fail-open frame), the
+  control does nothing and the lock clears. The next bridge entry gets its init reset and
+  re-arms. Hybrid NRC is completely unaffected.
+* Consequence: a camera teleport or config change inside a locked capture does **not** reset
+  the cache. Use one scenario row per launch and keep the NRC config stable within a paired
+  run; restart the process (or leave the bridge route) to re-arm.
+
+The host stage plan is derived from the same forced value exactly as for a natural gate:
+`gate > 0` uses the full-grid target filter and skips calibration/prediction copy; `gate == 0`
+uses the deferred sampled-only plan and the shader's early-out writes an exact zero
+correction. Thus `DX12_NRC_FIXED_GATE=1` is the NRC-on arm and `DX12_NRC_FIXED_GATE=0` is the
+NRC-off arm with every other engine input and frame history identical (NRC still trains in
+both arms; only the correction gate differs). `DX12_NRC_PATH_BRIDGE=0` (Java) still turns the
+whole bridge off and makes this control moot.
+
+### Code path
+
+All of the control lives in `renderer/crates/ffx/src/radiance_cache.rs`:
+
+* `NRC_FIXED_GATE_ENV` / `parse_fixed_gate` / `fixed_gate_override` — one-shot env parse and
+  the once-only invalid-value log (`OnceLock`).
+* `bridge_gate_value` — returns the fixed value when the control is set, otherwise the
+  unchanged `path_bridge_ramp(...) * bridge_confidence`. Called in `NrcRuntime::record_frame`
+  to fill `params.misc5[2]` (`Misc5.z`); `params.misc5[3]` remains the bridge flag.
+* `fixed_gate_lock_outcome` / `fixed_gate_lock_active` / `fixed_gate_should_arm` — the reset
+  lock. `record_frame` feeds `decide_reset`'s outcome through them, clears `reset_next` and
+  logs when the lock suppresses, and arms the lock after the bridge-entry reset.
+* `NrcFrameState::fixed_gate_locked` — per-runtime session flag (cleared by bridge exit,
+  `shutdown`, and frame-state reset).
+* Periodic bridge evidence line gains `gateLock=fixed` only when the control is active;
+  `bridgeGate={:.4}` then shows the pinned value.
+
+No change to `renderer/crates/native/src/state.rs`, `renderer/crates/rt/src/path_trace.rs`,
+`nrc_gi.hlsl`, `Dx12Native.java` or `Dx12RtShadowDriver.java` was needed. The shader already
+consumes `Misc5.z`; the default integration is untouched.
+
+### Expected log evidence
+
+On a fixed-gate bridge run, `dll-diag.log` (the Rust evidence sink) should contain:
+
+```
+[dx12-nrc-gi] path-trace bridge ON: ... forcing cache reset
+[dx12-nrc-gi] RESET #1 at frame <n>: reason=init ...
+[dx12-nrc-gi] fixed-gate control ARMED (DX12_NRC_FIXED_GATE=1.0000): bridgeGate is pinned for this bridge session; coverage ramp/confidence bypassed; cache resets suppressed after the bridge-entry reset (#1 at frame <n>)
+[dx12-nrc-gi] frame 60: ... bridgeGate=1.0000 targets=full-grid calib=0 predCopy=0 guides=path-primary gateLock=fixed
+```
+
+(For the `0` arm the same lines show `=0.0000` and `targets=sampled-only`.) After the entry
+reset there must be **no further `RESET #` lines**; if a reset condition occurs it appears as
+`reset suppressed by fixed-gate lock ...` instead. `NrcCache:` status/`bridgeGate` counters
+and the Java `latest.log` `NRC path-trace bridge active` line are unchanged.
+
+### Scenario and paired invocation
+
+`bench/scenarios/nrc-fixed-gate.json` is the matching max-quality path-trace scenario: pose
+`[20.17, 68.62, -381.82, 45, 0]`, time 9000, `render_scale=100`, `nrc_res_div=1`,
+`rt_path_trace=1`, `rt_nrc=1`, warmup 3600, capture on. It differs from
+`max-quality-nrc-gate1.json` only in `amd_fg: 0` (so the presented swapchain capture is a
+rendered frame rather than an interpolated FG frame) and its id/comment. Run the two arms in
+two launches with the same scenario and different tags (the tag is part of the capture
+filename):
+
+```powershell
+# Arm 1: gate pinned open (NRC correction on)
+$env:DX12_NRC_FIXED_GATE = '1'
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\bench.ps1 `
+  -Mode matrix -Scenarios bench\scenarios\nrc-fixed-gate.json -Tag nrc-fixed-gate1 -NoBuild
+
+# Arm 0: gate pinned closed (correction exactly zero, NRC still training)
+$env:DX12_NRC_FIXED_GATE = '0'
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\bench.ps1 `
+  -Mode matrix -Scenarios bench\scenarios\nrc-fixed-gate.json -Tag nrc-fixed-gate0 -NoBuild
+
+Remove-Item Env:DX12_NRC_FIXED_GATE
+```
+
+The captured PNGs are `bench/matrix-<tag>-path-trace-nrc-fixed-gate.png` (the present-buffer
+dump plus its `.present.ppm` source); the rows are `bench/matrix-<tag>.jsonl`; the mechanism
+logs are in the workspace `dll-diag.log` (`DX12_WORKSPACE` is set to the repo root by the
+bench). `scripts/bench-image-stats.py` or any pixel diff can then compare the two PNGs.
+This control only removes the NRC-side gate/reset variance; it does not freeze vanilla
+clouds/water or any other wall-clock-driven animation, so a residual whole-image difference
+can still come from those — take the frame-matched diff as the attribution evidence and the
+pre-existing paired baseline as the noise reference.
+
+### Tests and what was run (CPU only, no client/GPU touched)
+
+Four unit tests added to `redstone-ffx` (`radiance_cache::tests`):
+
+* `fixed_gate_env_accepts_only_finite_values_in_the_unit_interval` — unset/empty, endpoints,
+  fractional values, `-0.0` canonicalisation, and rejection of out-of-range/non-finite/text.
+* `fixed_gate_overrides_the_coverage_ramp_and_confidence_terms` — production `None` path still
+  equals `ramp(step) * confidence` (closed at step 0/no data, `ramp(1)` at one step, 1.0 at
+  full coverage with full confidence); forced 1 wins with zero training/no diagnostics;
+  forced 0 wins with complete training/full confidence; fractional and defensive
+  clamp/NaN handling; stage-plan bits follow the forced gate.
+* `fixed_gate_lock_suppresses_every_reset_class_after_the_bridge_entry_reset` — both a
+  would-be `Reset` and a would-be cooldown `Suppressed` become effective `None` while locked;
+  passthrough when unlocked; the arm/active state machine across bridge entry, held bridge
+  frames, hybrid frames and control-off.
+* `fixed_gate_control_is_wired_into_record_frame_with_default_fallback` — source pin (markers
+  assembled at run time so the test's own text cannot satisfy them) that `record_frame` reads
+  the env once, routes `Misc5.z` through `bridge_gate_value`, calls the reset-lock helpers,
+  logs `gateLock=fixed`, and that the old inline ramp call site is gone while the `None` branch
+  keeps the original `ramp * confidence` expression.
+
+Commands (from `renderer/`, `TEMP/TMP = target/tmp-test`, all exit 0):
+
+```
+cargo fmt --all
+cargo test -p redstone-ffx --lib --offline        # 151 passed, 0 failed
+cargo test -p redstone-rt --lib --offline         # 220 passed, 0 failed, 1 ignored
+cargo test -p redstone-shaders --offline          # all passed
+cargo test -p redstone-native --lib --offline     # 88 passed, 0 failed, 22 ignored
+```
+
+No shader source changed, so the `shaders/tests/catalog.rs` NRC SOURCE_SHA/byte pins are
+unchanged; DXC compile was not required. No Java changed, so Gradle was not run.
+
+### Residual risk
+
+* No runtime capture has been taken with this control yet. The lead's paired run must confirm
+  one `RESET #1 reason=init` per launch, stable `bridgeGate=1.0000`/`gateLock=fixed` lines,
+  zero further resets, and the gate-0 capture matching the path preview.
+* A bridge<->hybrid route change (a path-trace dispatch failure falls back to hybrid for a
+  frame) still clears and re-arms the lock by design, so the re-entry does its one init reset.
+  For a clean paired capture the diag log must show a single `path-trace bridge ON` /
+  `RESET #1` / `ARMED` triple per launch and no repeat.
+* `DX12_NRC_FIXED_GATE=1` vs `0` are the frame-matched arms: both run the Java
+  `NRC_PATH_ADD_PS` additive pass over the same path preview, and only `GiTex.rgb` (the NRC
+  correction) differs. If the off arm is instead `DX12_NRC_PATH_BRIDGE=0`, that arm skips the
+  additive pass altogether; the on arm's gamma decode/re-encode can then differ by up to one
+  8-bit LSB even at gate 0. Treat a ≤1/255 component delta as compositor round-trip noise, or
+  use gate 1 vs gate 0 for pure attribution.
+* `gate=1` from the very first bridge frame applies NRC while the cache is still untrained.
+  The shader's agreement term (`agree^2`, zero for an untrained prediction) and the hard 4 %
+  relative bound still cap that early correction, and the 3600-frame warmup is only about
+  prediction quality now, not about opening the gate. For attribution runs this is intended;
+  for judging shipped visuals keep using the default gate.
+* The gate-0 arm still runs NRC inference and training (with the sampled-only target plan);
+  it is a frame-matched image-attribution arm, **not** a performance A/B for NRC cost.
+* The lock deliberately overrides the frozen scene-change reset contract while active (a
+  camera jump or config change will not reset the cache). This is test-only, opt-in, and the
+  default path (env unset) is unchanged; do not leave the variable set for visual-quality
+  runs or live play.
+* The control is read once per process and applies to every bridge session in that process;
+  per-row env changes inside one launch are not supported.

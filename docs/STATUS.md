@@ -361,6 +361,21 @@ cap=64 (blockEntities/heldItems 0 at template pose → unit-tested only, not in-
 Tests: Java **152**, redstone-rt **220**, native 88 (+22 ignored), shaders green, full workspace
 green, ABI OK. Build DLL `c8764acf57c55f667b455f1d281d9812e748d026b6d8e7b81cda96ad708185d8`;
 live `fleet-round31-live` 29.9 fps masks1.0 clean, config aligned; goal active 31/120.
+**Round 32 — NRC fixed-gate control + robust smoke median gate:** `DX12_NRC_FIXED_GATE=0..1`
+(radiance_cache.rs) pins bridgeGate and locks resets after entry; tests ffx151. Scenario
+`nrc-fixed-gate.json` (FG off, warmup3600, 1280×720). Runtime DLL
+`6b5251fdc9b129c946012ca3a1c6dfee600f2a1d28e060e9a51197cbf2ace6b2`: gate1 100.6fps / gate0 92.6fps;
+ARMED lines for1.0000/#3 frame397 and0.0000/#3 frame401; periodic frames show gateLock=fixed,
+bridgeGate=1.0000/0.0000 through frame4140 (one later RESET#4 init frame4180 in tail, needs
+confirmation). gate1-vs-gate0 full mean abs1.0193/255,p95 5,p99 9,max56,>1 29.66%,>2 19.83%; wall
+abs0.928 signed+0.231; grass1.118 signed-0.272; sky0.424 p9915 (cloud drift). Same compositor, only
+gate differs; tighter than earlier non-matched1.19/p9922/49.7%>2; residual dynamics. Smoke gate:
+`check.ps1 -Fast` now 3 same-build launches, 600 warmup+600 fps frames, maxFps240, median/spread
+reported; lib tests38, selftest36 pass. E2E `check.ps1 -Fast -SmokeFpsRepeats3`: launches
+200.1/212.6/218.1, median212.6fps, spread8.4%, masks0.308/0.303 pass; fps numeric gate FAIL +79%
+vs stale baseline118.8 (invalidated), baseline/policy untouched. Evidence
+docs/evidence/smoke-fps-median-20261221.json + run log. Live fleet-round32-live DLL6b5251fd
+30.0fps masks raw0.9600/resolved0.9150 clean, config aligned; goal active 32/120.
 Default-hybrid no-regression: after pinning LOD off in the bench shipped-profile, a focused
 direct smoke measured 103.9 fps (p50 9.44 ms, p99 12.64 ms, windowFocused=true, masks within ~1.5%).
 Automated factory smoke rows were marked `windowFocused=false` by the new telemetry and were

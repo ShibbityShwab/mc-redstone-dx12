@@ -1445,5 +1445,59 @@ class WindowsPowerShellEnvTest(unittest.TestCase):
         self.assertIn(r"C:\Windows\system32\WindowsPowerShell\v1.0\Modules", parts)
 
 
+class SmokeFpsMedianPowerShellTest(unittest.TestCase):
+    """The factory smoke fps median is proven in PowerShell without a client launch."""
+
+    def test_powershell_aggregation_unit_tests(self):
+        repo = Path(__file__).resolve().parents[2]
+        script = repo / "scripts" / "smoke-fps-lib.tests.ps1"
+        self.assertTrue(script.exists(), script)
+        powershell = shutil.which("powershell.exe")
+        if not powershell:
+            self.skipTest("Windows PowerShell is required for the smoke fps aggregation tests")
+        proc = subprocess.run(
+            [powershell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script)],
+            cwd=str(repo), capture_output=True, text=True, timeout=120, errors="replace")
+        self.assertEqual(proc.returncode, 0, (proc.stdout or "") + "\n" + (proc.stderr or ""))
+        self.assertIn("SMOKE FPS LIB TESTS PASS", proc.stdout)
+
+    def test_smoke_fps_scenario_leaves_measurement_knobs_to_bench(self):
+        repo = Path(__file__).resolve().parents[2]
+        scenario = json.loads((repo / "bench" / "scenarios" / "smoke-fps.json").read_text(
+            encoding="utf-8"))
+        row = scenario["scenarios"][0]
+        self.assertEqual(row["id"], "smoke")
+        # bench_warmup / bench_frames are ignored when the scenario row sets warmup/samples.
+        self.assertNotIn("warmup", row)
+        self.assertNotIn("samples", row)
+        self.assertEqual(scenario["pose"], [20.17, 68.62, -381.82, 45.0])
+        self.assertEqual(row["time"], 9000)
+
+    def test_check_fast_dry_run_plans_three_long_launches(self):
+        repo = Path(__file__).resolve().parents[2]
+        script = repo / "scripts" / "check.ps1"
+        powershell = shutil.which("powershell.exe")
+        if not powershell:
+            self.skipTest("Windows PowerShell is required for the check.ps1 dry-run test")
+        proc = subprocess.run(
+            [powershell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script),
+             "-Fast", "-DryRun"],
+            cwd=str(repo), capture_output=True, text=True, timeout=120, errors="replace")
+        out = (proc.stdout or "") + "\n" + (proc.stderr or "")
+        self.assertEqual(proc.returncode, 0, out)
+        launches = [line for line in (proc.stdout or "").splitlines()
+                    if line.startswith("would run:")]
+        self.assertEqual(len(launches), 3, out)
+        self.assertIn("smoke-fps.json", launches[0])
+        for index, command in enumerate(launches, start=1):
+            self.assertIn(f"-Tag check-r{index}", command)
+            self.assertIn("-WarmupFrames 600", command)
+            self.assertIn("-FpsFrames 600", command)
+            self.assertIn("-MaxFps 240", command)
+            self.assertIn("-NoBuild", command)
+        self.assertNotIn("build renderer", out)
+        self.assertNotIn("client launched", out)
+
+
 if __name__ == "__main__":
     unittest.main()
