@@ -1395,6 +1395,59 @@ options restored.
 - Goal active (round 32/120). Next: confirm NRC gate tail reset behavior, owner-approved baseline
   refresh, full-primary quality, in-world proxy acceptance, realistic LabPBR look-dev.
 
+## Round 33 — full-primary quality slice: auto exposure, guide-aware denoise, Reinhard option
+
+`full-primary-look` implemented a Java-only quality slice inside `Dx12PathTracePass` full-primary
+pipelines (no Rust/HLSL/ABI change; default guided path untouched):
+
+- **Auto exposure (default ON for full-primary only):** `TONEMAP_FULL_PRIMARY_TEMPLATE_PS` evaluates
+  the same 8×8 stratified grid of `LinearColor.Load` points per tone-map pixel (no extra pass,
+  buffer or readback). Luminance clamped `[0.01,64]`; samples with `lum ≤ 0.75` used when ≥8/64
+  remain (exclude bright sky/highlights), otherwise full-frame; geometric mean; `autoGain =
+  clamp(key / max(avgLum,0.01), 0.05, 8.0)`; manual `DX12_PT_FULL_PRIMARY_EXPOSURE` (default 1.0)
+  applied after auto gain as bias. Env `DX12_PT_FULL_PRIMARY_AUTO_EXPOSURE` unset/blank = on,
+  `0/off/false/no` = off; `DX12_PT_FULL_PRIMARY_AUTO_KEY` positive finite default **0.10**.
+- **Guide-edge-aware denoise (default strength 1.0):** 3×3 filter in `FULL_PRIMARY_PS` after
+  re-applied reconstruction, before emission addition. Neighbours reconstructed with the same
+  guide-reapply-once contract; coverage-sentinel mismatch skipped so sky/covered silhouettes never
+  blend; weight `exp(-d2/(2·0.12²))`, `d2=|dAlbedo|² + 2·dF0²`, centre weight 1; strength lerp.
+  Env `DX12_PT_FULL_PRIMARY_DENOISE` in `[0,1]` or on/off.
+- **Tone-map option:** `DX12_PT_FULL_PRIMARY_TONEMAP=aces|reinhard` (unknown → ACES); classic
+  Reinhard `x/(1+x)` before the single sRGB encode.
+- Stage-C history unchanged (same camera gate/relative clamp/0.65 mix); full-primary log now
+  reports `autoExposure=on autoKey=0.1 tonemap=aces denoise=1.0 … formula=…+primaryEmission; sky=
+  DirectDiffuse.rgb; emission=u10 linear-HDR added before transfer=autoExposure*exposure->ACES->sRGB;
+  history=Stage-C`. All `PT_FULL_*` defines are prepended only to full-primary pipelines; guided/
+  material-debug/emission-debug sources unchanged when env unset.
+- Tests: new `PathTraceFullPrimaryQualityTest` 4 tests; Java full suite **156 tests, 0 failures**;
+  DXC extracted preview matrix **46 variants compiled, 0 failures**; redstone-rt 220/native 88
+  regression checks green. Docs PATH-TRACE-PREVIEW-MODES §3.1/3.3/3.4/§8 + PT-08 updated.
+- **Runtime** (DLL `6b5251fd…` + rebuilt jar, env only `DX12_PT_FULL_PRIMARY=1`, max-quality
+  all-on): log shows `autoExposure=on autoKey=0.1 tonemap=aces denoise=1.0 … primaryEmission …
+  emission=u10 linear-HDR added before transfer=autoExposure*exposure->ACES->sRGB; history=Stage-C`;
+  **30.7 fps**, masks raw/resolved **1.0000**, capture ok. Compare same-pose captures:
+
+| Capture | mean RGB | median luma | p90 luma | dark (<8) frac | clip ≥250 frac |
+|---|---:|---:|---:|---:|---:|
+| old full-primary R19 (manual 1.0, no denoise) | 52.13 | 15.19 | 160.34 | 22.08% | 0% |
+| manual exposure 2.0 (auto off, denoise default in new build) | 69.68 | 28.85 | 201.69 | 8.29% | 0% |
+| **new auto default (key 0.10, denoise 1.0)** | **94.83** | **57.18** | **229.52** | **3.96%** | **0.24%** |
+
+  Auto mode makes the path-only image substantially brighter/readable (mean +82% vs R19,
+  dark pixels 22.1%→4.0%) with only 0.24% ≥250 clipping. Visually terrain/textures are now legible
+  in path-only output; **still not production quality**: silhouette/water raggedness, black holes
+  and noise remain, no raster carrier/textures/entities beyond path guides. Full-primary remains
+  opt-in experimental. Evidence [old R19](evidence/fleet-full-primary-vanilla-20261221.png),
+  [manual e2](evidence/fleet-full-primary-manual-e2-20261221.png),
+  [auto new](evidence/fleet-full-primary-auto-20261221.png). Auto/denoise cost is unmeasured
+  (64 loads/logs per tone-map pixel + up to ~40 loads per full-primary pixel; env opt-outs exist).
+- **Final live `fleet-round33-live`** (default guided, vanilla, new jar, DLL `6b5251fd…`, timing off):
+  **33.5 fps**, masks raw/resolved **1.0000**, clean live
+  [evidence/fleet-round33-live-20261221.webp](evidence/fleet-round33-live-20261221.webp); config
+  aligned, options `resourcePacks:[]`; client running max-quality all-on.
+- Goal active. Next: measure full-primary auto/denoise cost and tune noise further; confirm NRC
+  tail reset; owner baseline refresh; in-world block-entity/held-item proxies; realistic LabPBR.
+
 ## Goal round 17 — R-002 root cause fixed with dedicated RR-independent primary guide
 
 `guide-channel-fix` diagnosed round 16's sparse material guide:

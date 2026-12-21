@@ -577,3 +577,18 @@ animation, PNG round trip) and full `gradlew.bat -p java-mod build --offline --n
 this unit; see `renderer/docs/P-020c-LABPBR.md` §10 for
 the full old-vs-new table and residual risks. Stale prose in
 `docs/PATH-TRACE-STAGE-C-2026-12-14.md` and `docs/STATUS.md` was not edited (outside write scope).
+
+## Full-primary quality slice (2026-12-21) — emission placement unchanged
+
+The opt-in `DX12_PT_FULL_PRIMARY=1` preview gained shader-side auto exposure, an optional
+Reinhard transfer and a default-on 3x3 guide-edge-aware spatial denoise (see
+[`PATH-TRACE-PREVIEW-MODES.md`](PATH-TRACE-PREVIEW-MODES.md) §3.3, §3.4 and §8). The primary-
+emission contract is unchanged: `u10` is still copied to `t6` after the path-trace/RR dispatch
+and `FULL_PRIMARY_PS` still adds `NonNeg(PrimaryEmission.rgb)` as linear scene radiance after
+the reconstructed `covered ? diffuse + specular : DirectDiffuse.rgb` radiance. With denoise
+enabled in its default full-primary form the spatial filter runs on the reconstructed radiance
+**before** that emission addition, so emissive texels are not spatially filtered; then the
+combined linear HDR value goes through auto exposure (default on, key 0.10) × manual
+`PT_EXPOSURE`, the ACES (default) or Reinhard fit, and one sRGB encode. The guided preview's
+ACES-fitted additive emission and the material-debug exclusion are untouched. No HLSL, native
+channel, copy export, descriptor or ABI changed in this slice.

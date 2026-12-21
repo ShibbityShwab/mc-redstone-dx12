@@ -376,6 +376,17 @@ reported; lib tests38, selftest36 pass. E2E `check.ps1 -Fast -SmokeFpsRepeats3`:
 vs stale baseline118.8 (invalidated), baseline/policy untouched. Evidence
 docs/evidence/smoke-fps-median-20261221.json + run log. Live fleet-round32-live DLL6b5251fd
 30.0fps masks raw0.9600/resolved0.9150 clean, config aligned; goal active 32/120.
+**Round 33 — full-primary quality slice (Java-only, default guided untouched):** auto exposure
+default ON for full-primary only (env AUTO_EXPOSURE, AUTO_KEY0.10, EXPOSURE bias; 8×8 stratified
+highlight-robust geometric mean, gain clamp0.05–8), guide-edge-aware 3×3 denoise default1.0
+(`DX12_PT_FULL_PRIMARY_DENOISE`), Reinhard tonemap option; Stage-C history unchanged. Java **156
+tests 0 fail**, DXC46 variants OK; rt220/native88 green. Runtime DLL6b5251fd + new jar, env only
+DX12_PT_FULL_PRIMARY=1: log autoExposure=on autoKey0.1 tonemap=aces denoise=1.0; 30.7fps masks1.0
+capture ok. Auto vs old R19: mean52.13→94.83, median luma15.19→57.18, p90 160.3→229.5, dark<8
+22.08%→3.96%, clip≥250 only0.24%; manual e2 mean69.68/median28.85/dark8.29%. Brighter/readable
+path-only but still noisy/ragged/no raster carrier → experimental opt-in, cost unmeasured. Final
+live fleet-round33-live default guided 33.5fps masks1.0 clean, config aligned, DLL6b5251fd; goal
+active. Next: full-primary cost/noise, NRC tail reset, owner baseline refresh, in-world proxies.
 Default-hybrid no-regression: after pinning LOD off in the bench shipped-profile, a focused
 direct smoke measured 103.9 fps (p50 9.44 ms, p99 12.64 ms, windowFocused=true, masks within ~1.5%).
 Automated factory smoke rows were marked `windowFocused=false` by the new telemetry and were

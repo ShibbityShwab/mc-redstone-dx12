@@ -47,7 +47,12 @@ import java.util.Locale;
  *       {@code diffuseAlbedo*(DirectDiffuse + IndirectDiffuse) + specularF0*(DirectSpecular +
  *       IndirectSpecular)}, with the sky/uncovered sentinel taken from {@code DirectDiffuse.rgb}
  *       directly. A dedicated tone-map applies the exposure scale, the ACES fit and the sRGB
- *       encode once, in that order.</li>
+ *       encode once, in that order. For full-primary only, auto exposure (8x8 log-average,
+ *       on by default; {@code DX12_PT_FULL_PRIMARY_AUTO_EXPOSURE}, key
+ *       {@code DX12_PT_FULL_PRIMARY_AUTO_KEY}), a guide-edge-aware 3x3 spatial denoise
+ *       ({@code DX12_PT_FULL_PRIMARY_DENOISE}) and an optional Reinhard transfer
+ *       ({@code DX12_PT_FULL_PRIMARY_TONEMAP}) are prepended as compile-time defines; see
+ *       {@code docs/PATH-TRACE-PREVIEW-MODES.md} §3.3/§3.4.</li>
  *   <li>{@code DX12_PT_MATERIAL_DEBUG=1} (or {@code albedo}/{@code f0}/{@code metal}) — replace
  *       the preview with the decoded first-bounce material guide: by default a three-panel view
  *       (diffuseAlbedo | scalar specularF0 | derived high-F0/metal-likely mask). This mode takes
@@ -77,6 +82,25 @@ final class Dx12PathTracePass {
     static final String EMISSION_DEBUG_ENV = "DX12_PT_EMISSION_DEBUG";
     /** Optional exposure multiplier for the full-primary tone-map (default 1.0). */
     static final String FULL_PRIMARY_EXPOSURE_ENV = "DX12_PT_FULL_PRIMARY_EXPOSURE";
+    /**
+     * Full-primary luminance auto-exposure switch. Unset/blank means ON for the opt-in
+     * full-primary preview; explicit off values disable it and leave only the manual multiplier.
+     */
+    static final String FULL_PRIMARY_AUTO_EXPOSURE_ENV = "DX12_PT_FULL_PRIMARY_AUTO_EXPOSURE";
+    /** Scene-linear luminance target for the full-primary auto-exposure (default 0.10). */
+    static final String FULL_PRIMARY_AUTO_KEY_ENV = "DX12_PT_FULL_PRIMARY_AUTO_KEY";
+    /** Full-primary display transfer: {@code aces} (default) or {@code reinhard}. */
+    static final String FULL_PRIMARY_TONEMAP_ENV = "DX12_PT_FULL_PRIMARY_TONEMAP";
+    /** Full-primary 3x3 guide-edge-aware denoise strength in [0, 1] (default 1.0 = on). */
+    static final String FULL_PRIMARY_DENOISE_ENV = "DX12_PT_FULL_PRIMARY_DENOISE";
+
+    static final float FULL_PRIMARY_AUTO_KEY_DEFAULT = 0.10f;
+    static final float FULL_PRIMARY_DENOISE_DEFAULT = 1.0f;
+    static final float AUTO_EXPOSURE_MIN_GAIN = 0.05f;
+    static final float AUTO_EXPOSURE_MAX_GAIN = 8.0f;
+
+    static final int TONEMAP_ACES = 0;
+    static final int TONEMAP_REINHARD = 1;
 
     static final int MODE_GUIDED = 0;
     static final int MODE_FULL_PRIMARY = 1;
@@ -107,6 +131,14 @@ final class Dx12PathTracePass {
         previewMode(FULL_PRIMARY, MATERIAL_DEBUG_MODE, EMISSION_DEBUG_MODE);
     static final float FULL_PRIMARY_EXPOSURE =
         exposure(System.getenv(FULL_PRIMARY_EXPOSURE_ENV));
+    static final boolean FULL_PRIMARY_AUTO_EXPOSURE_ENABLED =
+        autoExposureOn(System.getenv(FULL_PRIMARY_AUTO_EXPOSURE_ENV));
+    static final float FULL_PRIMARY_AUTO_KEY =
+        positiveFinite(System.getenv(FULL_PRIMARY_AUTO_KEY_ENV), FULL_PRIMARY_AUTO_KEY_DEFAULT);
+    static final int FULL_PRIMARY_TONEMAP_MODE =
+        tonemapMode(System.getenv(FULL_PRIMARY_TONEMAP_ENV));
+    static final float FULL_PRIMARY_DENOISE_STRENGTH =
+        denoiseStrength(System.getenv(FULL_PRIMARY_DENOISE_ENV));
 
     private static final String COMPOSITE_PS = """
         Texture2D<float4> SceneColor : register(t0);
@@ -363,6 +395,13 @@ final class Dx12PathTracePass {
         Texture2D<float4> PrimaryEmission : register(t6);
 #endif
 
+#ifndef PT_FULL_DENOISE
+#define PT_FULL_DENOISE 1
+#endif
+#ifndef PT_FULL_DENOISE_STRENGTH
+#define PT_FULL_DENOISE_STRENGTH 1.0
+#endif
+
         float3 NonNeg(float3 c) { return max(c, 0.0); }
 
         // AMD RR 1.2.1 albedo-free guide contract; must stay in step with COMPOSITE_PS and
@@ -411,6 +450,66 @@ final class Dx12PathTracePass {
             return true;
         }
 
+        // Neighbour reconstruction for the full-primary spatial denoise: the identical
+        // reapply-once contract as main() (guide multiplied once, sky sentinel unmodulated).
+        float3 FullPrimaryNeighbour(uint2 q, out bool nCovered, out float3 nDiffuseAlbedo,
+                                    out float nSpecularF0)
+        {
+            float4 ndd = DirectDiffuse.Load(int3(q, 0));
+            float4 nid = IndirectDiffuse.Load(int3(q, 0));
+            float4 nds = DirectSpecular.Load(int3(q, 0));
+            float4 nis = IndirectSpecular.Load(int3(q, 0));
+#if PT_GUIDE_DEDICATED
+            nCovered = DecodeDedicatedGuide(PrimaryGuide.Load(int3(q, 0)), nDiffuseAlbedo,
+                nSpecularF0);
+#else
+            nCovered = DecodePrimaryGuide(ndd.a, nds.a, nDiffuseAlbedo, nSpecularF0);
+#endif
+            float3 nDiffuse = nDiffuseAlbedo * (NonNeg(ndd.rgb) + NonNeg(nid.rgb));
+            float3 nSpecular = float3(nSpecularF0, nSpecularF0, nSpecularF0)
+                * (NonNeg(nds.rgb) + NonNeg(nis.rgb));
+            return nCovered ? (nDiffuse + nSpecular) : NonNeg(ndd.rgb);
+        }
+
+#if PT_FULL_DENOISE
+        // 3x3 spatial reconstruction filter (default on for full-primary; disabled by
+        // DX12_PT_FULL_PRIMARY_DENOISE=0). A neighbour contributes only when it has the same
+        // coverage sentinel and a similar decoded first-bounce guide (diffuseAlbedo + scalar
+        // F0), so noise in the RR-denoised signals is averaged inside a material and inside sky
+        // without smearing across material/silhouette edges. Weights depend on the guide only,
+        // never on the noisy radiance, so noisy water/specular neighbours still average.
+        float3 DenoiseFullPrimary(uint2 p, float3 center, bool covered, float3 diffuseAlbedo,
+                                  float specularF0)
+        {
+            uint extentW, extentH, extentLevels;
+            DirectDiffuse.GetDimensions(0, extentW, extentH, extentLevels);
+            int2 maxQ = int2(max(extentW, 1u) - 1u, max(extentH, 1u) - 1u);
+            float3 sum = center;
+            float weightSum = 1.0;
+            [unroll] for (int dy = -1; dy <= 1; ++dy)
+            {
+                [unroll] for (int dx = -1; dx <= 1; ++dx)
+                {
+                    if (dx == 0 && dy == 0) continue;
+                    int2 q = clamp(int2(p) + int2(dx, dy), int2(0, 0), maxQ);
+                    bool nCovered;
+                    float3 nDiffuseAlbedo;
+                    float nSpecularF0;
+                    float3 nRadiance = FullPrimaryNeighbour((uint2)q, nCovered, nDiffuseAlbedo,
+                        nSpecularF0);
+                    if (nCovered != covered) continue;
+                    float3 dAlbedo = nDiffuseAlbedo - diffuseAlbedo;
+                    float dF0 = nSpecularF0 - specularF0;
+                    float guideDist2 = dot(dAlbedo, dAlbedo) + 2.0 * dF0 * dF0;
+                    float w = exp(-guideDist2 / (2.0 * 0.12 * 0.12));
+                    sum += nRadiance * w;
+                    weightSum += w;
+                }
+            }
+            return sum / max(weightSum, 1.0e-5);
+        }
+#endif
+
         float4 main(float4 position : SV_POSITION, float2 uv : TEXCOORD0) : SV_TARGET
         {
             uint2 p = (uint2)max(position.xy, float2(0.0, 0.0));
@@ -434,6 +533,11 @@ final class Dx12PathTracePass {
             // Payload 0 is the primary-sky / uncovered sentinel: DirectDiffuse.rgb already holds
             // the physical SkyRadiance() and is never re-modulated. All other buckets are zero.
             float3 radiance = covered ? (diffuse + specular) : NonNeg(dd.rgb);
+#if PT_FULL_DENOISE
+            // Spatial denoise of the re-applied reconstruction before the additive emission.
+            float3 denoised = DenoiseFullPrimary(p, radiance, covered, diffuseAlbedo, specularF0);
+            radiance = lerp(radiance, denoised, PT_FULL_DENOISE_STRENGTH);
+#endif
 #if PT_EMISSION_AVAILABLE
             // Additive primary emission is already linear scene radiance and is added BEFORE
             // exposure -> ACES -> sRGB. Sky writes zero, so its sentinel path is unchanged.
@@ -475,6 +579,15 @@ final class Dx12PathTracePass {
     private static final String TONEMAP_FULL_PRIMARY_TEMPLATE_PS = """
         Texture2D<float4> LinearColor : register(t0);
         static const float PT_EXPOSURE = __PT_FULL_EXPOSURE__;
+#ifndef PT_FULL_AUTO_EXPOSURE
+#define PT_FULL_AUTO_EXPOSURE 1
+#endif
+#ifndef PT_FULL_AUTO_KEY
+#define PT_FULL_AUTO_KEY 0.10
+#endif
+#ifndef PT_FULL_TONEMAP_REINHARD
+#define PT_FULL_TONEMAP_REINHARD 0
+#endif
 
         float3 LinearToSrgb(float3 c)
         {
@@ -490,11 +603,77 @@ final class Dx12PathTracePass {
             return saturate((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14));
         }
 
+#if PT_FULL_AUTO_EXPOSURE
+        // Screen-space log-average auto-exposure for the opt-in full-primary preview.
+        // Every pixel evaluates the same 8x8 stratified grid of Load points from the linear-HDR
+        // buffer, so the scale is global and spatially uniform. The statistic is a
+        // highlight-robust geometric mean of luminance: samples above 0.75 scene-linear (sky,
+        // haze, emissive highlights) are excluded when at least 8 of the 64 samples remain; if
+        // fewer remain, the full-frame mean is used. Luminance is floored at 0.01 and capped at
+        // 64 (the path shader's firefly clamp) before the log average. The gain targets
+        // PT_FULL_AUTO_KEY (default 0.10 scene-linear -> about 0.39 sRGB average after the ACES
+        // fit; measured on the round-19 capture: 4.0x gain, 0% clipped) and is clamped to
+        // [0.05, 8.0] so a nearly black or nearly white frame cannot
+        // produce an unbounded scale.
+        static const float PT_AUTO_LUM_FLOOR = 0.01;
+        static const float PT_AUTO_HIGHLIGHT = 0.75;
+        static const float PT_AUTO_MIN_GAIN = 0.05;
+        static const float PT_AUTO_MAX_GAIN = 8.0;
+        static const float3 PT_LUMA = float3(0.2126, 0.7152, 0.0722);
+
+        float FullPrimaryAutoExposure()
+        {
+            uint w, h, levels;
+            LinearColor.GetDimensions(0, w, h, levels);
+            uint maxX = max(w, 1u) - 1u;
+            uint maxY = max(h, 1u) - 1u;
+            float logAll = 0.0;
+            float logLit = 0.0;
+            uint litCount = 0u;
+            [unroll] for (int gy = 0; gy < 8; ++gy)
+            {
+                [unroll] for (int gx = 0; gx < 8; ++gx)
+                {
+                    uint sx = min((uint)((gx + 0.5) * 0.125 * (float)w), maxX);
+                    uint sy = min((uint)((gy + 0.5) * 0.125 * (float)h), maxY);
+                    float3 s = max(LinearColor.Load(int3(sx, sy, 0)).rgb, 0.0);
+                    float lum = clamp(dot(s, PT_LUMA), PT_AUTO_LUM_FLOOR, 64.0);
+                    float lg = log(lum);
+                    logAll += lg;
+                    if (lum <= PT_AUTO_HIGHLIGHT)
+                    {
+                        logLit += lg;
+                        litCount++;
+                    }
+                }
+            }
+            float logSum = logAll;
+            float count = 64.0;
+            if (litCount >= 8u)
+            {
+                logSum = logLit;
+                count = (float)litCount;
+            }
+            float avgLum = exp(logSum / count);
+            return clamp(PT_FULL_AUTO_KEY / max(avgLum, PT_AUTO_LUM_FLOOR),
+                PT_AUTO_MIN_GAIN, PT_AUTO_MAX_GAIN);
+        }
+#endif
+
         float4 main(float4 position : SV_POSITION, float2 uv : TEXCOORD0) : SV_TARGET
         {
             uint2 p = (uint2)max(position.xy, float2(0.0, 0.0));
             float3 c = max(LinearColor.Load(int3(p, 0)).rgb, 0.0);
+#if PT_FULL_AUTO_EXPOSURE
+            c *= FullPrimaryAutoExposure();
+#endif
+#if PT_FULL_TONEMAP_REINHARD
+            // Optional classic Reinhard fit (DX12_PT_FULL_PRIMARY_TONEMAP=reinhard); no ACES.
+            float3 x = c * PT_EXPOSURE;
+            c = x / (1.0 + x);
+#else
             c = AcesFitted(c * PT_EXPOSURE);
+#endif
             return float4(LinearToSrgb(c), 1.0);
         }
         """;
@@ -830,15 +1009,132 @@ final class Dx12PathTracePass {
 
     /** Positive finite exposure multiplier; anything else falls back to 1.0. */
     static float exposure(String value) {
+        return positiveFinite(value, 1.0f);
+    }
+
+    /** Positive finite float parser with a caller-supplied fallback (invalid input -> fallback). */
+    static float positiveFinite(String value, float fallback) {
         if (value == null || value.isBlank()) {
-            return 1.0f;
+            return fallback;
         }
         try {
             float parsed = Float.parseFloat(value.trim());
-            return Float.isFinite(parsed) && parsed > 0.0f ? parsed : 1.0f;
+            return Float.isFinite(parsed) && parsed > 0.0f ? parsed : fallback;
         } catch (NumberFormatException ignored) {
-            return 1.0f;
+            return fallback;
         }
+    }
+
+    /**
+     * {@code DX12_PT_FULL_PRIMARY_AUTO_EXPOSURE}: default ON for the opt-in full-primary preview.
+     * Only explicit off values disable it; unset/blank and on values (or an unrecognised value)
+     * leave the default auto exposure enabled.
+     */
+    static boolean autoExposureOn(String value) {
+        if (value == null) {
+            return true;
+        }
+        switch (value.trim().toLowerCase(Locale.ROOT)) {
+            case "0":
+            case "off":
+            case "false":
+            case "no":
+                return false;
+            default:
+                return true;
+        }
+    }
+
+    /** {@code DX12_PT_FULL_PRIMARY_AUTO_KEY}: positive finite target, default 0.10. */
+    static float autoKey(String value) {
+        return positiveFinite(value, FULL_PRIMARY_AUTO_KEY_DEFAULT);
+    }
+
+    /**
+     * {@code DX12_PT_FULL_PRIMARY_TONEMAP}: {@code aces} (default/blank/0/filmic) or
+     * {@code reinhard} (1). Anything else falls back to ACES, never a silent Reinhard remap.
+     */
+    static int tonemapMode(String value) {
+        if (value == null) {
+            return TONEMAP_ACES;
+        }
+        switch (value.trim().toLowerCase(Locale.ROOT)) {
+            case "reinhard":
+            case "1":
+                return TONEMAP_REINHARD;
+            default:
+                return TONEMAP_ACES;
+        }
+    }
+
+    static String tonemapName(int mode) {
+        return mode == TONEMAP_REINHARD ? "reinhard" : "aces";
+    }
+
+    /**
+     * {@code DX12_PT_FULL_PRIMARY_DENOISE}: strength in [0, 1], default 1.0 (on). Explicit off
+     * values and numeric zero disable it; on values mean 1.0; numeric values are clamped to
+     * [0, 1]; blank/unparsable/non-finite values fall back to the default 1.0.
+     */
+    static float denoiseStrength(String value) {
+        if (value == null || value.isBlank()) {
+            return FULL_PRIMARY_DENOISE_DEFAULT;
+        }
+        String v = value.trim().toLowerCase(Locale.ROOT);
+        switch (v) {
+            case "off":
+            case "false":
+            case "no":
+                return 0.0f;
+            case "on":
+            case "true":
+            case "yes":
+                return 1.0f;
+            default:
+                break;
+        }
+        try {
+            float parsed = Float.parseFloat(v);
+            if (!Float.isFinite(parsed)) {
+                return FULL_PRIMARY_DENOISE_DEFAULT;
+            }
+            return Math.max(0.0f, Math.min(1.0f, parsed));
+        } catch (NumberFormatException ignored) {
+            return FULL_PRIMARY_DENOISE_DEFAULT;
+        }
+    }
+
+    /**
+     * CPU mirror of the tone-map auto-exposure gain:
+     * {@code clamp(key / max(avgLuminance, 0.01), 0.05, 8.0)}. The shader computes the same
+     * value from its 8x8 geometric-mean luminance; this mirror is used by the CPU contract tests.
+     */
+    static float autoExposureGain(float averageSceneLuminance, float key) {
+        float avg = Math.max(averageSceneLuminance, 0.01f);
+        return Math.max(AUTO_EXPOSURE_MIN_GAIN, Math.min(AUTO_EXPOSURE_MAX_GAIN, key / avg));
+    }
+
+    /**
+     * Per-run compile-time configuration for the full-primary-only shader options: denoise
+     * strength, auto exposure/key and the display transfer. The defaults are written into the
+     * text blocks with {@code #ifndef}, so the unprefixed {@link #TONEMAP_FULL_PRIMARY_PS} is the
+     * default auto-ACES configuration. These defines are prepended only to the full-primary
+     * pipelines; guided/default shader sources never see them.
+     */
+    static String fullPrimaryDefine(boolean denoiseOn, float denoiseStrength, boolean autoExposure,
+                                    float autoKey, int tonemap) {
+        return "#define PT_FULL_DENOISE " + (denoiseOn ? "1" : "0") + "\n"
+            + "#define PT_FULL_DENOISE_STRENGTH " + Float.toString(denoiseStrength) + "\n"
+            + "#define PT_FULL_AUTO_EXPOSURE " + (autoExposure ? "1" : "0") + "\n"
+            + "#define PT_FULL_AUTO_KEY " + Float.toString(autoKey) + "\n"
+            + "#define PT_FULL_TONEMAP_REINHARD "
+            + (tonemap == TONEMAP_REINHARD ? "1" : "0") + "\n";
+    }
+
+    static String fullPrimaryDefine() {
+        return fullPrimaryDefine(FULL_PRIMARY_DENOISE_STRENGTH > 0.0f,
+            FULL_PRIMARY_DENOISE_STRENGTH, FULL_PRIMARY_AUTO_EXPOSURE_ENABLED,
+            FULL_PRIMARY_AUTO_KEY, FULL_PRIMARY_TONEMAP_MODE);
     }
 
     /** Per-frame values copied from Dx12RtShadowDriver's already-computed camera/sun state. */
@@ -1194,8 +1490,12 @@ final class Dx12PathTracePass {
                 source = COMPOSITE_PS;
             }
             final String shader = guideDefine(dedicated) + emissionDefine(emission) + source;
+            // Full-primary quality options are compiled only into the full-primary pipeline;
+            // guided/default and the debug views keep their exact source.
+            final String pipelineShader = mode == MODE_FULL_PRIMARY
+                ? fullPrimaryDefine() + shader : shader;
             long handle = Dx12ShaderPackRenderer.createPipeline(
-                Dx12ShaderPackRenderer.FULLSCREEN_VS, shader, formatOrdinal,
+                Dx12ShaderPackRenderer.FULLSCREEN_VS, pipelineShader, formatOrdinal,
                 new int[]{3, 3, 3, 3, 3, 3, 3}, 0, 0);
             compositePipeline = handle;
             compositeFormat = formatOrdinal;
@@ -1217,8 +1517,10 @@ final class Dx12PathTracePass {
             ? FULL_PRIMARY_HISTORY_PS
             : COMPOSITE_HISTORY_PS;
         final String shader = guideDefine(dedicated) + emissionDefine(emission) + source;
+        final String pipelineShader = mode == MODE_FULL_PRIMARY
+            ? fullPrimaryDefine() + shader : shader;
         long handle = Dx12ShaderPackRenderer.createPipeline(
-            Dx12ShaderPackRenderer.FULLSCREEN_VS, shader, formatOrdinal,
+            Dx12ShaderPackRenderer.FULLSCREEN_VS, pipelineShader, formatOrdinal,
             new int[]{3, 3, 3, 3, 3, 3, 3, 3}, 0, 0);
         historyPipeline = handle;
         historyFormat = formatOrdinal;
@@ -1241,8 +1543,12 @@ final class Dx12PathTracePass {
         final String source = mode == MODE_FULL_PRIMARY
             ? TONEMAP_FULL_PRIMARY_PS
             : TONEMAP_PS;
+        // Full-primary-only quality options (auto exposure/key, tonemap). Guided and the debug
+        // views use TONEMAP_PS unchanged.
+        final String pipelineSource = mode == MODE_FULL_PRIMARY
+            ? fullPrimaryDefine() + source : source;
         long handle = Dx12ShaderPackRenderer.createPipeline(
-            Dx12ShaderPackRenderer.FULLSCREEN_VS, source, outputFormatOrdinal,
+            Dx12ShaderPackRenderer.FULLSCREEN_VS, pipelineSource, outputFormatOrdinal,
             new int[]{3}, 0, 0);
         tonemapPipeline = handle;
         tonemapFormat = outputFormatOrdinal;
@@ -1363,10 +1669,19 @@ final class Dx12PathTracePass {
             if (PREVIEW_MODE == MODE_FULL_PRIMARY) {
                 System.err.println("[rt-path-trace] preview mode=FULL_PRIMARY env="
                     + FULL_PRIMARY_ENV + "=1 exposure=" + FULL_PRIMARY_EXPOSURE
+                    + " autoExposure="
+                    + (FULL_PRIMARY_AUTO_EXPOSURE_ENABLED ? "on" : "off")
+                    + " autoKey=" + FULL_PRIMARY_AUTO_KEY
+                    + " tonemap=" + tonemapName(FULL_PRIMARY_TONEMAP_MODE)
+                    + " denoise=" + FULL_PRIMARY_DENOISE_STRENGTH
                     + " formula=diffuseAlbedo*(DirectDiffuse+IndirectDiffuse)+specularF0*"
                     + "(DirectSpecular+IndirectSpecular)+primaryEmission; sky=DirectDiffuse.rgb; "
                     + "emission=u10 linear-HDR added before "
-                    + "transfer=exposure->ACES->sRGB; history=Stage-C");
+                    + "transfer="
+                    + (FULL_PRIMARY_AUTO_EXPOSURE_ENABLED ? "autoExposure*exposure" : "exposure")
+                    + "->"
+                    + (FULL_PRIMARY_TONEMAP_MODE == TONEMAP_REINHARD ? "Reinhard" : "ACES")
+                    + "->sRGB; history=Stage-C");
                 System.err.flush();
             } else if (PREVIEW_MODE == MODE_MATERIAL_DEBUG) {
                 System.err.println("[rt-path-trace] preview mode=MATERIAL_DEBUG env="

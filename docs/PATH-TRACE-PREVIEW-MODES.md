@@ -26,6 +26,16 @@ falls back to the sampled `_s` alpha only when the atlas is absent; `metal`/`rgb
 No Java preview-mode source changed. See `PT-08-PRIMARY-EMISSION.md` and
 `renderer/docs/P-020c-LABPBR.md` "Round 23".
 
+**Round 26 / full-primary quality slice (2026-12-21):** opt-in `DX12_PT_FULL_PRIMARY=1` now
+defaults to **shader-side auto exposure** (8x8 highlight-robust log-average luminance, key 0.10),
+a **guide-edge-aware 3x3 spatial denoise** of the re-applied reconstruction, and keeps the
+existing Stage-C history. `DX12_PT_FULL_PRIMARY_AUTO_EXPOSURE=0` restores the manual-only path,
+`DX12_PT_FULL_PRIMARY_AUTO_KEY` tunes the luminance target,
+`DX12_PT_FULL_PRIMARY_TONEMAP=aces|reinhard` selects the transfer (ACES default), and
+`DX12_PT_FULL_PRIMARY_DENOISE=0..1|off|on` controls the filter strength (1.0 default). All are
+compiled into full-primary pipelines only; with `DX12_PT_FULL_PRIMARY` unset the guided/default
+preview shaders and pipelines are unchanged. See §3.3, §3.4 and §8.
+
 ## 1. Environment switches
 
 All switches are read **once at class initialization** into `static final` fields
@@ -41,6 +51,10 @@ another mode could not be reused.
 | `DX12_PT_MATERIAL_DEBUG` | off: unset/blank/`0`/`off`/`false`/`no`; mosaic: `1`/`on`/`true`/`yes`/`mosaic`/`material`/`all`; single views: `albedo`/`diffuse` (`2`), `f0`/`specular` (`3`), `metal`/`metallic` (`4`); `emission`/`emissive` = raw emission debug view | off | Show the decoded primary material guide instead of the lit preview. Material debug takes precedence over full-primary if both are set; the `emission` alias enters the dedicated raw emission debug view (see §4.1). Unknown values are off, never a silent remap. |
 | `DX12_PT_EMISSION_DEBUG` | off: unset/blank/`0`/`off`/`false`/`no`; raw: `1`/`on`/`true`/`yes`/`raw`/`linear`; brightness: `2`/`brightness`/`bright`/`aces`/`tonemap` | off | Diagnostic view of the copied primary-emission channel `t6` (see §4.1). Takes precedence over material debug, full-primary and guided; never uses history. Unknown values are off. |
 | `DX12_PT_FULL_PRIMARY_EXPOSURE` | positive finite float | `1.0` | Exposure multiplier in the dedicated full-primary tone-map only. Zero, negative, NaN/Inf, unparsable or blank values fall back to `1.0`. |
+| `DX12_PT_FULL_PRIMARY_AUTO_EXPOSURE` | explicit off: `0`/`off`/`false`/`no`; anything else (including unset/blank) = on | `on` (full-primary only) | Enables the shader-side 8x8 highlight-robust log-average auto exposure in the full-primary tone-map. With `EXPOSURE` it is a fine-tune bias (`gain = autoGain * PT_EXPOSURE`); `=0` makes `EXPOSURE` the only multiplier (old manual path). Ignored by guided/debug modes. |
+| `DX12_PT_FULL_PRIMARY_AUTO_KEY` | positive finite float | `0.10` | Scene-linear luminance target for auto exposure: `autoGain = clamp(key / max(geometricMeanLuma, 0.01), 0.05, 8.0)`. 0.10 maps to about 0.39 sRGB average after the ACES fit. Invalid/blank values fall back to `0.10`. |
+| `DX12_PT_FULL_PRIMARY_TONEMAP` | `aces` (also `0`/`filmic`/blank) or `reinhard` (`1`) | `aces` | Full-primary display transfer fit after exposure: Narkowicz ACES (default, unchanged) or classic Reinhard `x/(1+x)`. Unknown values fall back to ACES. |
+| `DX12_PT_FULL_PRIMARY_DENOISE` | off: `off`/`false`/`no`; on: `on`/`true`/`yes`; float strength clamped to `[0,1]` | `1.0` (full-primary only) | Strength of the guide-edge-aware 3x3 spatial filter applied to the re-applied full-primary radiance before emission addition and Stage-C history/tonemap. `0`/`off` disables it and restores the old reconstruction text; invalid/blank values fall back to `1.0`. Ignored by guided/debug modes. |
 
 With both mode variables unset the selected mode is `GUIDED`: the `COMPOSITE_PS` /
 `COMPOSITE_HISTORY_PS` / `TONEMAP_PS` bodies and the guided-raster formula are used, and no
@@ -134,16 +148,23 @@ The reconstruction target is RGBA16F **linear scene radiance** (`sunStrength = 4
 driver, firefly clamp 64 per bucket). `TONEMAP_FULL_PRIMARY_PS` replaces the default guided
 `TONEMAP_PS` for this mode only:
 
-1. exposure: `c = max(LinearColor.rgb, 0.0) * PT_EXPOSURE`, `PT_EXPOSURE = 1.0` unless
-   `DX12_PT_FULL_PRIMARY_EXPOSURE` overrides it;
-2. Narkowicz ACES fit (same constants already present in `COMPOSITE_PS`):
-   `saturate((x * (2.51*x + 0.03)) / (x * (2.43*x + 0.59) + 0.14))`;
-3. one sRGB OETF encode (`1.055*pow(c, 1/2.4)-0.055`, linear segment at 0.0031308) into the
+1. read the linear HDR pixel: `c = max(LinearColor.Load(p).rgb, 0.0)`;
+2. when auto exposure is on (default for full-primary, §3.3):
+   `c *= FullPrimaryAutoExposure()`; `PT_EXPOSURE` (the `DX12_PT_FULL_PRIMARY_EXPOSURE` value,
+   default 1.0) is then applied as a fine-tune bias. With `DX12_PT_FULL_PRIMARY_AUTO_EXPOSURE=0`
+   the auto factor is compiled out and `PT_EXPOSURE` is the only multiplier, exactly the previous
+   manual path;
+3. display fit: Narkowicz ACES (same constants already present in `COMPOSITE_PS`):
+   `saturate((x * (2.51*x + 0.03)) / (x * (2.43*x + 0.59) + 0.14))` on `c * PT_EXPOSURE`, or —
+   only with `DX12_PT_FULL_PRIMARY_TONEMAP=reinhard` — the classic `x / (1 + x)` on the same
+   exposed input (compiled `#if PT_FULL_TONEMAP_REINHARD`, default 0 = ACES);
+4. one sRGB OETF encode (`1.055*pow(c, 1/2.4)-0.055`, linear segment at 0.0031308) into the
    display colour target.
 
-So the full-primary route is **linear HDR -> exposure -> ACES -> sRGB once**. The default route
-stays **carrier sRGB-decode -> linear modulation -> sRGB encode only** (no exposure/ACES; the
-tone-map test and `PathTraceToneMap` document why double tone-mapping was removed).
+So the full-primary route is **linear HDR -> (auto exposure) * manual exposure -> ACES|Reinhard
+-> sRGB once**. The default route stays **carrier sRGB-decode -> linear modulation -> sRGB
+encode only** (no exposure/ACES; the tone-map test and `PathTraceToneMap` document why double
+tone-mapping was removed).
 
 For **guided** (`COMPOSITE_PS`), the carrier result is display-linear. The primary emission is
 therefore exposed/tone-mapped on its own with the same Narkowicz ACES fit and added before the
@@ -172,6 +193,101 @@ was written by the same preview mode. Any camera cut, resize, frame gap, failed 
 change makes the frame history-less and re-seeds the ping-pong buffer. In steady state with a
 static camera the blend converges toward the reconstructed radiance; a single fresh frame is
 exact. Material debug never selects a history pipeline.
+
+### 3.3 Auto exposure (`DX12_PT_FULL_PRIMARY_AUTO_EXPOSURE`, default on for full-primary)
+
+The auto exposure is **shader-side** in `TONEMAP_FULL_PRIMARY_TEMPLATE_PS`: no new render pass,
+texture, buffer, readback or JNI export was added. Every tone-map pixel evaluates the same 8x8
+stratified grid of `Load` points from the linear-HDR buffer (`LinearColor.GetDimensions` gives
+the extent; points are cell centres clamped to the last texel). Because all pixels use the same
+deterministic sample set, the derived scale is global and spatially uniform — there is no
+per-pixel light adaptation and no flicker *within* a frame.
+
+The statistic is a highlight-robust geometric mean of luminance:
+
+```
+for each of the 64 grid points:
+    lum = clamp(dot(max(LinearColor.Load(g).rgb, 0), Luma(0.2126,0.7152,0.0722)), 0.01, 64.0)
+    logAll += log(lum);  if (lum <= 0.75) { logLit += log(lum); litCount++; }
+logSum/count = (litCount >= 8) ? (logLit / litCount) : (logAll / 64.0)
+avgLum       = exp(logSum / count)
+autoGain     = clamp(PT_FULL_AUTO_KEY / max(avgLum, 0.01), 0.05, 8.0)
+```
+
+- Luminance is floored at 0.01 and capped at 64 (the path shader's firefly clamp) before the log
+  average, so a black or one-pixel-hot frame cannot produce NaN/Inf or an unbounded gain.
+- Samples above **0.75 scene-linear** (bright sky, haze, emissive highlights) are excluded when
+  at least 8 of the 64 samples remain. This keeps a bright sky from crushing the terrain toward
+  black: the target key applies to the non-highlight part of the frame. If fewer than 8 samples
+  remain (mostly bright frames) the full-frame log average is used.
+- `PT_FULL_AUTO_KEY` (`DX12_PT_FULL_PRIMARY_AUTO_KEY`, default **0.10** scene-linear) is the
+  average-luminance target. With the Narkowicz ACES fit, 0.10 maps to about 0.126 display-linear
+  / 0.39 sRGB average; the gain is clamped to `[0.05, 8.0]` so near-black frames get at most 8x
+  and very bright frames at least 0.05x. The default was calibrated offline against the existing
+  round-19 vanilla capture (`docs/evidence/fleet-full-primary-vanilla-20261221.png`): inverting
+  its sRGB output and the exposure-1.0 Narkowicz ACES fit per channel gives pre-exposure scene
+  luminance; the shader's exact 8x8 grid has 62/64 samples below the 0.75 highlight cutoff with
+  geometric mean 0.0250, so key 0.10 predicts gain 4.0x, output mean 0.373 vs 0.203 at exposure
+  1.0, median 0.223 vs 0.0596, p90 0.900 vs 0.629, and 0.00% per-channel clipped pixels (key
+  0.13 predicts 5.2x, mean 0.411 and 1.14% clipped). This is an offline inversion of an existing
+  display-referred capture, not a radiance readback; the lead's live capture decides the final
+  appearance.
+- The manual `DX12_PT_FULL_PRIMARY_EXPOSURE` (default 1.0) is applied **after** the auto gain as
+  an artistic bias; setting it to 0.5/2.0 halves/doubles the calibrated brightness.
+  `DX12_PT_FULL_PRIMARY_AUTO_EXPOSURE=0` compiles the auto branch out, restoring the old
+  `PT_EXPOSURE`-only tone-map exactly (verified by the `manual_old` DXC variant).
+- Cost: 64 RGBA16F point loads and 64 `log` evaluations per tone-map pixel (the same sample
+  values for every pixel, so most loads hit cache). This is unmeasured on the GPU; disable auto
+  exposure with `DX12_PT_FULL_PRIMARY_AUTO_EXPOSURE=0` for a throughput-sensitive run. It is not
+  a histogram/percentile or temporal adaptation: no exposure history is stored, so a sudden
+  scene change changes exposure on the next frame. That is acceptable for the opt-in still-
+  preview use and is the main reason this remains experimental.
+- The computed gain is GPU-side and is **not logged**; the once-only mechanism log prints the
+  selected mode, key, tonemap and denoise strength so an A/B run is attributable.
+
+### 3.4 Spatial denoise (`DX12_PT_FULL_PRIMARY_DENOISE`, default 1.0 for full-primary)
+
+`FULL_PRIMARY_PS` adds a small 3x3 spatial filter between the re-applied reconstruction and the
+additive emission:
+
+```
+radiance = covered ? (diffuse + specular) : NonNeg(dd.rgb);      // unchanged
+#if PT_FULL_DENOISE
+denoised = DenoiseFullPrimary(p, radiance, covered, diffuseAlbedo, specularF0);
+radiance = lerp(radiance, denoised, PT_FULL_DENOISE_STRENGTH);
+#endif
+#if PT_EMISSION_AVAILABLE
+radiance += NonNeg(PrimaryEmission.rgb);                         // unchanged, after the filter
+#endif
+```
+
+- Each of the eight neighbours is reconstructed with the identical reapply-once contract
+  (`FullPrimaryNeighbour`, using the same dedicated-guide decoder or legacy fallback). A
+  neighbour is skipped if its coverage sentinel differs from the centre (`nCovered != covered`),
+  so sky/covered silhouettes are never blurred into one another.
+- The weight depends only on the decoded first-bounce guide:
+  `d2 = |nDiffuseAlbedo - diffuseAlbedo|^2 + 2*(nSpecularF0 - specularF0)^2`,
+  `w = exp(-d2 / (2*0.12^2))`; the centre tap keeps weight 1 and the result is
+  `sum / max(weightSum, 1e-5)`. It does not use the noisy radiance as an edge stop, so noisy
+  specular/water pixels of the same material still average, while a different albedo/F0
+  (material boundary) is strongly rejected. The filter cannot blur texture detail because
+  full-primary has no carrier textures; it can soften shading boundaries that share a guide
+  (e.g. a sun-shadow edge on one material) — that is the deliberate trade-off for noise
+  reduction.
+- `DX12_PT_FULL_PRIMARY_DENOISE` accepts a strength in `[0, 1]` (blend toward the filtered
+  result), `on`/`true`/`yes` = 1.0 and `off`/`false`/`no`/`0` = 0. Blank/invalid/non-finite
+  values fall back to the default 1.0. With strength 0 the `#if PT_FULL_DENOISE` block is
+  compiled out and the reconstruction source is the old one (`manual_old` DXC variant).
+- Stage-C history (`FULL_PRIMARY_HISTORY_PS`) is deliberately unchanged: the filter runs once
+  per fresh frame before the existing relative clamp
+  (`lo = max(0, current*0.75-0.02)`, `hi = current*1.25+0.02`) and 0.65 history mix. History is
+  only selected for a camera-continuous, same-size, same-mode frame sequence and there are no
+  motion vectors, so raising the history weight or widening the clamp window would trade noise
+  for ghosting the unit cannot measure; the static-camera history accumulation plus the new
+  spatial filter is the bounded noise change.
+- Cost: eight extra reconstructions per pixel, each 4 signal loads + 1 guide load (+ decoder),
+  i.e. up to 40 extra texture loads per full-primary pixel; unmeasured on the GPU. Disable with
+  `DX12_PT_FULL_PRIMARY_DENOISE=0`.
 
 ## 4. `DX12_PT_MATERIAL_DEBUG=1|albedo|f0|metal` — decoded material guide view
 
@@ -276,7 +392,7 @@ On the first successful path-trace dispatch in an opt-in mode, `System.err` (whi
 `latest.log`) emits one of:
 
 ```
-[rt-path-trace] preview mode=FULL_PRIMARY env=DX12_PT_FULL_PRIMARY=1 exposure=<v> formula=diffuseAlbedo*(DirectDiffuse+IndirectDiffuse)+specularF0*(DirectSpecular+IndirectSpecular); sky=DirectDiffuse.rgb transfer=exposure->ACES->sRGB; history=Stage-C
+[rt-path-trace] preview mode=FULL_PRIMARY env=DX12_PT_FULL_PRIMARY=1 exposure=<v> autoExposure=<on|off> autoKey=<v> tonemap=<aces|reinhard> denoise=<0..1> formula=diffuseAlbedo*(DirectDiffuse+IndirectDiffuse)+specularF0*(DirectSpecular+IndirectSpecular)+primaryEmission; sky=DirectDiffuse.rgb; emission=u10 linear-HDR added before transfer=<autoExposure*exposure|exposure>-><ACES|Reinhard>->sRGB; history=Stage-C
 [rt-path-trace] preview mode=MATERIAL_DEBUG env=DX12_PT_MATERIAL_DEBUG value=<mosaic(albedo|f0|metal-likely)|albedo|f0|metal-likely> panels=[diffuseAlbedo|specularF0|metal-likely]; history=off
 [rt-path-trace] preview mode=EMISSION_DEBUG env=DX12_PT_EMISSION_DEBUG value=<raw|brightness> source=t6(PrimaryEmission RGBA16F linear-HDR u10 copy); sentinel=uncovered(alpha<0.5) dark-blue-gray; copy=<available|unavailable(magenta)> view=<raw linear*0.25->sRGB|AcesFitted(linear*2)->sRGB>; history=off
 [rt-path-trace] primary guide=dedicated RGBA8_UNORM <w>x<h> native=u6 copy=dx12RtPathTraceGuideCopy preview=t5 layout=rgb:diffuseAlbedo8,a:128|F0_7; sentinel=0 (RR-independent)
@@ -404,8 +520,138 @@ Expected runtime behavior (to be confirmed in a live A/B by the owner of the cli
 7. **Material debug cannot show roughness or normal**, and `metal-likely` is a heuristic derived
    from scalar F0 (see caveats in §4). Colored metal F0 and per-texel maps would need a wider
    guide / PT-01 native hand-off, outside this write scope.
+8. **Round 26 auto exposure and denoise are GPU-unverified here.** The 8x8 log-average grid,
+   highlight cutoff 0.75, key 0.10 and gain clamp were chosen from the ACES transfer maths and
+   an offline inversion of the round-19 vanilla capture (62/64 grid samples lit, geometric mean
+   0.0250 -> 4.0x gain; see §3.3), not from an in-world luminance readback or a new capture.
+   They are compile-time constants / env values (no new ABI or readback), so calibrating them
+   further means changing the template constants or env, not adding a pass.
+   The auto-exposure cost (64 loads + logs per tonemap pixel) and the denoise cost (up to 40
+   extra loads per full-primary pixel) are unmeasured; both have opt-out env switches.
+9. **Spatial denoise is a 3x3 single-frame guide filter, not a learned/AOD denoiser.** It
+   reduces within-material noise after RR but cannot reconstruct detail, and it can soften
+   shading edges that share a guide. Silhouette aliasing is bounded by the binary coverage
+   sentinel (no cross-coverage blend), so 1-sample geometric edges are not made
+   anti-aliased by the filter; Stage-C history still supplies temporal accumulation for a
+   stationary camera. Ghosting on animated surfaces was not measured in this round.
 
 ---
+
+## 8. Round 26 verification (full-primary quality slice, 2026-12-21)
+
+No GPU, live client, deploy, instance config or GPU test was run by this unit; the lead owns
+the rebuilt-DLL A/B captures.
+
+### Environment commands for the lead's A/B
+
+All are read once at JVM class initialization, so the client must be restarted between variants.
+`DX12_PT_FULL_PRIMARY` stays opt-in; with it unset the guided/default preview is byte-for-byte
+the old source (no `PT_FULL_*` define is prepended to any non-full-primary pipeline).
+
+```powershell
+# 1. New full-primary default: auto exposure ON (key 0.10), ACES, 3x3 denoise 1.0, history ON.
+$env:DX12_PT_FULL_PRIMARY='1'
+
+# 2. Old manual path exactly (no auto exposure, no denoise): exposure 1.0 unless overridden.
+$env:DX12_PT_FULL_PRIMARY='1'; $env:DX12_PT_FULL_PRIMARY_AUTO_EXPOSURE='0'
+$env:DX12_PT_FULL_PRIMARY_DENOISE='0'
+
+# 3. Fixed calibrated manual exposure (if auto is not wanted): e.g. 2.5x, denoise ON or OFF.
+$env:DX12_PT_FULL_PRIMARY='1'; $env:DX12_PT_FULL_PRIMARY_AUTO_EXPOSURE='0'
+$env:DX12_PT_FULL_PRIMARY_EXPOSURE='2.5'
+
+# 4. Auto exposure with a brighter/darker target key (0.10 default; 0.2 = brighter target).
+$env:DX12_PT_FULL_PRIMARY='1'; $env:DX12_PT_FULL_PRIMARY_AUTO_KEY='0.2'
+
+# 5. Optional Reinhard transfer instead of ACES.
+$env:DX12_PT_FULL_PRIMARY='1'; $env:DX12_PT_FULL_PRIMARY_TONEMAP='reinhard'
+
+# 6. Partial denoise / denoise off.
+$env:DX12_PT_FULL_PRIMARY='1'; $env:DX12_PT_FULL_PRIMARY_DENOISE='0.5'
+#    or DX12_PT_FULL_PRIMARY_DENOISE='off'
+
+# 7. Auto exposure with manual bias: auto gain is multiplied by 1.0 (or set e.g. 0.75/1.5).
+$env:DX12_PT_FULL_PRIMARY='1'; $env:DX12_PT_FULL_PRIMARY_EXPOSURE='1.5'
+
+# 8. Control: default guided preview (unset full-primary, material/emission debug).
+Remove-Item Env:DX12_PT_FULL_PRIMARY -ErrorAction SilentlyContinue
+```
+
+Expected mechanism line on first full-primary dispatch (`System.err` -> `latest.log`):
+
+```
+[rt-path-trace] preview mode=FULL_PRIMARY env=DX12_PT_FULL_PRIMARY=1 exposure=1.0 autoExposure=on autoKey=0.1 tonemap=aces denoise=1.0 formula=diffuseAlbedo*(DirectDiffuse+IndirectDiffuse)+specularF0*(DirectSpecular+IndirectSpecular)+primaryEmission; sky=DirectDiffuse.rgb; emission=u10 linear-HDR added before transfer=autoExposure*exposure->ACES->sRGB; history=Stage-C
+```
+
+With `AUTO_EXPOSURE=0`, `TONEMAP=reinhard`, `DENOISE=0.5`, `AUTO_KEY=0.2`, the same line shows
+`autoExposure=off autoKey=0.2 tonemap=reinhard denoise=0.5 ... transfer=exposure->Reinhard->sRGB`.
+The GPU-computed auto gain itself is intentionally not logged (no readback was added); the
+predicted gain from a readback of the linear buffer is
+`autoExposureGain(avgLum, key)` in Java (`clamp(key / max(avgLum, 0.01), 0.05, 8.0)`), with the
+shader's highlight-robust average described in §3.3.
+
+### Tests and compile gates run in this round
+
+- New `java-mod/src/test/java/com/xgdt/dx12/dx12/PathTraceFullPrimaryQualityTest.java` (4
+  tests): env names and parser defaults/fallbacks (auto default ON, explicit off vocabulary,
+  key 0.10 fallback, ACES default/Reinhard opt-in, denoise strength/off/on/clamp), CPU mirror
+  of the auto-exposure gain (`key/max(avg,0.01)` clamped to `[0.05, 8.0]`), the tone-map
+  template's 8x8 grid / highlight cutoff / ordering (load -> auto gain -> Reinhard or
+  ACES * PT_EXPOSURE -> sRGB), the guide-edge-aware 3x3 denoise contract and its position
+  between base reconstruction and emission, and full-primary-only define prepending plus the
+  once-only mechanism-log tokens. Existing preview/emission/guide/debug tests were left
+  untouched and still pass (their pinned default guided text, full-primary base strings,
+  history strings and tone-map substitution unchanged).
+- Targeted Java:
+  `java-mod\gradlew.bat -p java-mod test --tests 'com.xgdt.dx12.dx12.PathTracePreviewModesTest' --tests 'com.xgdt.dx12.dx12.PathTraceDedicatedGuideTest' --tests 'com.xgdt.dx12.dx12.PathTracePrimaryEmissionTest' --tests 'com.xgdt.dx12.dx12.PathTraceEmissionDebugTest' --tests 'com.xgdt.dx12.dx12.PathTraceFullPrimaryQualityTest' --no-daemon`
+  with `JAVA_HOME=<temurin25>`, `GRADLE_USER_HOME=<repo>\.gradle`,
+  `TEMP=TMP=<repo>\renderer\target\tmp-test` — exit 0; 24 tests, 0 failures/errors/skips
+  (PathTracePreviewModesTest 8, DedicatedGuide 4, PrimaryEmission 4, EmissionDebug 4, new
+  FullPrimaryQuality 4). Re-run with `--rerun-tasks` and
+  `DX12_PT_FULL_PRIMARY=1 DX12_PT_FULL_PRIMARY_AUTO_EXPOSURE=0 DX12_PT_FULL_PRIMARY_AUTO_KEY=0.2 DX12_PT_FULL_PRIMARY_TONEMAP=reinhard DX12_PT_FULL_PRIMARY_DENOISE=0.5 DX12_PT_FULL_PRIMARY_EXPOSURE=0.75`
+  — exit 0 (generated sources/defines follow the env values).
+- DXC: `renderer/target/tmp-test/extract_pt_shaders.py` mirrors the Java text blocks and
+  replacements and compiles each generated source with Windows SDK
+  `10.0.26100.0/x64/dxc.exe -T ps_6_2 -E main -WX`: **46 variants compiled, exit 0**
+  (16 guided non-history/history for guide 0/1 × emission 0/1, 1 default tone-map,
+  20 full-primary non-history incl. 4 option sets × guide/emission and template defaults,
+  8 full-primary history × guide/emission × {default, mid Reinhard, template defaults},
+  5 full-primary tone-maps {default, manual_old, mid_reinhard, reinhard_manual, template
+  defaults}). The `manual_old` variants compile the auto-exposure-off + denoise-off code path;
+  `mid_reinhard` compiles auto-exposure-on + Reinhard + denoise 0.5. Syntax/intrinsics only;
+  no shader was dispatched on a GPU.
+- Source scope: only `Dx12PathTracePass.java`, the new Java test and docs were edited.
+  `Dx12RtShadowDriver.java`, `Dx12Native.java`, `rt_path_trace.hlsl`, `path_trace.rs`,
+  `rtpso.rs` and `state.rs` were not changed: no new native export, descriptor, UAV, ABI or
+  HLSL signal was needed. No FFX/NRC internals, LabPBR Java, config/UI, bench/scripts or
+  `Cargo.lock` were touched.
+- Full `java-mod\gradlew.bat -p java-mod build --no-daemon` with the same environment:
+  **BUILD SUCCESSFUL**, exit 0, **25 suites / 156 tests, 0 failures, 0 errors, 0 skipped**
+  (the full build also includes the other in-tree Java tests, e.g. LabPbrSidecarTest).
+- Rust (no Rust/HLSL source changed this round): `cargo fmt --all -- --check` exit 0;
+  `cargo test -p redstone-rt --lib --offline` **220 passed, 1 ignored**; `cargo test -p
+  redstone-native --lib --offline` **88 passed, 22 ignored**; all exit 0 with `TEMP/TMP` in
+  `renderer/target/tmp-test`.
+
+### Expected runtime behavior (to confirm in the lead's captures)
+
+- Vanilla with defaults: the same full-primary radiance reconstruction and Stage-C history, but
+  the image should be brighter and the terrain no longer crushed toward black; the 3x3
+  guide-weighted filter should visibly reduce speckle/ragged noise inside terrain, foliage and
+  water while keeping sky/covered silhouettes crisp because coverage is never blended. Bright
+  sky near white is expected because auto exposure targets the non-highlight samples. For the
+  same round-19 vanilla pose the offline inversion predicts auto gain **4.0x** (key 0.10, 62/64
+  lit grid samples, geometric mean 0.0250); display mean rises 0.203 -> 0.373, median
+  0.0596 -> 0.223, p90 0.629 -> 0.900 and no per-channel clipping. The predicted
+  exposure-only preview (no denoise, since denoise needs GPU frames) is saved at
+  `renderer/target/tmp-test/predicted_auto_key010_gain4_preview.png` for comparison.
+- `AUTO_EXPOSURE=0 DENOISE=0 EXPOSURE=1.0`: pixel-equivalent to the round-24/round-19 full-
+  primary output (same reconstruction, history, ACES and transfer; only a new compile-time
+  `#if` block is compiled out).
+- `TONEMAP=reinhard`: lower-contrast highlights and less saturated bright areas than ACES;
+  useful as an A/B against blown sky.
+- Guided/default preview with `DX12_PT_FULL_PRIMARY` unset: unchanged shader text and
+  pipeline sources; no `PT_FULL_*` define is prepended.
 
 ## 中文摘要
 
@@ -506,3 +752,31 @@ Expected runtime behavior (to be confirmed in a live A/B by the owner of the cli
   UV 采样得到合成 `_s/_n` 颜色，而旧原点复现中性填充失败；源码钉住新调用与摘要字段）；
   `gradlew build` 133 测试全绿；Rust/着色器测试与 DXC 编译通过（仅 Java 变更，着色器未改）。
   本单元未运行客户端/GPU，需 lead 重建 jar 后重跑 RGB/alpha 探针与 A/B。
+
+### Round 26：全主辐射（full-primary）质量切片（2026-12-21）
+
+- **自动曝光**：`TONEMAP_FULL_PRIMARY_TEMPLATE_PS` 内新增 shader 侧 8x8 分层网格对数平均曝光
+  （每像素用同一组 `LinearColor.Load` 采样点，因此是全局一致的增益；无新 pass、纹理、回读或
+  ABI）。亮度先截断到 `[0.01, 64]`，当 64 个样本中至少 8 个 `lum <= 0.75` 时仅用这些非高光样本
+  求几何平均（避免明亮天空压暗地形），否则退回全帧平均；`autoGain = clamp(key / max(avgLum,
+  0.01), 0.05, 8.0)`。默认 key 0.10（ACES 后约 0.39 sRGB 平均）；由既有 round-19 原版捕获离线反演
+  标定：8x8 网格 62/64 样本低于 0.75 高光阈值，几何平均 0.0250，key 0.10 → 增益 4.0x，预测输出均值
+  0.373（原 0.203）、中位 0.223（原 0.0596）、逐通道裁剪 0.00%。`DX12_PT_FULL_PRIMARY_AUTO_EXPOSURE`
+  默认对 full-primary **开启**，显式 `0/off/false/no` 关闭并恢复旧的仅手动路径；
+  `DX12_PT_FULL_PRIMARY_AUTO_KEY` 调目标亮度；手动 `DX12_PT_FULL_PRIMARY_EXPOSURE`（默认 1.0）
+  在自动增益之后作为微调倍率。
+- **色调映射**：`DX12_PT_FULL_PRIMARY_TONEMAP=aces|reinhard`（默认 aces，未知值回退 aces）；
+  Reinhard 为经典 `x/(1+x)`，在曝光之后、sRGB 编码之前。默认 guided 的 `TONEMAP_PS` 未改。
+- **去噪**：`FULL_PRIMARY_PS` 在重建与自发光相加之间加入 `PT_FULL_DENOISE` 门控的 3x3 引导
+  边缘感知空间滤波：邻域用同一套 guide 一次性重乘公式重建；覆盖哨兵不同（天空/表面轮廓）直接
+  跳过；权重只看解码后的 `diffuseAlbedo`/`specularF0` 差
+  `w = exp(-(|dAlbedo|^2 + 2*dF0^2)/(2*0.12^2))`，不依赖噪声辐射，因此同材质水面/高光噪声可
+  平均，材质边界不被抹平。`DX12_PT_FULL_PRIMARY_DENOISE` 支持 `[0,1]` 强度或 on/off，默认
+  1.0；关闭时编译掉整个分支，恢复旧重建文本。Stage-C 历史保持原样（相机连续时相对钳制 +
+  0.65 混合；无运动矢量，不加大历史权重以免未测量的拖影）。
+- **范围与验证**：仅 full-primary 管线前缀 `PT_FULL_*` 定义；guided/debug 源文本不变。新增
+  `PathTraceFullPrimaryQualityTest`（4 测试，含自动曝光增益 CPU 镜像、模板/去噪/管线/日志
+  约定）；原有 preview/guide/emission/debug 测试未改动且全绿（24 测试）。DXC `ps_6_2 -WX`
+  编译 46 个提取变体全部通过（含 manual_old、auto+Reinhard、denoise 0.5 等组合）。本单元
+  未运行客户端/GPU，具体增益与实际画质由 lead 重建后 A/B 确认；自动曝光 64 次采样与 3x3
+  滤波的 GPU 开销未测量，均可用环境变量关闭。
