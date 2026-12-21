@@ -458,6 +458,13 @@ exit; the file has been re-aligned after this launch.
   swept. Evidence `docs/evidence/full-primary-runtime-knobs-20261221/`, doc
   `docs/FULL-PRIMARY-RUNTIME-KNOBS-20261221.md`. Test pack removed/options restored; no code
   or default change.
+- **Round-17 live hand-back (docs commit `d8214f9`):** tracked client **PID 14504** (owned48)
+  is live in-world at live-forest max-quality all-on on DLL `02877688…`: launch row **44.3 fps**
+  (lower after sustained full-primary load; no gate failure), masks **1.0000/1.0000**, capture
+  yes; steady FG at t≈36.5 s: rendered1141/presented2001, uplift **1.75×**, prepareOk1141/1141,
+  guard released, HUD failures0. Relocated test pack removed, `resourcePacks:[]`, clouds
+  true/128, configs aligned; vanilla startup atlas sprites1332 flags0 size2048. Code unchanged
+  since round15 unit/smoke pass (`5ae536f`); round17 added evidence/docs and GPU runs only.
 
 ## Round 16 addendum (goal round 15 continuation)
 
