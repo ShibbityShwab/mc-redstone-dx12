@@ -212,3 +212,30 @@ Evidence: `pr110v3-full-<scene>.jsonl` six, `pr110v3-paired-<scene>.png` six,
 `pr110v3-paired-report.json`, updated summary in `docs/evidence/pr110-pack-test-20261222/`.
 Canonical current-main non-vanilla pack: full PR1.1.0 built with fixed helper
 `--factor 0.03125 --relocate-sidecars --strip-environment` (or minimal payload).
+
+### 9. Banner-rendering stability trials (round 29)
+
+The no-pack banner anomaly is **non-deterministic across fresh runs**, not a stable
+pack-vs-no-pack difference:
+
+- Reset + Foundry-only `ctrlfoundry1`: be-pan banners **colored** (all5 warnings[]).
+- Reset + full29 `clean2-20261223`: all29 captures OK/warnings[]; Foundry be-pan banners
+  **black**, while Vista banners **colored**. Versus pack `pr110v3`: MAE mean5.03/min0.39/
+  max24.87; Foundry be-pan2.20 (pack colored vs control black), Vista pan1.58; static
+  Foundry hero1.15, Horde hero0.99. Versus cleanctrl (earlier full pass with Foundry+Vista
+  black): mean4.47/min0.53/max27.04, mostly moving timing.
+- Earlier `cleanctrl` full pass had Foundry **and** Vista black; adjacent `r20ctrl` drifted
+  pass had them colored. Pack `pr110v3`/minimal/noenv arms have consistently rendered them
+  colored in recent clean runs, but blackness has also appeared with corrupted `sga_s.png`.
+
+Conclusion: banner color state depends on transient/order/cache-dependent texture state
+independent of the pack; trigger not yet isolated. The machine-valid clean baseline
+candidate contains black-banner frames and **must not be promoted**; recapture after a
+dedicated banner-stability fix. Canonical noenv-v3 pack showcase remains 29/29 warnings[]
+with faithful block/cloud/Banner visuals in its own arm.
+
+Evidence additions: `bannerstability-clean2-foundry-bepan-black.png`,
+`bannerstability-ctrlfoundry1-bepan-colored.png`,
+`bannerstability-cleanctrl-vista-pan-black.png`,
+`bannerstability-clean2-vista-pan-colored.png`, corresponding clean2/ctrlfoundry JSONLs,
+updated summary.

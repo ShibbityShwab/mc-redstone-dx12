@@ -62,6 +62,12 @@ Only the factory instance's benchmark save was replaced; the user's save was not
   first fix banner stability, then recapture a clean no-pack pass and regenerate the
   envelope. The candidate remains useful drift/baseline evidence and its gate self-check
   proves mechanical validity, not visual finality.
+  - **Round 29 follow-up:** banner blackness is non-deterministic even on fresh resets:
+    `ctrlfoundry1` (reset + Foundry only) rendered banners colored, then `clean2-20261223`
+    (reset + full29) rendered Foundry be-pan banners black again while Vista banners were
+    colored. No fully stable no-pack reset pass exists yet; baseline promotion stays blocked
+    until banner texture/order state is fixed and a fresh pass is verified with colored
+    banners in every shot.
 - Do not base a baseline on a pack-enabled run: full RedstonePBR 1.1.0 still shows residual
   extra slabs/horizon geometry and a Horde settle warning on the clean world; minimal
   relocated+calibrated pack is the clean non-vanilla test vector (see

@@ -782,3 +782,28 @@ exit; the file has been re-aligned after this launch.
   launch row **58.1 fps**, masks **1.0000/1.0000**, capture yes; steady FG at t≈31.6 s:
   rendered1276/presented2271, uplift **1.78×**, prepareOk1276/1276, guard released, HUD
   failures0; vanilla startup atlas sprites1332 flags0 size2048.
+
+## Round 29 addendum — banner-rendering stability trials
+
+- **Banner blackness is non-deterministic across fresh runs.** After resetting to FrozenAB2:
+  `ctrlfoundry1` (Foundry-only) rendered banners **colored** (all5 warnings[]); then
+  `clean2-20261223` (reset + full29) rendered all29 captures OK/warnings[] but Foundry
+  be-pan banners **black** while Vista banners were **colored**. Earlier `cleanctrl` full
+  pass had Foundry and Vista black; r20ctrl drifted pass colored. Pack `pr110v3`/noenv arm
+  renders colored. Trigger appears transient texture/resource order/cache state independent
+  of pack; not yet isolated.
+- `clean2` vs canonical pack `pr110v3`: MAE mean5.03 min0.39 max24.87; Foundry be-pan2.20
+  (pack colored/control black), Vista pan1.58 (both colored); static heroes Foundry1.15,
+  Horde0.99. `clean2` vs earlier `cleanctrl`: mean4.47/min0.53/max27.04, mostly moving
+  timing.
+- **Baseline candidate remains NOT promotion-ready:** its cleanctrl frames include
+  black-banner Foundry/Vista shots, and no fresh full no-pack pass yet has every banner
+  colored. Dedicated banner texture/order/cache stability fix + fresh verified recapture are
+  required before promotion. Docs/parity/evidence summary updated with
+  `bannerstability-*` PNGs/JSONLs. No code/default change this round; GPU runs/docs only.
+- **Round-29 live hand-back:** test packs absent, factory world reset from template (hash OK),
+  `resourcePacks:[]`, clouds true/128, configs aligned. Tracked live client **PID 22952**
+  (owned48) is in-world at live-forest max-quality all-on on DLL `02877688…`: launch row
+  **54.8 fps**, masks **1.0000/0.9920**, capture yes; steady FG at t≈31.7 s:
+  rendered1291/presented2293, uplift **1.78×**, prepareOk1291/1291, guard released, HUD
+  failures0; vanilla startup atlas sprites1332 flags0 size2048.

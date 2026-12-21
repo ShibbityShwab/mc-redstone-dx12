@@ -457,7 +457,7 @@
     "pack_mean_dark_lt8": 0.2472,
     "pack_max_dark_lt8": 1.5411,
     "visual_review": "Pack arm all29 warnings[]: Horde pure sky no slabs, Foundry pure sky no horizon hills/warnings, banners colored; Vista/Cavern/Atrium/Forge faithful normal relief and calibrated emission. Control arm cleanctrl unexpectedly rendered Foundry/Vista banners black (while pack arm colored), inflating moving Foundry be-pan MAE12.49 and Vista pan3.69; static hero Foundry0.95, Horde0.50. Banner color state appears unstable/order-dependent independent of pack; clean baseline candidate should be recaptured after dedicated banner stability fix.",
-    "banner_control_anomaly": "cleanctrl no-pack run after reset shows black banners in Foundry be-pan and Vista static/pan; earlier r20ctrl no-pack on drifted world showed colored banners. Pack noenv-v3 shows colored banners. Do not promote cleanctrl-derived baseline candidate until banner rendering state is stable and re-captured.",
+    "banner_control_anomaly": "cleanctrl no-pack run after reset shows black banners in Foundry be-pan and Vista static/pan; earlier r20ctrl no-pack on drifted world showed colored banners. Pack noenv-v3 shows colored banners. Do not promote cleanctrl-derived baseline candidate until banner rendering state is stable and re-captured. Round29: non-deterministic even on fresh resets; clean2 Foundry black vs ctrlfoundry1 colored adjacent; Vista clean2 colored.",
     "one_pass_fps_context": {
       "atrium": 45.8,
       "forge": 44.4,
@@ -466,5 +466,66 @@
       "cavern": 56.2,
       "vista": 57.0
     }
+  },
+  "banner_stability_trials": {
+    "finding": "No-pack banner rendering is non-deterministic across fresh runs. After reset: ctrlfoundry1 (reset+Foundry only) Foundry be-pan banners colored; clean2 (reset+full29) Foundry be-pan banners black while Vista banners colored; cleanctrl earlier Foundry+Vista banners black. Pack pr110v3 arm rendered banners colored. Banner blackness appears order/cache/transient resource texture state, independent of pack; exact trigger not yet isolated.",
+    "clean2_vs_pr110v3": {
+      "shots": 29,
+      "clean2_captures_ok": true,
+      "clean2_warnings": 0,
+      "mae_mean": 5.03,
+      "mae_min": 0.388,
+      "mae_max": 24.866,
+      "per_scene_mae": {
+        "atrium": [
+          1.41,
+          1.31,
+          5.92,
+          1.31,
+          3.04
+        ],
+        "forge": [
+          1.05,
+          5.27,
+          3.04,
+          14.71,
+          1.29
+        ],
+        "horde": [
+          0.99,
+          2.56,
+          13.44,
+          1.58,
+          10.69
+        ],
+        "foundry": [
+          1.15,
+          16.86,
+          2.2,
+          8.37,
+          12.84
+        ],
+        "cavern": [
+          0.81,
+          0.75,
+          0.39,
+          2.03,
+          24.87
+        ],
+        "vista": [
+          5.32,
+          0.69,
+          1.58,
+          0.49
+        ]
+      }
+    },
+    "clean2_vs_cleanctrl_mae": {
+      "mean": 4.47,
+      "min": 0.526,
+      "max": 27.041,
+      "note": "moving shots pose/timing variability"
+    },
+    "baseline_implication": "No fully stable no-pack reset pass yet: machine-valid cleanctrl candidate contains black-banner Foundry/Vista frames; clean2 improves Vista but still black Foundry be-pan. Do not promote baseline until banner state fixed and fresh clean no-pack pass has all banners colored/stable."
   }
 }
