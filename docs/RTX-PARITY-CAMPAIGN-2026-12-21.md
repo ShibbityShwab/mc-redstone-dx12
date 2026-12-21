@@ -858,3 +858,38 @@ exit; the file has been re-aligned after this launch.
   **57.4 fps**, masks **1.0000/1.0000**, capture yes; steady FG at t≈31.6 s:
   rendered1252/presented2212, uplift **1.77×**, prepareOk1252/1252, guard released, HUD
   failures0; vanilla startup atlas sprites1332 flags0 size2048.
+
+## Round 32 addendum — block-entity proxies opt-in fix + proxy-fix baseline candidate
+
+- **Fix integrated (`8f7c1be`):** `PathTraceEntityCapture.captureBlockEntities` now returns
+  zero unless `DX12_PT_BLOCK_ENTITY_PROXIES=1`; all kind-3 block-entity AABB proxies are
+  off by default (entity/particle/held-item proxies unchanged). Banner-only exclusion was
+  insufficient; disabling all block-entity proxies removed the self/neighbour proxy shadow
+  hits. New test `blockEntityProxiesAreOptInToAvoidBannerSelfShadowing`; worker `lead-r15`
+  Java **BUILD SUCCESSFUL**, **197 tests**; packaged/deployed jar **3,033,353 B**
+  sha prefix **`9f97ad9072f150a3`** (DLL unchanged `02877688…`).
+- **Clean-world verification:** `nobeproxy-foundry` Foundry5 fresh reset all5 warnings[],
+  banners colored, log blockEntities=0. `clean4-20261223` fresh reset full29 no-pack:
+  **29/29 captures OK, 29/29 warnings[]**, blockEntities=0, particles still proxied up to64;
+  Foundry be-pan and Vista banners **colored**, Horde pure sky/no slabs. clean4 vs canonical
+  pack `pr110v3`: MAE mean6.03/min0.61/max17.04, mean luma109.75→109.96, static heroes
+  ~1.0 (Atrium0.47–0.89 vs clean2, Foundry hero1.07, Horde0.85, Vista0.62/0.84). Trade-off:
+  removes flat block-entity proxies from path-trace TLAS all-ray approximation; native
+  shadow-ray self-hit fix preferable long-term. Rollback env restores old boxes/banner risk.
+  Doc `docs/BANNER-PROXY-OPTIN-FIX-20261222.md`; evidence `clean4-proxyoff-*` under PR folder.
+- **New proxy-fix baseline candidate** `docs/evidence/showcase-baseline-proxyfix-20261222-candidate/`:
+  clean4 rows/hero PNGs, image envelope **14,682 B**; gate self-check `--tag-prefix
+  clean4-20261223 --image-health` exit0 **PASS**, 29/29/29 shots, **245 checks, 0 failures**.
+  Supersedes black-banner `showcase-baseline-clean-20261222-candidate` (kept historical);
+  original v1 baseline/gate defaults untouched pending owner approval. Doc
+  `docs/SHOWCASE-BASELINE-PROXYFIX-CANDIDATE-20261222.md`.
+- **Gates:** factory unit `RUN-20261222-033128-40747b` **PASS** 23 steps; smoke
+  `RUN-20261222-033215-a5ac51` **PASS** 10 checks: **198.0 fps** (−7.0%), masks raw
+  **0.310** (+0.8%), resolved **0.304** (+0.5%), packaged jar same `9f97ad90…`; no gate
+  failures.
+- **Round-32 live hand-back:** world reset from template (hash OK), `resourcePacks:[]`, clouds
+  true/128, configs aligned. Tracked live client **PID 26200** (owned48) is in-world at
+  live-forest max-quality all-on on DLL `02877688…` with fixed jar `9f97ad90…`: launch row
+  **62.6 fps**, masks raw/resolved **1.0000/0.9920**, capture yes; steady FG at t≈32.1 s:
+  rendered1308/presented2340, uplift **1.79×**, prepareOk1308/1308, guard released, HUD
+  failures0; vanilla startup atlas sprites1332 flags0 size2048.
