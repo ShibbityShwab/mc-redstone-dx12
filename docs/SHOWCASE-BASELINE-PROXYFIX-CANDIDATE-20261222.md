@@ -3,6 +3,11 @@
 Status: **candidate prepared and self-validated; not promoted.** Original v1 baseline and
 `eval/showcase_gate.py` defaults remain untouched pending owner approval.
 
+**Superseded round48:** clean4 was captured before the real MC26.4 `cloudStatus` pin fix;
+use `docs/SHOWCASE-BASELINE-CLEAN5-CANDIDATE-20261222.md` /
+`docs/evidence/showcase-baseline-clean5-20261222-candidate/` (clean5, 29/29 warnings[],
+envelope14,694 B, gate PASS under corrected pin). This directory remains historical evidence.
+
 Candidate directory: `docs/evidence/showcase-baseline-proxyfix-20261222-candidate/`
 
 ## Capture

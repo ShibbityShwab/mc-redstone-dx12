@@ -1229,3 +1229,22 @@ exit; the file has been re-aligned after this launch.
   row **64.2 fps**, masks **1.0000/1.0000**, capture yes; steady FG t≈31.5 s:
   rendered1233/presented2180, uplift **1.77×**, prepareOk1233/1233, guard released, HUD
   failures0; vanilla startup atlas sprites1332 flags0 size2048.
+
+## Round 48 addendum — fresh clean5 baseline showcase under corrected cloudStatus pin
+
+- Fresh-reset no-pack full29 serial (`clean5-20261223-*`) on final hardened canonical
+  artifacts under the **fixed real `cloudStatus` pin**: **29/29 captures OK, 29/29
+  warnings[]**; Foundry/Vista banners colored, Horde pure sky/no slabs; proxies
+  `blockEntities=0`, particles proxied. One-pass fps means Atrium43.8/Forge45.0/Horde53.8/
+  Foundry59.5/Cavern56.6/Vista63.5.
+- Vs prior clean4: MAE mean6.01/min0.40/max26.02 (moving timing dominates); static heroes
+  Atrium0.57, Forge1.04, Horde0.58, Foundry0.87, Cavern0.84, Vista static0.78/0.75.
+- **New candidate** `docs/evidence/showcase-baseline-clean5-20261222-candidate/`: six rows,
+  six hero PNGs, envelope **14,694 B**; gate self-check `--tag-prefix clean5-20261223
+  --image-health` exit0 **PASS**, expected/checked/unique29/29/29, **245 checks/0
+  failures**. Supersedes proxyfix clean4 candidate (envelope14,682B, legacy cloud pin) and
+  older black-banner candidate; original v1/gate defaults untouched pending owner approval.
+  Doc `docs/SHOWCASE-BASELINE-CLEAN5-CANDIDATE-20261222.md`, owner brief section1 updated.
+- No code change this round; round47 gates remain valid for fixed bench (unit PASS23,
+  smoke retry PASS10 217.9fps +2.3%, masks.303/.300). World/profile restored and live client
+  relaunched after the showcase; see next round report for current PID/metrics.

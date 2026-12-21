@@ -5,14 +5,20 @@ the concise approval queue after rounds 1–39, with evidence locations for each
 
 ## 1. Proxy-fix clean showcase baseline (approve promotion)
 
-**Candidate:** `docs/evidence/showcase-baseline-proxyfix-20261222-candidate/`
+**Candidate (round48, corrected cloudStatus pin):**
+`docs/evidence/showcase-baseline-clean5-20261222-candidate/`
 
-- Fresh-reset FrozenAB2, no pack, cloud-pinned all-on 2560×1440: `clean4-20261223-*`
-  **29/29 captures OK, 29/29 warnings[]**; Foundry/Vista banners colored; Horde pure sky/no
-  slabs; log `blockEntities=0`, particles proxied up to64.
-- Contents: six baseline rows, six hero PNGs, image envelope **14,682 B** (29 shots).
-- Gate self-check: `--tag-prefix clean4-20261223 --image-health` → exit0 **PASS**,
+- Fresh-reset FrozenAB2, no pack, cloud-pinned all-on 2560×1440 under real MC26.4
+  `cloudStatus:"false"` pin: `clean5-20261223-*` **29/29 captures OK, 29/29 warnings[]**;
+  Foundry/Vista banners colored; Horde pure sky/no slabs; log `blockEntities=0`, particles
+  proxied up to64. One-pass fps means Atrium43.8/Forge45.0/Horde53.8/Foundry59.5/Cavern56.6/
+  Vista63.5. Vs clean4 MAE mean6.01/min0.40/max26.02 (moving timing); static heroes0.57–1.04.
+- Contents: six baseline rows, six hero PNGs, image envelope **14,694 B** (29 shots).
+- Gate self-check: `--tag-prefix clean5-20261223 --image-health` → exit0 **PASS**,
   expected/checked/unique29/29/29, **245 checks, 0 failures**.
+- Supersedes `showcase-baseline-proxyfix-20261222-candidate` (clean4, captured under broken
+  legacy cloud pin; envelope14,682B) and older candidates. Doc
+  `docs/SHOWCASE-BASELINE-CLEAN5-CANDIDATE-20261222.md`.
 - Shipped baseline/gate defaults and original v1 untouched. Older
   `showcase-baseline-clean-20261222-candidate` is superseded (black-banner frames).
 - Fix behind it: `8f7c1be` block-entity kind-3 proxies opt-in default off; rollback
