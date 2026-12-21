@@ -93,6 +93,7 @@ clean/reset world before promotion.**
    relocation/minimal-emission contract into the PR pipeline so raw PR zip works natively.
 3. Renderer follow-ups: investigate black banners from pack-provided non-atlas/entity
    textures (atlas removal did not fix it), decode new PR 1.1.0 `_s.B` porosity/SSS and
-   `_n.A/B` height/AO fields (main shaders are
-   still v1 contract; not yet validated), and avoid treating `particle/sga_s.png` as a
-   specular sidecar in the calibration helper (suffix false positive).
+   `_n.A/B` height/AO fields (main shaders are still v1 contract; not yet validated).
+   The calibration helper now has `--minimal` to produce the canonical pack and excludes
+   the `particle/sga_s.png` suffix false positive; see
+   `docs/LABPBR-PACK-CALIBRATION-20261221.md`.

@@ -6,6 +6,15 @@ alpha 1..254 = emissive strength. The production RedstonePBR 1.0.0 pack's emitte
 docs/LABPBR-EMISSION-CALIBRATION-20261221.md), so this helper rewrites a **copy** of the
 pack with the non-sentinel emission alpha multiplied by a factor (e.g. 1/32). RGB and all
 other entries are left untouched; the input pack is never modified.
+
+Two optional pack-layout fixes are available for current-main testing:
+``relocate=True`` moves `_s/_n` sidecars out of the block atlas tree into
+`textures/labpbr/block/`, and ``minimal=True`` keeps only the block/labpbr PBR payload plus
+minimal metadata, dropping bundled vanilla models/items/shaders/entity textures (a full
+resource-pack tree makes colored banners render black under the current loader).
+Only specular sidecars under `textures/block/` or `textures/labpbr/` are alpha-calibrated;
+unrelated PNGs whose names merely end in `_s.png` (for example `particle/sga_s.png`) are
+left byte-identical.
 """
 from __future__ import annotations
 
@@ -29,7 +38,22 @@ def scale_alpha_map(factor: float) -> list[int]:
     return lut
 
 
-def calibrate_pack(src: Path, dst: Path, factor: float, relocate: bool = False) -> dict:
+def _is_specular_sidecar(name: str) -> bool:
+    lower = name.lower()
+    return lower.endswith("_s.png") and ("/textures/block/" in lower or "/textures/labpbr/" in lower)
+
+
+def _is_minimal_payload(name: str) -> bool:
+    return (
+        name.startswith("assets/minecraft/textures/block/")
+        or name.startswith("assets/minecraft/textures/labpbr/")
+        or name.startswith("redstone_pbr/")
+        or name in ("pack.png", "pack.mcmeta")
+    )
+
+
+def calibrate_pack(src: Path, dst: Path, factor: float, relocate: bool = False,
+                   minimal: bool = False) -> dict:
     if src.resolve() == dst.resolve():
         raise ValueError("refusing to overwrite the input pack; choose a new output path")
     lut = scale_alpha_map(factor)
@@ -44,18 +68,26 @@ def calibrate_pack(src: Path, dst: Path, factor: float, relocate: bool = False) 
         "sentinel255Preserved": 0,
         "alphaZeroPreserved": 0,
         "relocatedSidecars": 0,
+        "skippedEntries": 0,
     }
     with zipfile.ZipFile(src, "r") as zin, zipfile.ZipFile(dst, "w") as zout:
         for info in zin.infolist():
             stats["entries"] += 1
+            if minimal and not _is_minimal_payload(info.filename):
+                stats["skippedEntries"] += 1
+                continue
             data = zin.read(info)
             name = info.filename
             out_name = name
+            if minimal and name == "pack.mcmeta":
+                meta = json.loads(data.decode("utf-8-sig"))
+                meta.pop("filter", None)
+                data = json.dumps(meta, indent=2).encode("utf-8")
             if relocate and name.lower().endswith(("_s.png", "_n.png")) and "/textures/block/" in name:
                 # Keep sidecars out of the block atlas: they are data, not block textures.
                 out_name = name.replace("/textures/block/", "/textures/labpbr/block/")
                 stats["relocatedSidecars"] += 1
-            if name.lower().endswith("_s.png"):
+            if _is_specular_sidecar(name):
                 im = Image.open(io.BytesIO(data))
                 if im.mode != "RGBA":
                     im = im.convert("RGBA")
@@ -94,9 +126,12 @@ def main() -> int:
     ap.add_argument("--factor", type=float, default=1.0 / 32.0)
     ap.add_argument("--relocate-sidecars", action="store_true",
                     help="move _s/_n PNGs out of textures/block into textures/labpbr/block")
+    ap.add_argument("--minimal", action="store_true",
+                    help="keep only block/labpbr PBR payload and minimal metadata; drop bundled vanilla assets")
     ap.add_argument("--json", action="store_true")
     args = ap.parse_args()
-    report = calibrate_pack(args.src, args.dst, args.factor, relocate=args.relocate_sidecars)
+    report = calibrate_pack(args.src, args.dst, args.factor, relocate=args.relocate_sidecars,
+                            minimal=args.minimal)
     print(json.dumps(report, indent=2) if args.json else report)
     return 0
 

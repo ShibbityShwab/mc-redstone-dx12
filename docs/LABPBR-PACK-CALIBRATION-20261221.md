@@ -57,3 +57,26 @@ _s.emissiveTexels=60851 _s.alpha255=0` (original pack logged 65,426 emissive tex
   calibration or pack authors to author lower `_s.A`. Known pack gaps (missing emission on
   some textures, custom UV rotation/mirrored models) remain open; broad multi-scene review
   and owner decision precede any promotion.
+
+## Helper updates after RedstonePBR 1.1.0 testing (2026-12-22)
+
+- **False-positive fix:** only `_s.png` files under `textures/block/` or `textures/labpbr/`
+  are treated as specular sidecars and alpha-calibrated. The PR pack's
+  `assets/minecraft/textures/particle/sga_s.png` is a normal particle texture whose name
+  merely ends in `_s.png`; it is now copied byte-identical. On the 1.1.0 full pack the old
+  helper reported `specularPngs=1323`/`sentinel255Preserved=8`; corrected stats are
+  `specularPngs=1322`/`sentinel255Preserved=0`, with 58,118 non-sentinel alpha texels changed
+  at factor 1/32.
+- **New `--minimal` option:** keeps only `assets/minecraft/textures/block/`,
+  `assets/minecraft/textures/labpbr/`, `redstone_pbr/`, `pack.png`, and `pack.mcmeta` with
+  the atlas `filter` block removed. This reproduces the canonical minimal PR1.1.0 pack that
+  renders banners correctly under current main (`4075` entries kept, `10358` bundled vanilla
+  assets skipped). Command:
+  `python eval/labpbr_pack_calibrate.py <PR-zip> <out.zip> --factor 0.03125 --relocate-sidecars --minimal --json`.
+  The generated archive is payload/meta identical to the archived minimal pack in
+  `docs/evidence/pr110-pack-test-20261222/` (SHA-256 `45bd6dce81b669ba…`, 3,396,090 B);
+  only ZIP container metadata differs from the earlier manual archive.
+- New tests: `test_particle_suffix_is_not_treated_as_a_specular_sidecar`,
+  `test_minimal_strips_bundled_assets_and_filter_but_keeps_pbr_payload`. Pack-helper suite
+  **6 tests PASS**; full eval suite **126 tests, 1 skipped, PASS**. No renderer/Java/default
+  change.
