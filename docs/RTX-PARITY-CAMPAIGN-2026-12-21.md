@@ -251,3 +251,10 @@ exit; the file has been re-aligned after this launch.
   evidence/conflict checks (new regression test); unknown `hdr` key removed from deadband
   scenario profile. `eval/tests/test_nrc_deadband.py` **39 tests PASS**; full eval suite
   **119 tests, 1 skipped, PASS**. These made r8 reportable but did not change its verdict.
+- **Round-8 gates/live hand-back (code commit `c81d0ab`):** factory unit
+  `RUN-20261221-233623-6345b2` **PASS** (23 steps). No Java/Rust/default change; round-5
+  smoke remains the latest smoke gate (bench.ps1 unchanged). Tracked live client **PID 21256**
+  (owned 48) is in-world at live-forest max-quality all-on on DLL `02877688…`: launch row
+  **60.7 fps**, masks **1.0000/1.0000**, capture yes; FG 1206 rendered / 2135 presented,
+  uplift 1.77×, prepareOk 1206/1206, guard released, HUD failures 0; clouds retained
+  true/128, `resourcePacks:[]`, configs aligned; driver-restored timeout/config verified.
