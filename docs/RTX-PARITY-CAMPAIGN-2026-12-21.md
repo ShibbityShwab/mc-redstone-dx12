@@ -275,3 +275,15 @@ exit; the file has been re-aligned after this launch.
   warm-up unchanged. Protocol/scenario docs updated.
 - **Tests:** new `eval/tests/test_deploy_reproducibility.py`; NRC 39 + deploy 1 = 40 targeted
   pass; full eval suite **120 tests, 1 skipped, PASS**. No Java/Rust renderer/default change.
+- **Round-9 gates/live hand-back (code commit `110016f`):** factory unit
+  `RUN-20261221-234128-70ca08` **PASS** (23 steps); smoke `RUN-20261221-234217-951a66`
+  **PASS** (10 checks; 3-launch median **209.7 fps** −1.5%, spread 35.3% [one 148.7 fps
+  launch], masks raw **0.304** −1.2%, resolved **0.301** −0.5%, no gate failures; packaged jar
+  hash `1102bc5e…` matches deterministic deploy evidence). Tracked live client **PID 26352**
+  (owned 48) is in-world at live-forest max-quality all-on on DLL `02877688…`: launch row
+  **40.8 fps** (lower than earlier 60–66 fps runs; no gate failure), masks
+  **1.0000/1.0000**, capture yes; steady FG stats at t=67.9 s: rendered 1938 / presented 2423,
+  uplift **1.25×**, prepareOk 1938/1938, HUD failures 0, guard intermittently engaged
+  (rotation guard toggling) → interpolation not consistently released. Clouds retained
+  true/128, `resourcePacks:[]`, configs aligned. Performance is lower after the sustained
+  NRC/thermal load; watch on next hand-back rather than treating this row as a perf claim.
