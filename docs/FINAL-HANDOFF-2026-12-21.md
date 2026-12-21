@@ -1,0 +1,103 @@
+# Redstone renderer — verified state and handoff (2026-12-21, round 80)
+
+This is a point-in-time handoff, not a claim that the full long-term objective is complete.
+Git branch `redstone-render`; latest source commits in this span: `54ab48d` (guided modulation
+default off), `5cada08` (material section hash growth), `5846ebd` (RR input contract fixes +
+raw-guided opt-in bypass), `b6d6b05` (runtime evidence), `9c973cb` (NRC fixed-gate tail closure).
+
+## Live client
+
+- Tag `fleet-round51-live`; final native DLL
+  `0885eb99e8ab1e3e733bb06a668b8eef5c3b15c8db7a5bcc6cf35a844e7ca601` + new jar
+  (`redstonerender-1.6.jar`, 167 Java tests green).
+- Garden pose, max-quality all-on: `rt_path_trace=1`, `amd_fg=1` + FG interactive guard, RR
+  (`rt_denoise=1`), NRC (`rt_nrc=1`), RT shadows, reflections/sky/lights, HDR, LOD 1024 quality2,
+  HUD native, render_scale100. Row: 29.9 fps, masks raw/resolved 1.0000/1.0000, capture ok.
+- Guided path modulation is OFF by default (`DX12_PT_GUIDED_MODULATION` unset); additive specular
+  scale 0.0. Path tracer, RR, NRC bridge, emission add and full-primary still run.
+- Background live captures after user movement were clean on this and the preceding fix build:
+  `docs/evidence/live-round50-clean-forest-20261221.webp`,
+  `docs/evidence/live-round51-clean-birch-20261221.webp`.
+
+## User-visible bug: white lagging mask / coloured tent tint
+
+Corrected diagnosis in `docs/GUIDED-PREVIEW-GHOST-2026-12-21.md` and
+`docs/RR-PATH-GHOST-AUDIT-2026-12-21.md`:
+- Earlier flatbox ablations were invalid because scenario-level profiles overrode launch
+  `-Overrides`; only `lod_enabled` applied. Retracted all conclusions from those rows.
+- Corrected `effectiveConfig`-verified A/B (quartz flatbox): `amd_fg=0` still ghosts (FG guard also
+  engaged on user strafing `trans=0.367 blocks` while overlay persisted); `rt_nrc=0` still ghosts;
+  `rt_path_trace=0` clean; `rt_denoise=0` (RR off) almost clean.
+- Ghost = additive diffuse-gain/tint/ambient/specular modulation of RR-denoised four path signals
+  over the raster carrier. RR's non-mean-preserving block-scale structure in the diffuse bucket is
+  imprinted on flat walls; temporal accumulation explains the lag/refill. Root cause inside the
+  signed RR provider remains unproven (learned filter response to out-of-distribution raw input
+  is the leading hypothesis).
+- Fix: default guided modulation passthrough (emission only); `DX12_PT_GUIDED_MODULATION=1` now
+  uses raw path signals (native four-signal RR bypassed for that preview); `DX12_PT_RR_ALLOW=1`
+  re-enables RR-guided preview experimentally. Runtime: default clean; raw opt-in clean
+  (`flatbox2400-modraw-clean-20261221.png`, 55.1/60.9 fps, masks1.0); RR-allowed still ghosts
+  (`flatbox2400-modrrfix-ghost-20261221.png`).
+- Scripted translation/stop regression on relocated quartz room (`x=2400.5,z=2399`, >=564 blocks
+  from gfx arena poses), default build, amd_fg=0 for rendered frames, rt_path_trace/denoise/nrc on:
+  strafe-stop clean wall 38.3 fps masks1.0 (cam x2400.93, 125 motion frames); forward-stop 34.7 fps
+  masks1.0; strafe-while-moving clean 40.3 fps masks1.0; warnings[]. Evidence
+  `docs/evidence/flatbox2400-strafe-stop-clean-20261221.png`,
+  `flatbox2400-strafe-moving-clean-20261221.png`, `flatbox2400-default-clean-20261221.png`.
+- RR input-contract corrections (not the ghost cure, retained): indirect alpha miss distance is
+  65504 sentinel (not 0); bounce-0 diffuse has `1/(1-pSpec)` weight. Shader crate compiles, rt223
+  tests, ffx160 tests, Java167 tests green; DXC guided variants green.
+
+## Other completed slices in this span
+
+- **Coloured-metal F0 (`a1545b9`)**: RR u9 specular guide now `sqrt(F0.rgb)`; new ABI
+  `dx12RtPathTraceSpecularGuideCopy` copies u9 to preview t8; guided/full-primary/denoise/debug
+  use float3 F0 (scalar fallback). Metallic LabPBR pack material-debug `f0` showed true per-material
+  colour F0 (`flatbox/fleet-coloured-f0-debug-20261221.png`). ABI verified
+  `java=208 exports=199 manifest=210 implemented=151 stubs=59 additions=11`.
+- **Proxy geometry live acceptance (`ed34893`)**: garden logs `blockEntities=3 particles=61 boxes=64`
+  empty hand; forest logs with glow berries `heldItems=1 particles=21..38 boxes=22..39 cap=64`.
+  Timeline `block-entity-proxies` closed. Real skinned entity meshes remain future work.
+- **Material section hash hang fix (`5cada08`)**: fixed 4096-slot hash spun forever on 4097th
+  unique section; live diag ended at `section grids: 4096`. Now grows to `max(4096,
+  next_pow2(2*nodes))`, published via `sectionHashSlots`; 4100-section regression passes. User's
+  session stop was internet loss, not proven caused by this, but the hazard was real.
+- **NRC fixed-gate tail closed (`9c973cb`)**: RESET#4 at frame4174/4180 is the route-exit init
+  reset after leaving the path-trace bridge, not an in-lock reset; 63 periodic lines gateLock=fixed
+  through4140; new simulated-session test covers reset conditions and re-entry.
+- **Flatbox lab bug fixes**: row commands now run on server thread with latch (render-thread calls
+  never materialised); scenario profiles removed so launch overrides apply; scenarios relocated to
+  x2400; `factory/gpu-probes.json` classifies three manual DXR probes. `99a41c6`, `9b19d74`.
+- **Factory unit tier**: after fixes, only owner-gated ABI pins fail (`static.abi_contract`,
+  `static.abi_stub_audit` expect 10 additions/200 natives; tree is 11/208).
+
+## Open items / owner decisions
+
+1. **Owner approval requested:** refresh factory ABI pins to 11 additions/208 natives and smoke
+   fps baseline to robust three-launch median 212.6 fps (spread 8.4%; stale baseline 118.8 fps,
+   +79%). Baseline was invalidated by changed build hashes; do not silently edit owner gates.
+2. **Final factory smoke/integration run on current DLL/jar** not yet performed; requires taking the
+   live client and factory world reset. Unit tier should be rerun on quiet client after pin approval.
+3. **Full-primary** (`DX12_PT_FULL_PRIMARY=1`, opt-in) still experimental: auto exposure + guide-edge
+   3x3 denoise + ACES/Reinhard landed earlier; noisy/ragged/no carrier, costs +~3.9 ms denoise and
+   ~0.8 ms auto-exposure vs manual; not default-look-dev complete.
+4. **RR-guided path modulation** remains experimental/ghost-prone; raw-signal opt-in is the safe
+   path. Root cause inside signed RR provider unproven; possible future work: guide-confidence/energy
+   gating, motion reset pulse for path RR, or provider config experiments.
+5. **Real skinned entity/block-entity meshes**: proxies only (boxes) for now; held-item and
+   block-entity proxies observed live; true meshes not implemented.
+6. **Realistic LabPBR coloured-metal look-dev** still synthetic-pack validation only; no production
+   material tuning claim.
+7. **Extra world-subpass GPU timing labels** (water mask, sky/clouds, OIT, LOD, HUD) still
+   unlabeled; solid/main world_raster scope exists.
+8. **Factory ABI/GPU probe/context budget** items; main unit failures are owner pins only.
+
+## Commands and references
+
+- Facts and round-by-round evidence: `docs/FLEET-WAVE-2026-12-20.md`, `docs/STATUS.md`,
+  `docs/RR-PATH-GHOST-AUDIT-2026-12-21.md`, `docs/GUIDED-PREVIEW-GHOST-2026-12-21.md`,
+  `docs/NRC-FIXED-GATE-TAIL-2026-12-21.md`, `renderer/docs/FLATBOX-GHOST-RASTER-AUDIT-2026-12-21.md`.
+- Scenarios: `bench/scenarios/flatbox-lab.json`, `flatbox-loaded.json`, `flatbox-strafe.json`
+  (all at x=2400.5,z=2399, no scenario profile; launch overrides apply).
+- Tests: Java 167; redstone-rt 223 (+1 ignored GPU probe); redstone-ffx 160; native 88 (+22
+  ignored); shaders 27+12+8+1; fmt/ABI check OK.
