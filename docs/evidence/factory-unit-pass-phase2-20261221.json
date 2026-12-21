@@ -1,0 +1,1920 @@
+{
+  "artifacts": [
+    "factory/runs/RUN-20261221-185548-a30854/logs/unit_renderer_tests.stderr.log",
+    "factory/runs/RUN-20261221-185548-a30854/logs/unit_renderer_tests.stdout.log",
+    "factory/runs/RUN-20261221-185548-a30854/pid",
+    "factory/runs/RUN-20261221-185548-a30854/run.json",
+    "factory/runs/RUN-20261221-185548-a30854/runner.log"
+  ],
+  "caseId": null,
+  "checks": [
+    {
+      "detail": "cargo test --workspace green",
+      "durationSec": 14.11,
+      "exitCode": 0,
+      "id": "unit.renderer_tests",
+      "name": "unit.renderer_tests",
+      "reportOnly": false,
+      "status": "pass",
+      "stderrPath": "factory/runs/RUN-20261221-185548-a30854/logs/unit_renderer_tests.stderr.log",
+      "stderrTail": "",
+      "stdoutPath": "factory/runs/RUN-20261221-185548-a30854/logs/unit_renderer_tests.stdout.log",
+      "stdoutTail": "[dx12] repo     : C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12\n[dx12] renderer : C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12\\renderer\n[dx12] vcvars   : C:\\Program Files (x86)\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Auxiliary\\Build\\vcvars64.bat\n[dx12] cargo    : C:\\Users\\ShibbityShwab\\.cargo\\bin\\cargo.exe\n  running 2 tests\n  test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n  running 0 tests\n  test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n  running 36 tests\n  test result: ok. 36 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s\n  running 169 tests\n  test result: ok. 169 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.16s\n  test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s\n  running 2 tests\n  test result: ok. 0 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 0.00s\n  test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s\n  running 4 tests\n  test result: ok. 1 passed; 0 failed; 3 ignored; 0 measured; 0 filtered out; finished in 0.00s\n  test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s\n  test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s\n  test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s\n  test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s\n  running 281 tests\n  test result: ok. 275 passed; 0 failed; 6 ignored; 0 measured; 0 filtered out; finished in 0.02s\n  running 3 tests\n  test result: ok. 1 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 0.01s\n  test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s\n  test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s\n  test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s\n  test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s\n  test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s\n  test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s\n  running 110 tests\n  test result: ok. 88 passed; 0 failed; 22 ignored; 0 measured; 0 filtered out; finished in 0.16s\n  running 0 tests\n  test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n  running 227 tests\n  test result: ok. 226 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 7.61s\n  test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s\n  running 4 tests\n  test result: ok. 0 passed; 0 failed; 4 ignored; 0 measured; 0 filtered out; finished in 0.00s\n  test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s\n  running 2 tests\n  test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n  running 4 tests\n  test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n  running 7 tests\n  test result: ok. 3 passed; 0 failed; 4 ignored; 0 measured; 0 filtered out; finished in 0.00s\n  test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s\n  test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s\n  running 2 tests\n  test result: ok. 0 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 0.00s\n  running 27 tests\n  test result: ok. 27 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s\n  running 12 tests\n  test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s\n  running 8 tests\n  test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n  running 0 tests\n  test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n  running 6 tests\n  test result: ok. 3 passed; 0 failed; 3 ignored; 0 measured; 0 filtered out; finished in 0.00s\n  test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s\n  test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n  running 0 tests\n  test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n  running 0 tests\n  test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n  test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\ncargo test exit: 0\r\n",
+      "timedOut": false
+    },
+    {
+      "data": {
+        "contract": {
+          "additions": [
+            "dx12DrawIndexedBatch",
+            "dx12RtDispatchPathTrace",
+            "dx12RtPathTraceSetEntityBoxes",
+            "dx12RtPathTraceSetAtlasSrv",
+            "dx12RtPathTraceSetLabPbrAtlases",
+            "dx12FfxSetProviderTuning",
+            "dx12GpuTimingPoll",
+            "dx12GpuTimingScope",
+            "dx12RtPathTraceGuideCopy",
+            "dx12RtPathTraceEmissionCopy",
+            "dx12RtPathTraceSpecularGuideCopy"
+          ],
+          "additionsMode": "v2",
+          "cppSigExceptions": [
+            "dx12AsyncSendCommandsReady"
+          ],
+          "cppSigs": 197,
+          "exports": 199,
+          "javaNatives": 208,
+          "orphans": 2
+        },
+        "errors": [],
+        "report": {
+          "additions": [
+            "dx12DrawIndexedBatch",
+            "dx12RtDispatchPathTrace",
+            "dx12RtPathTraceSetEntityBoxes",
+            "dx12RtPathTraceSetAtlasSrv",
+            "dx12RtPathTraceSetLabPbrAtlases",
+            "dx12FfxSetProviderTuning",
+            "dx12GpuTimingPoll",
+            "dx12GpuTimingScope",
+            "dx12RtPathTraceGuideCopy",
+            "dx12RtPathTraceEmissionCopy",
+            "dx12RtPathTraceSpecularGuideCopy"
+          ],
+          "additionsMode": "v2",
+          "cppSigExceptions": [
+            "dx12AsyncSendCommandsReady"
+          ],
+          "cppSigStale": 0,
+          "cppSigUnlisted": 0,
+          "cppSigs": 0,
+          "cppSources": 0,
+          "declarationClasses": [
+            "com.xgdt.dx12.dx12.Dx12Native"
+          ],
+          "doc": "fresh",
+          "frozenExports": 199,
+          "implemented": 151,
+          "javaNatives": 208,
+          "manifest": 210,
+          "ok": true,
+          "orphans": 2,
+          "otherExports": 9,
+          "regen": "safe",
+          "signatures": 208,
+          "snapshot": 208,
+          "stubs": 59,
+          "unaccounted": 0
+        }
+      },
+      "detail": "210 exports (199 frozen + 11 v2; 208 Java + 2 orphans); cpp_sigs=0 exceptions=1 unlisted=0 stale=0; descriptors 208/208; additions=11 mode=v2; doc=fresh regen=safe (C++ bridge comparison skipped: native/ absent after W7; snapshot + manifest contract complete)",
+      "durationSec": 0.27,
+      "id": "static.abi_contract",
+      "name": "ABI v1 contract (descriptor chain)",
+      "reportOnly": false,
+      "status": "pass"
+    },
+    {
+      "data": {
+        "exitCode": 0,
+        "tail": "\n....................................\n----------------------------------------------------------------------\nRan 36 tests in 29.666s\n\nOK\n",
+        "tests": 36
+      },
+      "detail": "36 factory CLI tests OK",
+      "durationSec": 29.94,
+      "id": "unit.controller_selftest",
+      "name": "factory controller selftest",
+      "reportOnly": false,
+      "status": "pass"
+    },
+    {
+      "data": {
+        "errors": [],
+        "expected": 12,
+        "rows": [
+          {
+            "present": true,
+            "source": "renderer/crates/shaders/hlsl/rt_sun_cone_shadow.hlsl"
+          },
+          {
+            "present": true,
+            "source": "renderer/crates/shaders/hlsl/rt_lighting.hlsl"
+          },
+          {
+            "present": true,
+            "source": "renderer/crates/shaders/hlsl/rt_reflections.hlsl"
+          },
+          {
+            "present": true,
+            "source": "renderer/crates/shaders/hlsl/nrc_gi.hlsl"
+          },
+          {
+            "present": true,
+            "source": "renderer/crates/shaders/hlsl/rr_prepare.hlsl"
+          },
+          {
+            "present": true,
+            "source": "renderer/crates/shaders/hlsl/rr_gbuffer_prepare.hlsl"
+          },
+          {
+            "present": true,
+            "source": "renderer/crates/shaders/hlsl/rr_gbuffer_resolve.hlsl"
+          },
+          {
+            "present": true,
+            "source": "renderer/crates/shaders/hlsl/dxr_smoke.hlsl"
+          },
+          {
+            "present": true,
+            "source": "renderer/crates/shaders/hlsl/sun_mask_probe.hlsl"
+          },
+          {
+            "present": true,
+            "source": "renderer/crates/shaders/hlsl/rt_gbuffer.hlsl"
+          },
+          {
+            "present": true,
+            "source": "renderer/crates/shaders/hlsl/rt_hand_denoise_spatial.hlsl"
+          },
+          {
+            "present": true,
+            "source": "renderer/crates/shaders/hlsl/rt_hand_denoise_temporal.hlsl"
+          }
+        ]
+      },
+      "detail": "12 authored shader(s) in renderer/crates/shaders/hlsl",
+      "durationSec": 0.03,
+      "id": "static.shader_sources",
+      "name": "authored shaders live in the Rust crate",
+      "reportOnly": false,
+      "status": "pass"
+    },
+    {
+      "data": {
+        "errors": [],
+        "rows": [
+          {
+            "file": "bench/scenarios/case-0003-soak.json",
+            "scenarios": 130
+          },
+          {
+            "file": "bench/scenarios/flatbox-lab.json",
+            "scenarios": 5
+          },
+          {
+            "file": "bench/scenarios/flatbox-loaded.json",
+            "scenarios": 2
+          },
+          {
+            "file": "bench/scenarios/flatbox-strafe.json",
+            "scenarios": 3
+          },
+          {
+            "file": "bench/scenarios/flip.json",
+            "scenarios": 2
+          },
+          {
+            "file": "bench/scenarios/garden-artifact.json",
+            "scenarios": 1
+          },
+          {
+            "file": "bench/scenarios/garden-motion-slow.json",
+            "scenarios": 1
+          },
+          {
+            "file": "bench/scenarios/gfx-single-view.json",
+            "scenarios": 1
+          },
+          {
+            "file": "bench/scenarios/gfx-sun-views.json",
+            "scenarios": 2
+          },
+          {
+            "file": "bench/scenarios/glass-probe-long.json",
+            "scenarios": 1
+          },
+          {
+            "file": "bench/scenarios/glass-probe.json",
+            "scenarios": 1
+          },
+          {
+            "file": "bench/scenarios/glass-water.json",
+            "scenarios": 1
+          },
+          {
+            "file": "bench/scenarios/graphics-debug-matrix.json",
+            "scenarios": 9
+          },
+          {
+            "file": "bench/scenarios/live-forest-profile.json",
+            "scenarios": 1
+          },
+          {
+            "file": "bench/scenarios/matconsume.json",
+            "scenarios": 1
+          },
+          {
+            "file": "bench/scenarios/max-quality-motion-ablate.json",
+            "scenarios": 4
+          },
+          {
+            "file": "bench/scenarios/max-quality-motion-slow.json",
+            "scenarios": 1
+          },
+          {
+            "file": "bench/scenarios/max-quality-motion.json",
+            "scenarios": 2
+          },
+          {
+            "file": "bench/scenarios/max-quality-no-nrc.json",
+            "scenarios": 1
+          },
+          {
+            "file": "bench/scenarios/max-quality-nrc-bridge-420.json",
+            "scenarios": 1
+          },
+          {
+            "file": "bench/scenarios/max-quality-nrc-bridge-div1-full.json",
+            "scenarios": 1
+          },
+          {
+            "file": "bench/scenarios/max-quality-nrc-bridge-div2.json",
+            "scenarios": 1
+          },
+          {
+            "file": "bench/scenarios/max-quality-nrc-gate1.json",
+            "scenarios": 1
+          },
+          {
+            "file": "bench/scenarios/max-quality-nrc-tuned.json",
+            "scenarios": 1
+          },
+          {
+            "file": "bench/scenarios/max-quality-smoke.json",
+            "scenarios": 1
+          },
+          {
+            "file": "bench/scenarios/nrc-fixed-gate.json",
+            "scenarios": 1
+          },
+          {
+            "file": "bench/scenarios/nrc-guard-ab.json",
+            "scenarios": 2
+          },
+          {
+            "file": "bench/scenarios/nrc-guard.json",
+            "scenarios": 2
+          },
+          {
+            "file": "bench/scenarios/nrc-jitter.json",
+            "scenarios": 2
+          },
+          {
+            "file": "bench/scenarios/opt-nrc-ab.json",
+            "scenarios": 4
+          },
+          {
+            "file": "bench/scenarios/opt-rrfg-pair.json",
+            "scenarios": 4
+          },
+          {
+            "file": "bench/scenarios/parity-aa-dynamic.json",
+            "scenarios": 3
+          },
+          {
+            "file": "bench/scenarios/parity-aa-static.json",
+            "scenarios": 3
+          },
+          {
+            "file": "bench/scenarios/parity-dynamic-frozen.json",
+            "scenarios": 1
+          },
+          {
+            "file": "bench/scenarios/parity-dynamic-long.json",
+            "scenarios": 1
+          },
+          {
+            "file": "bench/scenarios/parity-dynamic.json",
+            "scenarios": 1
+          },
+          {
+            "file": "bench/scenarios/parity-static.json",
+            "scenarios": 1
+          },
+          {
+            "file": "bench/scenarios/path-trace-motion-fast.json",
+            "scenarios": 1
+          },
+          {
+            "file": "bench/scenarios/path-trace-motion-smoke.json",
+            "scenarios": 1
+          },
+          {
+            "file": "bench/scenarios/path-trace-smoke.json",
+            "scenarios": 1
+          },
+          {
+            "file": "bench/scenarios/perf-lod.json",
+            "scenarios": 2
+          },
+          {
+            "file": "bench/scenarios/perf-shipped.json",
+            "scenarios": 3
+          },
+          {
+            "file": "bench/scenarios/popin-hand-far.json",
+            "scenarios": 4
+          },
+          {
+            "file": "bench/scenarios/popin-hand.json",
+            "scenarios": 4
+          },
+          {
+            "file": "bench/scenarios/popin.json",
+            "scenarios": 4
+          },
+          {
+            "file": "bench/scenarios/reflections-ab-denoised.json",
+            "scenarios": 2
+          },
+          {
+            "file": "bench/scenarios/reflections-ab-nrc.json",
+            "scenarios": 2
+          },
+          {
+            "file": "bench/scenarios/reflections-ab-radiance.json",
+            "scenarios": 2
+          },
+          {
+            "file": "bench/scenarios/reflections-ab.json",
+            "scenarios": 3
+          },
+          {
+            "file": "bench/scenarios/reflections-boat.json",
+            "scenarios": 3
+          },
+          {
+            "file": "bench/scenarios/reflections-cost.json",
+            "scenarios": 4
+          },
+          {
+            "file": "bench/scenarios/reflections-poses.json",
+            "scenarios": 4
+          },
+          {
+            "file": "bench/scenarios/reflections-spawn.json",
+            "scenarios": 3
+          },
+          {
+            "file": "bench/scenarios/reflections.json",
+            "scenarios": 4
+          },
+          {
+            "file": "bench/scenarios/rigid-mesh-lab.json",
+            "scenarios": 1
+          },
+          {
+            "file": "bench/scenarios/rt-composite-ab.json",
+            "scenarios": 4
+          },
+          {
+            "file": "bench/scenarios/rt-lighting-smoke.json",
+            "scenarios": 1
+          },
+          {
+            "file": "bench/scenarios/rt-lighting.json",
+            "scenarios": 6
+          },
+          {
+            "file": "bench/scenarios/s3-p2.json",
+            "scenarios": 5
+          },
+          {
+            "file": "bench/scenarios/s5-exposure-generated.json",
+            "scenarios": 2
+          },
+          {
+            "file": "bench/scenarios/s5-rd.json",
+            "scenarios": 5
+          },
+          {
+            "file": "bench/scenarios/s5-soak.json",
+            "scenarios": 80
+          },
+          {
+            "file": "bench/scenarios/sky-guard.json",
+            "scenarios": 3
+          },
+          {
+            "file": "bench/scenarios/sky.json",
+            "scenarios": 12
+          },
+          {
+            "file": "bench/scenarios/smoke-fps.json",
+            "scenarios": 1
+          },
+          {
+            "file": "bench/scenarios/smoke.json",
+            "scenarios": 1
+          },
+          {
+            "file": "bench/scenarios/soak-clean.json",
+            "scenarios": 6
+          },
+          {
+            "file": "bench/scenarios/soak-mat.json",
+            "scenarios": 6
+          },
+          {
+            "file": "bench/scenarios/sun-sweep.json",
+            "scenarios": 10
+          },
+          {
+            "file": "bench/scenarios/sun-times.json",
+            "scenarios": 9
+          },
+          {
+            "file": "bench/scenarios/ui-probe-own-end.json",
+            "scenarios": 1
+          },
+          {
+            "file": "bench/scenarios/ui-probe-own-top.json",
+            "scenarios": 1
+          },
+          {
+            "file": "bench/scenarios/ui-probe-vanilla-end.json",
+            "scenarios": 1
+          },
+          {
+            "file": "bench/scenarios/water-pose.json",
+            "scenarios": 3
+          }
+        ],
+        "warnings": [
+          "bench/scenarios/glass-probe-long.json: scenario[0] samples=10 outside 1..8; the runner clamps it",
+          "bench/scenarios/popin-hand-far.json: unknown profile key 'rt_sun_cone_live'",
+          "bench/scenarios/popin-hand.json: unknown profile key 'rt_sun_cone_live'",
+          "bench/scenarios/popin.json: unknown profile key 'rt_sun_cone_live'",
+          "bench/scenarios/rt-composite-ab.json: unknown profile key 'hdr'",
+          "bench/scenarios/soak-clean.json: unknown profile key 'rt_sun_cone_live'"
+        ]
+      },
+      "detail": "74 scenarios file(s) valid (6 warning(s))",
+      "durationSec": 0.03,
+      "id": "static.scenario_schema",
+      "name": "bench scenarios are valid",
+      "reportOnly": false,
+      "status": "pass"
+    },
+    {
+      "data": {
+        "missing": []
+      },
+      "detail": "10 scripts present",
+      "durationSec": 0.0,
+      "id": "static.scripts_present",
+      "name": "required harness scripts exist",
+      "reportOnly": false,
+      "status": "pass"
+    },
+    {
+      "data": {
+        "cases": 19,
+        "errors": []
+      },
+      "detail": "policy valid; 19 case file(s) valid",
+      "durationSec": 0.0,
+      "id": "static.factory_state",
+      "name": "factory policy and case ledger are valid",
+      "reportOnly": false,
+      "status": "pass"
+    },
+    {
+      "data": {
+        "approxTokens": 22908,
+        "budgetChars": 80000,
+        "files": [
+          {
+            "approxTokens": 5369,
+            "chars": 21473,
+            "label": "workspace instructions",
+            "path": "AGENTS.md",
+            "scope": "injected"
+          },
+          {
+            "approxTokens": 4537,
+            "chars": 18145,
+            "label": "factory README",
+            "path": "factory/README.md",
+            "scope": "on-demand"
+          },
+          {
+            "approxTokens": 2636,
+            "chars": 10541,
+            "label": "factory policy",
+            "path": "factory/policy.json",
+            "scope": "on-demand"
+          },
+          {
+            "approxTokens": 92,
+            "chars": 367,
+            "label": "skill:redstone-factory:catalog",
+            "path": ".dsh/skills/redstone-factory/SKILL.md",
+            "scope": "injected"
+          },
+          {
+            "approxTokens": 1601,
+            "chars": 6403,
+            "label": "skill:redstone-factory:body",
+            "path": ".dsh/skills/redstone-factory/SKILL.md",
+            "scope": "on-demand"
+          },
+          {
+            "approxTokens": 289,
+            "chars": 1153,
+            "label": "case:CASE-0001",
+            "path": "factory/cases/CASE-0001.json",
+            "scope": "on-demand"
+          },
+          {
+            "approxTokens": 824,
+            "chars": 3293,
+            "label": "case:CASE-0002",
+            "path": "factory/cases/CASE-0002.json",
+            "scope": "on-demand"
+          },
+          {
+            "approxTokens": 337,
+            "chars": 1347,
+            "label": "case:CASE-0003",
+            "path": "factory/cases/CASE-0003.json",
+            "scope": "on-demand"
+          },
+          {
+            "approxTokens": 1022,
+            "chars": 4088,
+            "label": "case:CASE-0004",
+            "path": "factory/cases/CASE-0004.json",
+            "scope": "on-demand"
+          },
+          {
+            "approxTokens": 491,
+            "chars": 1963,
+            "label": "case:CASE-0005",
+            "path": "factory/cases/CASE-0005.json",
+            "scope": "on-demand"
+          },
+          {
+            "approxTokens": 373,
+            "chars": 1489,
+            "label": "case:CASE-0006",
+            "path": "factory/cases/CASE-0006.json",
+            "scope": "on-demand"
+          },
+          {
+            "approxTokens": 348,
+            "chars": 1392,
+            "label": "case:CASE-0007",
+            "path": "factory/cases/CASE-0007.json",
+            "scope": "on-demand"
+          },
+          {
+            "approxTokens": 503,
+            "chars": 2011,
+            "label": "case:CASE-0008",
+            "path": "factory/cases/CASE-0008.json",
+            "scope": "on-demand"
+          },
+          {
+            "approxTokens": 384,
+            "chars": 1535,
+            "label": "case:CASE-0009",
+            "path": "factory/cases/CASE-0009.json",
+            "scope": "on-demand"
+          },
+          {
+            "approxTokens": 363,
+            "chars": 1449,
+            "label": "case:CASE-0010",
+            "path": "factory/cases/CASE-0010.json",
+            "scope": "on-demand"
+          },
+          {
+            "approxTokens": 345,
+            "chars": 1379,
+            "label": "case:CASE-0011",
+            "path": "factory/cases/CASE-0011.json",
+            "scope": "on-demand"
+          },
+          {
+            "approxTokens": 369,
+            "chars": 1473,
+            "label": "case:CASE-0012",
+            "path": "factory/cases/CASE-0012.json",
+            "scope": "on-demand"
+          },
+          {
+            "approxTokens": 367,
+            "chars": 1468,
+            "label": "case:CASE-0013",
+            "path": "factory/cases/CASE-0013.json",
+            "scope": "on-demand"
+          },
+          {
+            "approxTokens": 367,
+            "chars": 1468,
+            "label": "case:CASE-0014",
+            "path": "factory/cases/CASE-0014.json",
+            "scope": "on-demand"
+          },
+          {
+            "approxTokens": 456,
+            "chars": 1823,
+            "label": "case:CASE-0015",
+            "path": "factory/cases/CASE-0015.json",
+            "scope": "on-demand"
+          },
+          {
+            "approxTokens": 466,
+            "chars": 1862,
+            "label": "case:CASE-0016",
+            "path": "factory/cases/CASE-0016.json",
+            "scope": "on-demand"
+          },
+          {
+            "approxTokens": 472,
+            "chars": 1887,
+            "label": "case:CASE-0017",
+            "path": "factory/cases/CASE-0017.json",
+            "scope": "on-demand"
+          },
+          {
+            "approxTokens": 503,
+            "chars": 2009,
+            "label": "case:CASE-0018",
+            "path": "factory/cases/CASE-0018.json",
+            "scope": "on-demand"
+          },
+          {
+            "approxTokens": 403,
+            "chars": 1612,
+            "label": "case:CASE-0019",
+            "path": "factory/cases/CASE-0019.json",
+            "scope": "on-demand"
+          }
+        ],
+        "injectedBudgetChars": 40000,
+        "injectedChars": 21840,
+        "injectedTokens": 5460,
+        "onDemandChars": 69790,
+        "summary": "injected~5460tok (21840 chars), on-demand=69790 chars, total~22908tok, warnings=1",
+        "totalChars": 91630,
+        "warnings": [
+          "total context 91630 chars exceeds budget 80000"
+        ]
+      },
+      "detail": "total context 91630 chars exceeds budget 80000",
+      "durationSec": 0.02,
+      "id": "static.context_budget",
+      "name": "agent context footprint is bounded",
+      "reportOnly": false,
+      "status": "warn"
+    },
+    {
+      "data": {
+        "errors": [],
+        "factoryInstance": "DX12-26.4-factory",
+        "harnessSave": "FrozenAB2",
+        "instancesDir": "C:\\Users\\ShibbityShwab\\AppData\\Roaming\\PrismLauncher\\instances",
+        "userInstance": "DX12-26.4",
+        "userSave": "New World",
+        "warnings": []
+      },
+      "detail": "DX12-26.4-factory: harness save 'FrozenAB2', user save 'New World' excluded",
+      "durationSec": 0.0,
+      "id": "static.factory_instance",
+      "name": "dedicated factory instance is provisioned and isolated",
+      "reportOnly": false,
+      "status": "pass"
+    },
+    {
+      "data": {
+        "errors": [],
+        "rows": [
+          {
+            "file": "scripts/factory-client.ps1",
+            "found": true,
+            "marker": "Test-OwnedRow"
+          },
+          {
+            "file": "scripts/factory-client.ps1",
+            "found": true,
+            "marker": "Stop-Process -Id"
+          },
+          {
+            "file": "scripts/factory-client.ps1",
+            "found": true,
+            "marker": "FACTORY-CLIENT:"
+          },
+          {
+            "file": "scripts/factory-client.ps1",
+            "found": true,
+            "marker": "factory refuses to kill an unowned"
+          },
+          {
+            "file": "scripts/factory-client.ps1",
+            "found": true,
+            "marker": "-ProcessSnapshot"
+          },
+          {
+            "file": "scripts/factory-client.ps1",
+            "forbidden": "Stop-Process -Name",
+            "found": false
+          },
+          {
+            "file": "scripts/factory-client.ps1",
+            "forbidden": "Stop-Process -Id $_.",
+            "found": false
+          },
+          {
+            "file": "scripts/factory-client.ps1",
+            "forbidden": "taskkill /IM",
+            "found": false
+          },
+          {
+            "file": "scripts/factory-client.ps1",
+            "forbidden": "Get-Process prismlauncher | Stop-Process",
+            "found": false
+          },
+          {
+            "file": "scripts/factory-client.ps1",
+            "forbidden": "kill-process -name",
+            "found": false
+          },
+          {
+            "file": "scripts/deploy-dx12-26.4.ps1",
+            "found": true,
+            "marker": "pid-scoped plumbing"
+          },
+          {
+            "file": "scripts/bench.ps1",
+            "found": true,
+            "marker": "pid-scoped plumbing"
+          },
+          {
+            "file": "scripts/check.ps1",
+            "found": true,
+            "marker": "pid-scoped plumbing"
+          }
+        ]
+      },
+      "detail": "kill scope verified: no name/wildcard kill in the factory path",
+      "durationSec": 0.0,
+      "id": "static.client_kill_scope",
+      "name": "client kill scope is PID/ownership only",
+      "reportOnly": false,
+      "status": "pass"
+    },
+    {
+      "data": {
+        "errors": [],
+        "rows": [
+          {
+            "file": "scripts/client-watch.ps1",
+            "found": true,
+            "marker": "IsHungAppWindow"
+          },
+          {
+            "file": "scripts/client-watch.ps1",
+            "found": true,
+            "marker": "DEVICE LOST"
+          },
+          {
+            "file": "scripts/client-watch.ps1",
+            "found": true,
+            "marker": "watch.json"
+          },
+          {
+            "file": "scripts/client-watch.ps1",
+            "found": true,
+            "marker": "frozen"
+          },
+          {
+            "file": "scripts/client-watch.ps1",
+            "found": true,
+            "marker": "screenshots"
+          },
+          {
+            "file": "scripts/world-template.ps1",
+            "found": true,
+            "marker": "snapshot"
+          },
+          {
+            "file": "scripts/world-template.ps1",
+            "found": true,
+            "marker": "install"
+          },
+          {
+            "file": "scripts/world-template.ps1",
+            "found": true,
+            "marker": "status"
+          },
+          {
+            "file": "scripts/world-template.ps1",
+            "found": true,
+            "marker": "treeSha256"
+          },
+          {
+            "file": "scripts/world-template.ps1",
+            "found": true,
+            "marker": "bench-template"
+          }
+        ]
+      },
+      "detail": "sensors verified: client watchdog + world-template installer",
+      "durationSec": 0.0,
+      "id": "static.sensors",
+      "name": "surviving sensor scripts carry deterministic contracts",
+      "reportOnly": false,
+      "status": "pass"
+    },
+    {
+      "data": {
+        "errors": [],
+        "excluded": 11,
+        "ignoredTests": 62,
+        "manifest": "factory/gpu-probes.json",
+        "probes": 51,
+        "rows": [
+          {
+            "id": "ffx-capture",
+            "package": "redstone-ffx",
+            "requires": [],
+            "sets": [
+              "shader",
+              "gpu"
+            ],
+            "target": "test:capture_gpu",
+            "test": "capture_writes_depth_and_nonzero_finite_motion_vectors"
+          },
+          {
+            "id": "ffx-framegen",
+            "package": "redstone-ffx",
+            "requires": [
+              "fsr4"
+            ],
+            "sets": [
+              "shader",
+              "gpu"
+            ],
+            "target": "test:framegen_gpu",
+            "test": "framegen_for_hwnd_swapchain_context_and_prepare"
+          },
+          {
+            "id": "ffx-framegen-hdr10",
+            "package": "redstone-ffx",
+            "requires": [
+              "fsr4"
+            ],
+            "sets": [
+              "gpu"
+            ],
+            "target": "test:framegen_gpu",
+            "test": "framegen_hdr10_for_hwnd_swapchain_context_and_prepare"
+          },
+          {
+            "id": "ffx-fsr4",
+            "package": "redstone-ffx",
+            "requires": [
+              "fsr4"
+            ],
+            "sets": [
+              "shader",
+              "gpu"
+            ],
+            "target": "test:fsr4_gpu",
+            "test": "fsr4_context_and_synthetic_dispatch"
+          },
+          {
+            "id": "ffx-radiance-cache",
+            "package": "redstone-ffx",
+            "requires": [
+              "fsr4"
+            ],
+            "sets": [
+              "shader",
+              "gpu"
+            ],
+            "target": "test:radiance_cache_gpu",
+            "test": "radiance_cache_synthetic_context_contract_inference_readback"
+          },
+          {
+            "id": "ffx-radiance-cache-live",
+            "package": "redstone-ffx",
+            "requires": [
+              "fsr4"
+            ],
+            "sets": [
+              "gpu"
+            ],
+            "target": "test:radiance_cache_live_gpu",
+            "test": "nrc_live_stages_a_to_d_and_provider_on_synthetic_scene"
+          },
+          {
+            "id": "ffx-rayregen",
+            "package": "redstone-ffx",
+            "requires": [
+              "fsr4"
+            ],
+            "sets": [
+              "shader",
+              "gpu"
+            ],
+            "target": "test:rayregen_gpu",
+            "test": "ray_regeneration_synthetic_prepare_dispatch_readback"
+          },
+          {
+            "id": "ffx-rayregen-live",
+            "package": "redstone-ffx",
+            "requires": [
+              "fsr4"
+            ],
+            "sets": [
+              "gpu"
+            ],
+            "target": "test:rayregen_live_gpu",
+            "test": "live_ray_regeneration_gbuffer_chain"
+          },
+          {
+            "id": "gpu-command-smoke",
+            "package": "redstone-gpu",
+            "requires": [],
+            "sets": [
+              "shader",
+              "gpu"
+            ],
+            "target": "lib",
+            "test": "cmd::tests::command_smoke_probe_requires_a_lease"
+          },
+          {
+            "id": "gpu-resource-layer",
+            "package": "redstone-gpu",
+            "requires": [],
+            "sets": [
+              "shader",
+              "gpu"
+            ],
+            "target": "lib",
+            "test": "descriptor::tests::resource_layer_probe_requires_a_lease"
+          },
+          {
+            "id": "gpu-device-fence",
+            "package": "redstone-gpu",
+            "requires": [],
+            "sets": [
+              "shader",
+              "gpu"
+            ],
+            "target": "lib",
+            "test": "device::tests::device_creation_and_fence_probe_require_a_lease"
+          },
+          {
+            "id": "gpu-root-signature",
+            "package": "redstone-gpu",
+            "requires": [],
+            "sets": [
+              "shader",
+              "gpu"
+            ],
+            "target": "lib",
+            "test": "pipeline::tests::root_signature_creation_requires_a_lease"
+          },
+          {
+            "id": "gpu-acceleration-structure",
+            "package": "redstone-gpu",
+            "requires": [],
+            "sets": [
+              "shader",
+              "gpu"
+            ],
+            "target": "lib",
+            "test": "resource::tests::acceleration_structure_buffer_and_srv_probe_require_a_lease"
+          },
+          {
+            "id": "gpu-surface-swapchain",
+            "package": "redstone-gpu",
+            "requires": [],
+            "sets": [
+              "shader",
+              "gpu"
+            ],
+            "target": "lib",
+            "test": "surface::tests::surface_creation_present_and_resize_require_a_lease"
+          },
+          {
+            "id": "gpu-draw-path-perf",
+            "package": "redstone-gpu",
+            "requires": [],
+            "sets": [
+              "gpu"
+            ],
+            "target": "test:draw_path_perf_gpu",
+            "test": "lod_draw_shape_cpu_profile_and_image_are_clean"
+          },
+          {
+            "id": "gpu-indirect-draw",
+            "package": "redstone-gpu",
+            "requires": [],
+            "sets": [
+              "gpu"
+            ],
+            "target": "test:indirect_draw_gpu",
+            "test": "indirect_draws_reach_the_offscreen_target"
+          },
+          {
+            "id": "gpu-draw-indexed-batch",
+            "package": "redstone-gpu",
+            "requires": [],
+            "sets": [
+              "gpu"
+            ],
+            "target": "test:draw_indexed_batch_gpu",
+            "test": "per_draw_root_cbv_batch_renders_both_halves"
+          },
+          {
+            "id": "gpu-pso-library",
+            "package": "redstone-gpu",
+            "requires": [],
+            "sets": [
+              "gpu"
+            ],
+            "target": "test:pso_library_gpu",
+            "test": "the_pipeline_library_persists_and_reloads_a_pso"
+          },
+          {
+            "id": "gpu-mip-attachment",
+            "package": "redstone-gpu",
+            "requires": [],
+            "sets": [
+              "gpu"
+            ],
+            "target": "test:mip_attachment_gpu",
+            "test": "mip_level_attachment_uses_the_level_viewport"
+          },
+          {
+            "id": "gpu-self-test-token",
+            "package": "redstone-gpu",
+            "requires": [],
+            "sets": [
+              "gpu"
+            ],
+            "target": "test:self_test_command_layer_gpu",
+            "test": "command_self_test_token_survives_an_out_of_band_submit"
+          },
+          {
+            "id": "native-session-dxr",
+            "package": "redstone-native",
+            "requires": [
+              "dxc"
+            ],
+            "sets": [
+              "shader",
+              "gpu"
+            ],
+            "target": "lib",
+            "test": "state::tests::the_session_dxr_smoke_export_path_returns_a_pass_line"
+          },
+          {
+            "id": "native-rt-scene",
+            "package": "redstone-native",
+            "requires": [
+              "dxc"
+            ],
+            "sets": [
+              "gpu"
+            ],
+            "target": "lib",
+            "test": "state::tests::the_rt_scene_export_path_uploads_builds_and_clears"
+          },
+          {
+            "id": "native-mask-pipeline",
+            "package": "redstone-native",
+            "requires": [
+              "dxc"
+            ],
+            "sets": [
+              "gpu"
+            ],
+            "target": "lib",
+            "test": "state::tests::the_mask_export_path_builds_the_authored_pipeline"
+          },
+          {
+            "id": "native-radiance-pipelines",
+            "package": "redstone-native",
+            "requires": [
+              "dxc"
+            ],
+            "sets": [
+              "gpu"
+            ],
+            "target": "lib",
+            "test": "state::tests::the_radiance_and_reflection_export_path_creates_pipelines_and_stats"
+          },
+          {
+            "id": "native-gbuffer-hand",
+            "package": "redstone-native",
+            "requires": [
+              "dxc"
+            ],
+            "sets": [
+              "gpu"
+            ],
+            "target": "lib",
+            "test": "state::tests::the_gbuffer_and_hand_export_paths_record_the_compute_passes"
+          },
+          {
+            "id": "native-rayregen-smoke",
+            "package": "redstone-native",
+            "requires": [
+              "fsr4"
+            ],
+            "sets": [
+              "gpu"
+            ],
+            "target": "lib",
+            "test": "state::tests::ray_regen_smoke_test_runs_on_the_session_device_and_releases_its_context"
+          },
+          {
+            "id": "native-nrc-prewarm",
+            "package": "redstone-native",
+            "requires": [
+              "fsr4"
+            ],
+            "sets": [
+              "gpu"
+            ],
+            "target": "lib",
+            "test": "state::tests::nrc_prewarm_ensure_bind_contract_and_shutdown_on_the_session_device"
+          },
+          {
+            "id": "native-compute-dispatch",
+            "package": "redstone-native",
+            "requires": [],
+            "sets": [
+              "gpu"
+            ],
+            "target": "lib",
+            "test": "state::tests::the_compute_dispatch_writes_a_uav_and_reads_it_back"
+          },
+          {
+            "id": "native-hdr-clear-present",
+            "package": "redstone-native",
+            "requires": [],
+            "sets": [
+              "gpu"
+            ],
+            "target": "lib",
+            "test": "state::tests::the_forced_hdr_null_source_clear_and_present_is_validation_clean"
+          },
+          {
+            "id": "native-async-submit",
+            "package": "redstone-native",
+            "requires": [],
+            "sets": [
+              "gpu"
+            ],
+            "target": "lib",
+            "test": "state::tests::the_async_submitter_stress_offscreen_is_validation_clean"
+          },
+          {
+            "id": "native-world-pass-blit",
+            "package": "redstone-native",
+            "requires": [
+              "fsr4"
+            ],
+            "sets": [
+              "gpu"
+            ],
+            "target": "lib",
+            "test": "state::tests::a_world_pass_open_across_the_shared_capture_and_blit_is_validation_clean"
+          },
+          {
+            "id": "native-hdr10-hud",
+            "package": "redstone-native",
+            "requires": [
+              "fsr4"
+            ],
+            "sets": [
+              "gpu"
+            ],
+            "target": "lib",
+            "test": "state::tests::the_hdr10_present_callback_hud_arms_and_composes_in_pq"
+          },
+          {
+            "id": "native-cas-sharpening",
+            "package": "redstone-native",
+            "requires": [],
+            "sets": [
+              "gpu"
+            ],
+            "target": "lib",
+            "test": "state::tests::cas_sharpening_increases_high_frequency_energy_on_the_sdr_present"
+          },
+          {
+            "id": "native-hdr10-pq-cas",
+            "package": "redstone-native",
+            "requires": [],
+            "sets": [
+              "gpu"
+            ],
+            "target": "lib",
+            "test": "state::tests::the_hdr10_present_writes_the_pq_curve_and_cas_energy"
+          },
+          {
+            "id": "native-fsr4-hdr10",
+            "package": "redstone-native",
+            "requires": [
+              "fsr4"
+            ],
+            "sets": [
+              "gpu"
+            ],
+            "target": "lib",
+            "test": "state::tests::the_fsr4_world_output_is_pq_encoded_on_the_hdr10_swapchain"
+          },
+          {
+            "id": "native-blit",
+            "package": "redstone-native",
+            "requires": [
+              "fsr4"
+            ],
+            "sets": [
+              "shader",
+              "gpu"
+            ],
+            "target": "lib",
+            "test": "state::tests::the_native_blit_path_upscales_a_synthetic_frame"
+          },
+          {
+            "id": "native-present-dump",
+            "package": "redstone-native",
+            "requires": [],
+            "sets": [
+              "gpu"
+            ],
+            "target": "lib",
+            "test": "state::tests::the_present_dump_round_trips_a_known_top_and_bottom_row"
+          },
+          {
+            "id": "native-present-dump-hdr10",
+            "package": "redstone-native",
+            "requires": [],
+            "sets": [
+              "gpu"
+            ],
+            "target": "lib",
+            "test": "state::tests::the_present_dump_decodes_hdr10_pq_codes_back_to_sdr"
+          },
+          {
+            "id": "native-framegen-live",
+            "package": "redstone-native",
+            "requires": [
+              "fsr4"
+            ],
+            "sets": [
+              "shader",
+              "gpu"
+            ],
+            "target": "lib",
+            "test": "state::tests::the_native_framegen_live_path_prepares_and_interpolates"
+          },
+          {
+            "id": "native-surface-restore",
+            "package": "redstone-native",
+            "requires": [
+              "fsr4"
+            ],
+            "sets": [
+              "gpu"
+            ],
+            "target": "lib",
+            "test": "state::tests::the_surface_restores_its_own_swapchain_after_a_released_fi_attach"
+          },
+          {
+            "id": "native-rayregen-live",
+            "package": "redstone-native",
+            "requires": [
+              "fsr4"
+            ],
+            "sets": [
+              "gpu"
+            ],
+            "target": "lib",
+            "test": "state::tests::ray_regen_live_bridge_dispatches_and_reads_back_the_radiance_ring"
+          },
+          {
+            "id": "rt-dxr-smoke",
+            "package": "redstone-rt",
+            "requires": [
+              "dxc"
+            ],
+            "sets": [
+              "shader",
+              "gpu"
+            ],
+            "target": "test:dxr_smoke_gpu",
+            "test": "dxr_smoke_probe_requires_a_lease"
+          },
+          {
+            "id": "rt-gbuffer",
+            "package": "redstone-rt",
+            "requires": [
+              "dxc"
+            ],
+            "sets": [
+              "shader",
+              "gpu"
+            ],
+            "target": "test:gbuffer_gpu",
+            "test": "gbuffer_guides_match_the_synthetic_depth_plane"
+          },
+          {
+            "id": "rt-gbuffer-material-table",
+            "package": "redstone-rt",
+            "requires": [
+              "dxc"
+            ],
+            "sets": [
+              "gpu"
+            ],
+            "target": "test:gbuffer_gpu",
+            "test": "the_material_table_overrides_the_estimated_albedo"
+          },
+          {
+            "id": "rt-gbuffer-camera-independent",
+            "package": "redstone-rt",
+            "requires": [
+              "dxc"
+            ],
+            "sets": [
+              "gpu"
+            ],
+            "target": "test:gbuffer_gpu",
+            "test": "the_guides_do_not_depend_on_the_camera_world_position"
+          },
+          {
+            "id": "rt-gbuffer-world-grid",
+            "package": "redstone-rt",
+            "requires": [
+              "dxc"
+            ],
+            "sets": [
+              "gpu"
+            ],
+            "target": "test:gbuffer_gpu",
+            "test": "the_material_grid_is_looked_up_in_world_coordinates"
+          },
+          {
+            "id": "rt-hand-denoise",
+            "package": "redstone-rt",
+            "requires": [
+              "dxc"
+            ],
+            "sets": [
+              "shader",
+              "gpu"
+            ],
+            "target": "test:hand_denoise_gpu",
+            "test": "hand_denoise_reduces_penumbra_variance_and_resets"
+          },
+          {
+            "id": "rt-radiance-reflections",
+            "package": "redstone-rt",
+            "requires": [
+              "dxc"
+            ],
+            "sets": [
+              "shader",
+              "gpu"
+            ],
+            "target": "test:radiance_gpu",
+            "test": "radiance_and_reflections_match_the_synthetic_scene"
+          },
+          {
+            "id": "rt-scene",
+            "package": "redstone-rt",
+            "requires": [
+              "dxc"
+            ],
+            "sets": [
+              "shader",
+              "gpu"
+            ],
+            "target": "test:rt_scene_gpu",
+            "test": "rt_scene_build_probe_requires_a_lease"
+          },
+          {
+            "id": "rt-sun-mask",
+            "package": "redstone-rt",
+            "requires": [
+              "dxc"
+            ],
+            "sets": [
+              "shader",
+              "gpu"
+            ],
+            "target": "test:sun_mask_gpu",
+            "test": "authored_mask_dispatch_matches_the_scene"
+          },
+          {
+            "id": "rt-sun-mask-probe",
+            "package": "redstone-rt",
+            "requires": [
+              "dxc"
+            ],
+            "sets": [
+              "gpu"
+            ],
+            "target": "test:sun_mask_gpu",
+            "test": "sun_mask_dispatch_probe_requires_a_lease"
+          }
+        ],
+        "shaderProbes": 20
+      },
+      "detail": "51 probes (20 in the shader set), 11 documented non-GPU exclusions, 0 unclassified",
+      "durationSec": 0.05,
+      "id": "static.gpu_probes",
+      "name": "Rust GPU probe manifest classifies every #[ignore] test",
+      "reportOnly": false,
+      "status": "pass"
+    },
+    {
+      "data": {
+        "errors": [],
+        "rows": [
+          {
+            "file": "bench/scenes/arena-scenes.json",
+            "scenarios": 3
+          }
+        ]
+      },
+      "detail": "1 scene file(s) valid",
+      "durationSec": 0.0,
+      "id": "static.gfx_scenes",
+      "name": "safe graphics scenes are self-contained",
+      "reportOnly": false,
+      "status": "pass"
+    },
+    {
+      "data": {
+        "errors": [],
+        "rows": [
+          {
+            "file": "scripts/factory-client.ps1",
+            "found": true,
+            "marker": "DX12_OFFLINE"
+          },
+          {
+            "file": "scripts/factory-client.ps1",
+            "found": true,
+            "marker": "offline-launch.ps1"
+          },
+          {
+            "file": "scripts/factory-client.ps1",
+            "found": true,
+            "marker": "templatePath"
+          },
+          {
+            "file": "scripts/factory-client.ps1",
+            "found": true,
+            "marker": "helper"
+          },
+          {
+            "file": "scripts/offline-template.ps1",
+            "found": true,
+            "marker": "CommandLineToArgvW"
+          },
+          {
+            "file": "scripts/offline-template.ps1",
+            "found": true,
+            "marker": "offline-launch/2"
+          },
+          {
+            "file": "scripts/offline-template.ps1",
+            "found": true,
+            "marker": "stdin"
+          },
+          {
+            "file": "scripts/offline-template.ps1",
+            "found": true,
+            "marker": "assetIndex"
+          },
+          {
+            "file": "scripts/offline-template.ps1",
+            "found": true,
+            "marker": "FactoryBench"
+          },
+          {
+            "file": "scripts/offline-launch.ps1",
+            "found": true,
+            "marker": "CreateProcessW"
+          },
+          {
+            "file": "scripts/offline-launch.ps1",
+            "found": true,
+            "marker": "PROC_THREAD_ATTRIBUTE_HANDLE_LIST"
+          },
+          {
+            "file": "scripts/offline-launch.ps1",
+            "found": true,
+            "marker": "offline-stdin.txt"
+          }
+        ]
+      },
+      "detail": "offline lane: sanitized javaw template + dummy credentials; no account changes",
+      "durationSec": 0.02,
+      "id": "static.offline_launch",
+      "name": "factory-owned offline launch lane is wired",
+      "reportOnly": false,
+      "status": "pass"
+    },
+    {
+      "data": {
+        "errors": [],
+        "rows": [
+          {
+            "file": "scripts/world-template.ps1",
+            "found": true,
+            "marker": "snapshot"
+          },
+          {
+            "file": "scripts/world-template.ps1",
+            "found": true,
+            "marker": "install"
+          },
+          {
+            "file": "scripts/world-template.ps1",
+            "found": true,
+            "marker": "status"
+          },
+          {
+            "file": "scripts/world-template.ps1",
+            "found": true,
+            "marker": "treeSha256"
+          },
+          {
+            "file": "scripts/world-template.ps1",
+            "found": true,
+            "marker": "bench-template"
+          },
+          {
+            "file": "scripts/world-template.ps1",
+            "found": true,
+            "marker": "players"
+          },
+          {
+            "file": "bench/worlds/FrozenAB2.manifest.json",
+            "found": true,
+            "marker": "manifest"
+          }
+        ]
+      },
+      "detail": "world template script/manifest verified (template files stay outside git)",
+      "durationSec": 0.0,
+      "id": "static.world_template",
+      "name": "benchmark world template is resettable",
+      "reportOnly": false,
+      "status": "pass"
+    },
+    {
+      "data": {
+        "errors": [],
+        "rows": [
+          {
+            "exists": true,
+            "file": "docs/specs/sources.json"
+          },
+          {
+            "exists": true,
+            "file": "docs/specs/anchors.json"
+          },
+          {
+            "exists": true,
+            "file": "docs/SPECS.md"
+          },
+          {
+            "exists": true,
+            "file": "scripts/specs.py"
+          },
+          {
+            "javaMajor": 25,
+            "pins": [
+              {
+                "gradle": "26.4",
+                "match": true,
+                "pin": "minecraft",
+                "registry": "26.4"
+              },
+              {
+                "gradle": "0.20.1",
+                "match": true,
+                "pin": "fabricLoader",
+                "registry": "0.20.1"
+              },
+              {
+                "gradle": "0.169.2+26.4",
+                "match": true,
+                "pin": "fabricApi",
+                "registry": "0.169.2+26.4"
+              }
+            ]
+          },
+          {
+            "anchors": 1731,
+            "documents": 1304,
+            "indexedSources": 6
+          }
+        ],
+        "warnings": []
+      },
+      "detail": "spec registry in sync with gradle pins; local oracles referenced",
+      "durationSec": 0.0,
+      "id": "static.spec_pins",
+      "name": "spec registry is pinned in sync with the repo",
+      "reportOnly": false,
+      "status": "pass"
+    },
+    {
+      "data": {
+        "additions": [
+          "dx12DrawIndexedBatch",
+          "dx12RtDispatchPathTrace",
+          "dx12RtPathTraceSetEntityBoxes",
+          "dx12RtPathTraceSetAtlasSrv",
+          "dx12RtPathTraceSetLabPbrAtlases",
+          "dx12FfxSetProviderTuning",
+          "dx12GpuTimingPoll",
+          "dx12GpuTimingScope",
+          "dx12RtPathTraceGuideCopy",
+          "dx12RtPathTraceEmissionCopy",
+          "dx12RtPathTraceSpecularGuideCopy"
+        ],
+        "errors": [],
+        "exports": 210,
+        "frozenExports": 199,
+        "implemented": 151,
+        "intentional": 59,
+        "javaNatives": 208,
+        "orphans": 2,
+        "otherExports": 9,
+        "staleAllowlist": [],
+        "stubs": 59,
+        "unaccounted": [],
+        "unregistered": []
+      },
+      "detail": "210 exports (208 Java + 2 orphans; 11 v2 addition(s)), 151 implemented, 59 intentional stubs, 0 unaccounted",
+      "durationSec": 0.0,
+      "id": "static.abi_stub_audit",
+      "name": "ABI v1 export/stub audit",
+      "reportOnly": false,
+      "status": "pass"
+    },
+    {
+      "data": {
+        "contract": {
+          "additions": [
+            "dx12DrawIndexedBatch",
+            "dx12RtDispatchPathTrace",
+            "dx12RtPathTraceSetEntityBoxes",
+            "dx12RtPathTraceSetAtlasSrv",
+            "dx12RtPathTraceSetLabPbrAtlases",
+            "dx12FfxSetProviderTuning",
+            "dx12GpuTimingPoll",
+            "dx12GpuTimingScope",
+            "dx12RtPathTraceGuideCopy",
+            "dx12RtPathTraceEmissionCopy",
+            "dx12RtPathTraceSpecularGuideCopy"
+          ],
+          "additionsMode": "v2",
+          "cppSigExceptions": [
+            "dx12AsyncSendCommandsReady"
+          ],
+          "cppSigs": 197,
+          "exports": 199,
+          "javaNatives": 208,
+          "orphans": 2
+        },
+        "errors": [],
+        "report": {
+          "additions": [
+            "dx12DrawIndexedBatch",
+            "dx12RtDispatchPathTrace",
+            "dx12RtPathTraceSetEntityBoxes",
+            "dx12RtPathTraceSetAtlasSrv",
+            "dx12RtPathTraceSetLabPbrAtlases",
+            "dx12FfxSetProviderTuning",
+            "dx12GpuTimingPoll",
+            "dx12GpuTimingScope",
+            "dx12RtPathTraceGuideCopy",
+            "dx12RtPathTraceEmissionCopy",
+            "dx12RtPathTraceSpecularGuideCopy"
+          ],
+          "additionsMode": "v2",
+          "cppSigExceptions": [
+            "dx12AsyncSendCommandsReady"
+          ],
+          "cppSigStale": 0,
+          "cppSigUnlisted": 0,
+          "cppSigs": 0,
+          "cppSources": 0,
+          "declarationClasses": [
+            "com.xgdt.dx12.dx12.Dx12Native"
+          ],
+          "doc": "fresh",
+          "frozenExports": 199,
+          "implemented": 151,
+          "javaNatives": 208,
+          "manifest": 210,
+          "ok": true,
+          "orphans": 2,
+          "otherExports": 9,
+          "regen": "safe",
+          "signatures": 208,
+          "snapshot": 208,
+          "stubs": 59,
+          "unaccounted": 0
+        }
+      },
+      "detail": "210 exports (199 frozen + 11 v2; 208 Java + 2 orphans); cpp_sigs=0 exceptions=1 unlisted=0 stale=0; descriptors 208/208; additions=11 mode=v2; doc=fresh regen=safe (C++ bridge comparison skipped: native/ absent after W7; snapshot + manifest contract complete)",
+      "durationSec": 0.31,
+      "id": "static.abi_contract",
+      "name": "ABI v1 contract (descriptor chain)",
+      "reportOnly": false,
+      "status": "pass"
+    },
+    {
+      "data": {
+        "exitCode": 0,
+        "rustsecScanRan": false,
+        "tail": "OK: offline dependency/licence policy: 41 registry packages pinned, 4 texts, allow=Apache-2.0,MIT,Unicode-3.0,Unlicense, workspace=MIT OR Apache-2.0, notices current; NOT a RustSec advisory scan"
+      },
+      "detail": "OK: offline dependency/licence policy: 41 registry packages pinned, 4 texts, allow=Apache-2.0,MIT,Unicode-3.0,Unlicense, workspace=MIT OR Apache-2.0, notices current; NOT a RustSec advisory scan",
+      "durationSec": 0.3,
+      "id": "static.release_hygiene",
+      "name": "offline release licence/dependency policy",
+      "reportOnly": false,
+      "status": "pass"
+    },
+    {
+      "data": {
+        "ageDays": 7.8,
+        "corruption": 0,
+        "errors": [],
+        "errorsCount": 0,
+        "reaudited": true,
+        "sourceLog": "dll-diag-validation-prehdrfg.log",
+        "warnings": {
+          "820": 8
+        }
+      },
+      "detail": "0 errors / 0 corruption; warnings 820 x8 documented W2 debt; evidence 7.8d old; local sink re-audited",
+      "durationSec": 0.0,
+      "id": "static.validation_log_policy",
+      "name": "validation log policy",
+      "reportOnly": false,
+      "status": "pass"
+    },
+    {
+      "data": {
+        "errors": [],
+        "maxAgeDays": 30,
+        "records": [
+          {
+            "evidence": [
+              "docs/evidence/parity-wall-2026-12-14.png"
+            ],
+            "id": "static-wall",
+            "maxWallMae": 0.002,
+            "minWallPsnr": 50.0,
+            "pass": true,
+            "recordedAt": "2026-12-14",
+            "wallMae": 0.00031,
+            "wallPsnr": 58.75
+          },
+          {
+            "evidence": [
+              "docs/evidence/parity-allon-2026-12-14.png"
+            ],
+            "id": "allon-wall",
+            "maxWallMae": null,
+            "minWallPsnr": 50.0,
+            "pass": true,
+            "recordedAt": "2026-12-14",
+            "wallMae": null,
+            "wallPsnr": 50.3
+          },
+          {
+            "evidence": [
+              "docs/evidence/parity-allon-hdrfg-2026-12-14.png"
+            ],
+            "id": "allon-hdrfg",
+            "maxWallMae": 0.002,
+            "minWallPsnr": 49.0,
+            "pass": true,
+            "recordedAt": "2026-12-14",
+            "wallMae": 0.0017,
+            "wallPsnr": 49.59
+          }
+        ],
+        "required": [
+          "static-wall",
+          "allon-wall",
+          "allon-hdrfg"
+        ]
+      },
+      "detail": "static-wall 58.75 dB; allon-wall 50.30 dB; allon-hdrfg 49.59 dB; 3/3 static gates pass; newest 7.5d old",
+      "durationSec": 0.0,
+      "id": "static.parity_evidence",
+      "name": "W6 parity evidence is fresh and gated",
+      "reportOnly": false,
+      "status": "pass"
+    },
+    {
+      "data": {
+        "ageDays": 7.5,
+        "errors": [],
+        "measuredFps": 61.8,
+        "minFps": 60.0,
+        "minOracleRatio": 0.65,
+        "oracleFps": 91.1,
+        "oracleRatio": 0.678
+      },
+      "detail": "LOD floor 60.0 fps / 0.65x oracle held: 61.8 fps = 0.68x of 91.1; evidence 7.5d old; optimization target still open",
+      "durationSec": 0.0,
+      "id": "static.lod_floor",
+      "name": "LOD regression floor",
+      "reportOnly": false,
+      "status": "pass"
+    },
+    {
+      "data": {
+        "ageDays": 7.5,
+        "errors": [],
+        "features": 9,
+        "shipped": 8
+      },
+      "detail": "9 features (9 live, 8 shipped); 4 STATUS claims corroborated; evidence 7.5d old",
+      "durationSec": 0.0,
+      "id": "static.feature_status",
+      "name": "W6 feature status matrix",
+      "reportOnly": false,
+      "status": "pass"
+    }
+  ],
+  "durationSec": 45.08,
+  "factoryVersion": "0.1.0",
+  "finishedAt": "2026-12-21T11:56:33.739451Z",
+  "gateFailures": [],
+  "logPath": "factory/runs/RUN-20261221-185548-a30854/runner.log",
+  "provenance": {
+    "git": {
+      "branch": "main",
+      "dirty": 1,
+      "dirtySample": [
+        "?? factory/cases/CASE-0019.json"
+      ],
+      "head": "b6d32a6e9c2eb31c8290c49c34bd5820a0fb342f"
+    },
+    "host": "WIN-LVCBPNO0RMB",
+    "platform": "Windows-11-10.0.26300-SP0",
+    "python": "3.12.10"
+  },
+  "reportOnlyFailures": [],
+  "reportPath": "factory/runs/RUN-20261221-185548-a30854/report.json",
+  "runId": "RUN-20261221-185548-a30854",
+  "schema": "factory/eval/1",
+  "startedAt": "2026-12-21T11:55:48.495668Z",
+  "tier": "unit",
+  "verdict": "pass"
+}

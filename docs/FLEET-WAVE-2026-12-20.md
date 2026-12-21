@@ -2376,6 +2376,12 @@ Follow-up swarm on DLL `6d2c6c84…` branch phase2-swarm2:
 
 - **Full-primary gain-pass diagnosis (`76ef4f7`, doc)** — A/B not geometry-matched (capture new520 sections/1,001,018tris vs old423/790,820, old still uploading); p50 GPU frame23.80 vs23.68ms (+0.5%), mean gap tail noise; exposure histograms/clip nearly identical; both captures have noisy dark/cyan water patches. No offline-proven gain bug; recommendation drop E1 and retest only geometry-settled same-jar with logs. Reverted slice stays dropped. `docs/FP-GAIN-PASS-DIAGNOSIS-2026-12-21.md`.
 
+### Phase 2 round 7 — factory unit tier green on current main (`b6d32a6`)
+
+- `python factory/cli.py tick --tier unit` surfaced a stale source-pin test after NRC deadband commit: `radiance_cache::tests::closed_gate_inference_plan_is_wired_into_record_frame` looked for old provider-emit block and used `\n` markers against CRLF Windows checkout. Fixed pin to current wiring (PSO_EMIT + PSO_METRIC both gated by `pass_plan.inference`) and normalized `include_str!` line endings in the test only; product behavior unchanged. ffx **169 passed**.
+
+- Commit **`b6d32a6`** pushed to main. Factory unit run **RUN-20261221-185548-a30854** completed **PASS**, duration45.08s, **gateFailures[]**, all23 checks pass except advisory context-budget warning. Evidence copied to `docs/evidence/factory-unit-pass-phase2-20261221.json`. Note: the tick wrapper returned exit5 `PermissionError` on run.json while the run was still finishing; the completed report verdict is pass and gates[] — wrapper read-race only, not a test failure. Earlier failed attempts RUN-20261221-185315-f22e41 and RUN-20261221-185446-3b66e1 superseded by b6d32a6+pass.
+
 ## Goal round 17 — R-002 root cause fixed with dedicated RR-independent primary guide
 
 `guide-channel-fix` diagnosed round 16's sparse material guide:
