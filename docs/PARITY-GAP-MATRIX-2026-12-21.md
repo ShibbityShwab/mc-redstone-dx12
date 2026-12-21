@@ -4,11 +4,23 @@ Status: **living audit document**, written by the lead from the handoff and the
 committed baseline evidence. It separates what is implemented from what the
 default player actually sees. No claim below is an RTX Remix parity claim.
 
-Snapshot: `main` at `2836777` (clean, pushed). The baseline under
+Original snapshot: `main` at `2836777`; rows below are maintained as a living audit with
+round addenda. **Current handoff snapshot (round49): `main` at `1521389`** (pushed, docs tip;
+code tip includes cloudStatus pin `78e1c3b`, clean5-candidate evidence `df5da8b`).
+The pinned baseline under
 `docs/evidence/showcase-baseline-20261221/` contains **29 rows and 29 PNGs**
 (Atrium 5, Forge 5, Horde 5, Foundry 5, Cavern 5, Vista 4). Several handoff
 sentences say 27 shots; that count is stale. The suites and evidence are
 authoritative.
+
+**Prepared but not promoted candidate (round48):**
+`docs/evidence/showcase-baseline-clean5-20261222-candidate/` — fresh reset no-pack full29
+under corrected MC26.4 `cloudStatus` pin, 29/29 captures OK, 29/29 warnings[], envelope
+14,694 B, gate self-check PASS 29/29 with 245 checks/0 failures. Supersedes clean4
+proxy-fix candidate (captured under broken legacy cloud pin). Original v1 baseline and
+gate defaults remain pinned pending owner approval. Canonical `noenv-v3` pack arm
+`pr110final` also full29 clean warnings[] (MAE mean5.17 vs control); channel approval
+pending. Details in `docs/OWNER-DECISION-BRIEF-20261222.md`.
 
 ## 1. What the default all-on route actually renders
 

@@ -1270,3 +1270,15 @@ exit; the file has been re-aligned after this launch.
   exposure0.8 look, rigid-mesh ABI) or open engineering gaps (full-payload settle budget,
   parallel residual, material AO/SSS/height shading, native banner proxy restore, NRC
   deadband blockers, full-primary coverage/HDR). Goal kept active; not marked complete.
+
+## Round 50 addendum — parity matrix snapshot refreshed to current handoff
+
+- Updated `docs/PARITY-GAP-MATRIX-2026-12-21.md` intro: original snapshot main2836777
+  retained as provenance; current handoff snapshot **main1521389** (docs tip; code includes
+  cloudStatus pin78e1c3b and clean5 evidence df5da8b). Added prepared-but-not-promoted clean5
+  candidate summary (29/29 warnings[], envelope14,694B, gate PASS245 checks0fail; supersedes
+  clean4 proxy-fix candidate captured under broken legacy pin) and canonical noenv-v3 pack
+  pr110final clean full29 MAE5.17 evidence; original v1 baseline/gate defaults pending owner.
+- Documentation only; no code/default/GPU change. Live playable client PID11172 (owned48)
+  remains running, canonical jar58698790/DLL02877688, world/profile unchanged, gates from
+  round47 remain valid. Goal active; not complete.
