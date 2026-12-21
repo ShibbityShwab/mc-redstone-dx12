@@ -208,3 +208,9 @@ exit; the file has been re-aligned after this launch.
   captures are deterministic, moving shots are not pixel-exact. Atrium v1 mismatch is a stale
   v1 reference/content-state difference, not per-run cloud drift. Evidence
   `docs/SHOWCASE-PINNED-PASS-20261221.md` + `docs/evidence/showcase-pinned-20261221/`.
+- **Round-6 live hand-back (docs commit `942a4fe`):** tracked client **PID 26068** (owned 48)
+  is live in-world at live-forest max-quality all-on on DLL `02877688…`: launch row **65.8 fps**,
+  masks raw/resolved **1.0000/1.0000**, capture yes; FG 1287 rendered / 2299 presented,
+  uplift 1.79×, prepareOk 1287/1287, guard released, HUD failures 0; clouds retained
+  true/128 via `-NoCloudPin`, `resourcePacks:[]`, configs aligned. Code unchanged since
+  round-5 factory unit/smoke PASS runs; round 6 added showcase evidence/docs only.
