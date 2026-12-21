@@ -984,3 +984,36 @@ exit; the file has been re-aligned after this launch.
   **53.6 fps**, masks **1.0000/1.0000**, capture yes; steady FG at t≈32.5 s:
   rendered1305/presented2331, uplift **1.79×**, prepareOk1305/1305, guard released, HUD
   failures0; vanilla startup atlas sprites1332 flags0 size2048.
+
+## Round 37 addendum — correction to parallel "all58 valid"; stale p2 copy + fresh rebuild
+
+- **Correction:** round36's all58-valid claim was overstated. Re-inspecting every slot image
+  found round36 passes still had **slot2 wrong block palettes** (Atrium purple/green
+  ornaments instead of teal/gold columns; Vista wing purple floor instead of cyan) with
+  capture.ok/warnings[]. These were valid-shaped frames with wrong textures, not the earlier
+  blurred/icon present-dump garbage (which the45-frame settle fixed).
+- **Cause/fix (`ae15206`):** old existing `DX12-26.4-factory-p2` copy carried stale
+  instance-side state; bench refreshed only mods/dll/save. `scripts/bench.ps1`
+  `New-InstanceCopy` now closes the harness-owned p2 wrapper, removes/recreates the slot
+  fresh from the primary every run, and robocopy-mirrors FrozenAB2 excluding
+  `session.lock`. `q-freshp2b` focused Vista with rebuilt slot: wing160.4/160.4 MAE0.86,
+  rings MAE0.77, avenue5.30, pan8.19, warnings[].
+- **Final fresh-rebuild full `q-settle5` (final jar58698790):** 58/58 captures OK,
+  **57/58 warnings[]** (one transient Horde i1 crimson-lava-night settle timeout), mean slot
+  MAE4.74; Atrium hero120.84/120.75 MAE0.97, Forge hero54.28/54.20 MAE0.84, Horde hero
+  140.17/140.23 MAE0.97, Foundry hero139.59/139.70 MAE0.84, Cavern hero95.97/95.82 MAE1.36,
+  Vista rings184.37/184.71 MAE0.83. Most wrong-palette Atrium frames fixed by fresh slot.
+  **Residual:** Vista wing in full run still differed in i2 palette (159.91 vs136.30
+  MAE16.38) despite matching when focused; likely animated/world-state timing in sequential
+  suite, not fully isolated. Parallel remains diagnostic/quality-only, not claimed fully
+  clean; `fix-parallel-capture` reopened pending. Evidence `q-settle5-*` JSONLs/stats and
+  correction PNGs under two-client-probe folder; docs corrected.
+- **Gates:** round36 Java fix gates still valid (unit PASS23, smoke PASS10, 219.2fps +2.9%,
+  masks .309/.304, jar58698790). Round37 bench.ps1 parallel-only path changed and syntax-
+  parsed; serial factory lanes not rerun this round. No native/default visual change.
+- **Round-37 live hand-back:** world reset from template (hash OK), `resourcePacks:[]`, clouds
+  true/128, configs aligned. Tracked live client **PID 23484** (owned48) is in-world at
+  live-forest max-quality all-on on DLL `02877688…` with jar `58698790…`: launch row
+  **63.2 fps**, masks **1.0000/1.0000**, capture yes; steady FG at t≈31.4 s:
+  rendered1265/presented2246, uplift **1.78×**, prepareOk1265/1265, guard released, HUD
+  failures0; vanilla startup atlas sprites1332 flags0 size2048.
