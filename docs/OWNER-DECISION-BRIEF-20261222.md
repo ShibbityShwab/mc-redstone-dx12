@@ -1,0 +1,110 @@
+# Owner decision brief — open approvals and measured candidates (2026-12-22)
+
+Campaign goal remains **active**; nothing in this brief is promoted automatically. This is
+the concise approval queue after rounds 1–39, with evidence locations for each choice.
+
+## 1. Proxy-fix clean showcase baseline (approve promotion)
+
+**Candidate:** `docs/evidence/showcase-baseline-proxyfix-20261222-candidate/`
+
+- Fresh-reset FrozenAB2, no pack, cloud-pinned all-on 2560×1440: `clean4-20261223-*`
+  **29/29 captures OK, 29/29 warnings[]**; Foundry/Vista banners colored; Horde pure sky/no
+  slabs; log `blockEntities=0`, particles proxied up to64.
+- Contents: six baseline rows, six hero PNGs, image envelope **14,682 B** (29 shots).
+- Gate self-check: `--tag-prefix clean4-20261223 --image-health` → exit0 **PASS**,
+  expected/checked/unique29/29/29, **245 checks, 0 failures**.
+- Shipped baseline/gate defaults and original v1 untouched. Older
+  `showcase-baseline-clean-20261222-candidate` is superseded (black-banner frames).
+- Fix behind it: `8f7c1be` block-entity kind-3 proxies opt-in default off; rollback
+  `DX12_PT_BLOCK_ENTITY_PROXIES=1`. Trade-off: removes flat block-entity AABB proxies from
+  path-trace TLAS all-ray approximation; hybrid raster still renders real entities. Native
+  shadow self-hit fix remains preferable long-term.
+- Doc: `docs/BANNER-PROXY-OPTIN-FIX-20261222.md`,
+  `docs/SHOWCASE-BASELINE-PROXYFIX-CANDIDATE-20261222.md`.
+
+**Decision requested:** approve promoting this candidate (rows/envelope/hero PNGs) or keep
+v1 until a native shadow-bias fix restores block-entity proxies.
+
+## 2. Canonical RedstonePBR 1.1.0 non-vanilla pack (approve canonical vector/promotion)
+
+**Artifact:** `.eval/packs/RedstonePBR-1.1.0-em1_32-relocated-noenv-v3.zip` (scratch,
+ignored; reproducible from PR source artifact via fixed helper):
+
+```
+python eval/labpbr_pack_calibrate.py .eval/packs/RedstonePBR-1.1.0-pr.zip <out.zip> \
+  --factor 0.03125 --relocate-sidecars --strip-environment --json
+```
+
+- Source PR artifact 8,165,862 B sha256 `6af42862…`; helper relocates `_s/_n` sidecars
+  under `textures/labpbr/block/`, scales only block/LabPBR specular alpha to1/32 (zero/255
+  sentinels preserved; particle `sga_s.png` untouched), and strips14 environment textures
+  because the renderer currently renders pack `clouds.png` even with `renderClouds:false`.
+- Clean-world pack arm on proxy-fix jar: all29 captures OK, **28/29 warnings[]**; one
+  transient Horde moving-pan TLAS settle warning did not reproduce in focused Horde5 retry
+  (all5 warnings[], hero MAE0.91).
+- Visual/compare vs clean4 control: MAE mean4.84/min0.64/max21.21; Horde hero0.64, Foundry
+  hero0.94/be-pan1.51, Vista static1.03/0.77; mean luma109.75→109.75, all≥245
+  0.0082→0.0060% (max shot0.0994%), dark<8 .3034→.3905% (max3.0748%); banners colored, no
+  pack clouds/slabs/hills. One-pass fps Atrium44.5/Forge44.4/Horde52.6/Foundry60.1/
+  Cavern56.4/Vista57.9.
+- Full unmodified PR artifact is **not** clean/promotion-ready: renders pack clouds/horizon
+  slabs and has1/32-alpha emission clipping issue; raw/full variants remain historical.
+- Open renderer work: respect cloud option so pack clouds need not be stripped; decode
+  PR1.1.0 porosity/SSS/height/AO fully and validate channels.
+- Docs: `docs/PR110-RESOURCEPACK-TEST-20261222.md`,
+  `docs/LABPBR-PACK-CALIBRATION-20261221.md`; evidence
+  `docs/evidence/pr110-pack-test-20261222/` (canonical/pr110fix-full-* JSONLs, retry,
+  summary).
+
+**Decision requested:** approve `--strip-environment` relocated+1/32 calibrated payload as
+canonical shipped channel, or require renderer cloud-option fix first.
+
+## 3. Exposure 0.8 carrier review candidate (approve or reject; default stays1.0)
+
+- Clean cloud-pinned29 paired review: both arms29/29 capture OK/warnings[]. Luma down in
+  29/29, mean109.69→99.32 (−9.45%); luma≥220 2.627→0.774%; all≥245 .0111→.0033%;
+  dark<8 .423→.417 no crush; fps noise. Default unchanged at1.0.
+- Doc/evidence: `docs/CARRIER-EXPOSURE08-PINNED-20261221.md` and corresponding evidence
+  folder referenced there.
+
+**Decision requested:** owner look approval; not a correctness blocker.
+
+## 4. Rigid block-entity mesh branch (ABI decision required before any merge)
+
+- Branch `rigid-mesh-perf`, commits ahead5 / behind main90 from merge-base `00743e4`:
+  `0b042bc` opt-in P-021d rigid block-entity triangle meshes in TLAS with box fallback
+  (new export), `3dcada6` per-owner tessellation cache/canonical order/hash-upload throttle/
+  BLAS stats, plus docs `9fb616c` and NRC/LOD commits. Default main behavior remains proxy
+  cubes; branch is opt-in (`DX12_PT_RIGID_MESHES=1`, path trace only).
+- Diff ~34 files / +4,465 lines including new ABI export
+  **`dx12RtPathTraceSetRigidMeshes`** (24-float triangle records, max4096 triangles, merged
+  opaque BLAS, flat dynamic shading only/no textures/alpha) and `dx12RtPathTraceSetEntityBoxes`
+  semantics/box records; this changes the pinned ABI surface and requires owner approval.
+- Branch is stale vs main (90 commits behind) and has **not** been rebased, merged, or
+  independently verified under current proxy-fix/capture-settle main. Existing proxy-cube
+  default stays unchanged.
+
+**Decision requested:** approve ABI addition and a fresh rebase/verification slice, or defer
+rigid meshes and keep proxy cubes. Do not merge the branch as-is.
+
+## 5. Still-open engineering priorities (no approval needed to investigate)
+
+- Native shadow-ray bias/self-proxy fix to potentially restore block-entity proxies without
+  banner blackening.
+- Renderer cloud-option handling with pack-supplied `textures/environment/clouds.png`.
+- LabPBR PR1.1.0 porosity/SSS/height/AO decode and channel validation beyond emission and
+  normal/relief already exercised.
+- NRC deadband cost validation: long-warmup blockers (target mismatch, training nan/tail,
+  streaming warnings, flicker) remain; default NRC unchanged.
+- Full-primary history validity: validate knob changes frames but dark coverage holes/HDR
+  clipping remain (MAE60.7–69.1 vs guided); opt-in non-candidate.
+- Parallel two-client quality lane is fixed and passed one clean hardened full58-row run
+  (`q-settle6`); it remains quality-only (no fps claims), serial matrix trusted.
+
+## Current stable handoff (end round39)
+
+- Main `8b56e6d` (pushed); final deployed jar `58698790…`, Java198 tests, unit/smoke PASS
+  (smoke219.2 fps +2.9%, masks .309/.304).
+- Factory world reset from FrozenAB2 template hash OK, no test pack, `resourcePacks:[]`,
+  clouds true/128, playable profile aligned, client left in-world. See campaign doc for
+  latest PID/metrics.

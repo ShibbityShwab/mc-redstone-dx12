@@ -1059,3 +1059,16 @@ exit; the file has been re-aligned after this launch.
   rendered1239/presented2199, uplift **1.77×**, prepareOk1239/1239, guard released, HUD
   failures0; vanilla startup atlas sprites1332 flags0 size2048. No Java/native change this
   round; gates from round36 remain valid.
+
+## Round 40 addendum — owner decision brief consolidated
+
+- Added `docs/OWNER-DECISION-BRIEF-20261222.md`: approval queue with evidence links for
+  (1) proxy-fix baseline candidate promotion, (2) canonical relocated+1/32 `noenv-v3` pack
+  channel, (3) exposure0.8 look, (4) rigid-mesh ABI branch. Geometry row in parity matrix
+  updated: branch `rigid-mesh-perf` is ahead5/behind main90 from merge-base `00743e4`, adds
+  ABI export `dx12RtPathTraceSetRigidMeshes` and entity-box semantics changes; owner ABI
+  approval + fresh rebase/verification required; not merged, default stays proxy cubes.
+- No code/GPU change this round; goal remains active with open priorities in brief section5
+  (native banner proxy shadow bias, cloud option with pack textures, PR1.1.0 material
+  channel decode, NRC deadband blockers, full-primary coverage/HDR). Main unchanged except
+  docs; live playable client from round39 left running.
