@@ -79,3 +79,23 @@ exit; the file has been re-aligned after this launch.
 5. **Geometry/materials** — rigid block-entity branch remains opt-in/unmerged (no ABI pin
    approval); real skinned mobs/items/particles and object textures/cutout absent; production
    LabPBR pack absent (`labpbr_s=0/n=0`).
+
+## Round 2 addendum (same evening, goal round 1 continuation)
+
+- **Carrier look knob (default-off):** `DX12_PT_GUIDED_CARRIER_EXPOSURE` implemented on main at
+  `91e7c74` (from `swarm/carrier-look` `4c92a4e`), 32 suites / **195 Java tests** pass. Default
+  guided/full-primary source remains byte-for-byte unchanged. Atrium paired A/B:
+  control luma 126.22, exposure 0.8 →114.48 with luma ≥220 pixels **11.17%→0.89%**, dark <8
+  still 0.01%; exposure 0.65 →104.36. No default changed; owner/all-scene review needed before
+  promoting 0.8. Evidence `docs/CARRIER-EXPOSURE-AB-20261221.md`.
+- **Six-scene NRC on/off A/B:** 12 serial jobs, all warnings empty/captures OK. NRC costs
+  **8.06–10.13 ms** per frame (`nrc_update`) across scenes; GPU frame mean 17.45→9.73 ms and
+  mean fps 53.43→83.23 (+55.8%) when NRC off, global luma/p99 within ~0.3 per scene. Streaming
+  geometry differences confound exact fps in some scenes; GPU pass removal matches the delta.
+  Defaults remain unchanged pending settled-geometry repeat and long-warmup convergence/flicker
+  validation. Evidence `docs/NRC-SHOWCASE-AB-20261221.md`.
+- Open follow-ups after round 2: parallel capture defect; owner look decision on carrier
+  exposure; settled-geometry NRC repeat + long-warmup deadband/slow protocol; full-primary
+  runtime; LabPBR normal tangent-frame bug found in branch `dsh-95668fda-c3de` review (5/6
+  default cube faces have inverted tangent/bitangent axes; fix not yet applied to main) plus
+  installing the production RedstonePBR pack for runtime validation; rigid mesh/owner ABI gate.

@@ -1,0 +1,4090 @@
+{
+  "pairs": [
+    {
+      "scene": "atrium",
+      "index": 0,
+      "on": {
+        "fps": 55.135095,
+        "rt": "sections=203 built=422 tris=325478 tlas=yes",
+        "warnings": [],
+        "capture_ok": true,
+        "maskRaw": "746=1.000",
+        "maskResolved": "746=1.000",
+        "captureDelta": {
+          "sections": 0,
+          "built": 0,
+          "tris": 0,
+          "tlasChanged": false,
+          "uploadTry": 29,
+          "uploadOk": 29,
+          "uploadRejected": 0,
+          "uploadBytes": 358112,
+          "placeholderIdx": 17,
+          "removed": 0,
+          "skipLayer": 0,
+          "skipMissing": 0,
+          "skipSmall": 0
+        },
+        "image": {
+          "mean_rgb": [
+            122.234,
+            127.35,
+            122.654
+          ],
+          "luma_mean": 126.573,
+          "luma_p99": 234.136,
+          "dark_lt8_pct": 0.0438,
+          "clip_ge250_any_pct": 0.9527
+        },
+        "gpuFrameMs": {
+          "count": 76,
+          "mean": 16.331924,
+          "p50": 15.88304,
+          "p95": 20.0998,
+          "max": 22.03864
+        },
+        "gpuTiming": {
+          "requested": true,
+          "nativeEnabled": true,
+          "nativeDisabledSeen": false,
+          "frequencyHz": 100000000,
+          "windowFrames": 76,
+          "headerFrames": 1113,
+          "droppedNoSlot": 0,
+          "droppedOverflow": 0,
+          "droppedAbandoned": 0,
+          "droppedEmpty": 0,
+          "pending": 0,
+          "anomalies": 0,
+          "reportDropped": 13,
+          "caveat": "Native async timestamp ring (DX12_GPU_TIMING=1). gpuFrameMs is the first instrumented timestamp to the frame-end timestamp recorded before ResolveQueryData on the same app-queue command list (one submission), converted with the direct queue timestamp frequency. Each pass is the GPU time between that pass's begin/end EndQuery timestamps on that list. AMD Frame Generation generated and presented frames execute off the app queue and are absent. A capture is reaped only after its submission fence completes; a capture that found no free ring slot or ran out of queries is dropped whole, never waited for. Passes not recorded on a capture are absent, not zero."
+        }
+      },
+      "off": {
+        "fps": 78.99871,
+        "rt": "sections=203 built=422 tris=325478 tlas=yes",
+        "warnings": [],
+        "capture_ok": true,
+        "maskRaw": "611=1.000",
+        "maskResolved": "611=1.000",
+        "captureDelta": {
+          "sections": 0,
+          "built": 0,
+          "tris": 0,
+          "tlasChanged": false,
+          "uploadTry": 0,
+          "uploadOk": 0,
+          "uploadRejected": 0,
+          "uploadBytes": 0,
+          "placeholderIdx": 0,
+          "removed": 0,
+          "skipLayer": 0,
+          "skipMissing": 0,
+          "skipSmall": 0
+        },
+        "image": {
+          "mean_rgb": [
+            121.464,
+            126.554,
+            121.839
+          ],
+          "luma_mean": 125.777,
+          "luma_p99": 234.136,
+          "dark_lt8_pct": 0.0013,
+          "clip_ge250_any_pct": 0.9448
+        },
+        "gpuFrameMs": {
+          "count": 78,
+          "mean": 8.903272,
+          "p50": 8.03404,
+          "p95": 13.34356,
+          "max": 14.04192
+        },
+        "gpuTiming": {
+          "requested": true,
+          "nativeEnabled": true,
+          "nativeDisabledSeen": false,
+          "frequencyHz": 100000000,
+          "windowFrames": 78,
+          "headerFrames": 985,
+          "droppedNoSlot": 0,
+          "droppedOverflow": 0,
+          "droppedAbandoned": 0,
+          "droppedEmpty": 0,
+          "pending": 0,
+          "anomalies": 0,
+          "reportDropped": 0,
+          "caveat": "Native async timestamp ring (DX12_GPU_TIMING=1). gpuFrameMs is the first instrumented timestamp to the frame-end timestamp recorded before ResolveQueryData on the same app-queue command list (one submission), converted with the direct queue timestamp frequency. Each pass is the GPU time between that pass's begin/end EndQuery timestamps on that list. AMD Frame Generation generated and presented frames execute off the app queue and are absent. A capture is reaped only after its submission fence completes; a capture that found no free ring slot or ran out of queries is dropped whole, never waited for. Passes not recorded on a capture are absent, not zero."
+        }
+      },
+      "diff": {
+        "mae": 1.6025,
+        "p99": 49.0,
+        "max": 214,
+        "pixels_gt2_pct": 8.356,
+        "pixels_gt5_pct": 4.062
+      },
+      "nrc_update_on": {
+        "count": 76,
+        "mean": 8.070457,
+        "p50": 7.859,
+        "p95": 9.74872,
+        "max": 10.48884,
+        "share": 0.494152
+      },
+      "nrc_update_off": null
+    },
+    {
+      "scene": "atrium",
+      "index": 1,
+      "on": {
+        "fps": 37.832548,
+        "rt": "sections=609 built=1291 tris=951764 tlas=yes",
+        "warnings": [],
+        "capture_ok": true,
+        "maskRaw": "1155=1.000",
+        "maskResolved": "1155=1.000",
+        "captureDelta": {
+          "sections": 0,
+          "built": 0,
+          "tris": 42,
+          "tlasChanged": false,
+          "uploadTry": 254,
+          "uploadOk": 254,
+          "uploadRejected": 0,
+          "uploadBytes": 3730752,
+          "placeholderIdx": 185,
+          "removed": 0,
+          "skipLayer": 0,
+          "skipMissing": 0,
+          "skipSmall": 0
+        },
+        "image": {
+          "mean_rgb": [
+            125.606,
+            117.043,
+            96.904
+          ],
+          "luma_mean": 117.845,
+          "luma_p99": 234.562,
+          "dark_lt8_pct": 0.1413,
+          "clip_ge250_any_pct": 7.5699
+        },
+        "gpuFrameMs": {
+          "count": 75,
+          "mean": 24.258191,
+          "p50": 23.161,
+          "p95": 32.79812,
+          "max": 37.53664
+        },
+        "gpuTiming": {
+          "requested": true,
+          "nativeEnabled": true,
+          "nativeDisabledSeen": false,
+          "frequencyHz": 100000000,
+          "windowFrames": 75,
+          "headerFrames": 1522,
+          "droppedNoSlot": 0,
+          "droppedOverflow": 0,
+          "droppedAbandoned": 0,
+          "droppedEmpty": 0,
+          "pending": 1,
+          "anomalies": 0,
+          "reportDropped": 13,
+          "caveat": "Native async timestamp ring (DX12_GPU_TIMING=1). gpuFrameMs is the first instrumented timestamp to the frame-end timestamp recorded before ResolveQueryData on the same app-queue command list (one submission), converted with the direct queue timestamp frequency. Each pass is the GPU time between that pass's begin/end EndQuery timestamps on that list. AMD Frame Generation generated and presented frames execute off the app queue and are absent. A capture is reaped only after its submission fence completes; a capture that found no free ring slot or ran out of queries is dropped whole, never waited for. Passes not recorded on a capture are absent, not zero."
+        }
+      },
+      "off": {
+        "fps": 45.477858,
+        "rt": "sections=606 built=1287 tris=952356 tlas=yes",
+        "warnings": [],
+        "capture_ok": true,
+        "maskRaw": "940=1.000",
+        "maskResolved": "940=1.000",
+        "captureDelta": {
+          "sections": 0,
+          "built": 0,
+          "tris": -8,
+          "tlasChanged": false,
+          "uploadTry": 65,
+          "uploadOk": 65,
+          "uploadRejected": 0,
+          "uploadBytes": 1085248,
+          "placeholderIdx": 48,
+          "removed": 0,
+          "skipLayer": 0,
+          "skipMissing": 0,
+          "skipSmall": 0
+        },
+        "image": {
+          "mean_rgb": [
+            125.167,
+            116.767,
+            96.639
+          ],
+          "luma_mean": 117.511,
+          "luma_p99": 234.634,
+          "dark_lt8_pct": 0.1407,
+          "clip_ge250_any_pct": 7.6288
+        },
+        "gpuFrameMs": {
+          "count": 75,
+          "mean": 17.344209,
+          "p50": 16.76768,
+          "p95": 21.2596,
+          "max": 23.72832
+        },
+        "gpuTiming": {
+          "requested": true,
+          "nativeEnabled": true,
+          "nativeDisabledSeen": false,
+          "frequencyHz": 100000000,
+          "windowFrames": 75,
+          "headerFrames": 1308,
+          "droppedNoSlot": 0,
+          "droppedOverflow": 0,
+          "droppedAbandoned": 0,
+          "droppedEmpty": 0,
+          "pending": 1,
+          "anomalies": 0,
+          "reportDropped": 0,
+          "caveat": "Native async timestamp ring (DX12_GPU_TIMING=1). gpuFrameMs is the first instrumented timestamp to the frame-end timestamp recorded before ResolveQueryData on the same app-queue command list (one submission), converted with the direct queue timestamp frequency. Each pass is the GPU time between that pass's begin/end EndQuery timestamps on that list. AMD Frame Generation generated and presented frames execute off the app queue and are absent. A capture is reaped only after its submission fence completes; a capture that found no free ring slot or ran out of queries is dropped whole, never waited for. Passes not recorded on a capture are absent, not zero."
+        }
+      },
+      "diff": {
+        "mae": 1.0223,
+        "p99": 6.0,
+        "max": 229,
+        "pixels_gt2_pct": 4.532,
+        "pixels_gt5_pct": 1.64
+      },
+      "nrc_update_on": {
+        "count": 75,
+        "mean": 8.111112,
+        "p50": 7.90056,
+        "p95": 10.4084,
+        "max": 11.4186,
+        "share": 0.334366
+      },
+      "nrc_update_off": null
+    },
+    {
+      "scene": "atrium",
+      "index": 2,
+      "on": {
+        "fps": 39.461939,
+        "rt": "sections=621 built=1320 tris=972330 tlas=yes",
+        "warnings": [],
+        "capture_ok": true,
+        "maskRaw": "1499=1.000",
+        "maskResolved": "1499=1.000",
+        "captureDelta": {
+          "sections": 0,
+          "built": 0,
+          "tris": -12,
+          "tlasChanged": false,
+          "uploadTry": 29,
+          "uploadOk": 29,
+          "uploadRejected": 0,
+          "uploadBytes": 411552,
+          "placeholderIdx": 21,
+          "removed": 0,
+          "skipLayer": 14,
+          "skipMissing": 0,
+          "skipSmall": 0
+        },
+        "image": {
+          "mean_rgb": [
+            123.479,
+            126.378,
+            115.599
+          ],
+          "luma_mean": 125.198,
+          "luma_p99": 233.421,
+          "dark_lt8_pct": 0.1837,
+          "clip_ge250_any_pct": 2.1799
+        },
+        "gpuFrameMs": {
+          "count": 76,
+          "mean": 22.196368,
+          "p50": 20.14928,
+          "p95": 31.97784,
+          "max": 36.163
+        },
+        "gpuTiming": {
+          "requested": true,
+          "nativeEnabled": true,
+          "nativeDisabledSeen": false,
+          "frequencyHz": 100000000,
+          "windowFrames": 76,
+          "headerFrames": 1867,
+          "droppedNoSlot": 0,
+          "droppedOverflow": 0,
+          "droppedAbandoned": 0,
+          "droppedEmpty": 0,
+          "pending": 1,
+          "anomalies": 0,
+          "reportDropped": 13,
+          "caveat": "Native async timestamp ring (DX12_GPU_TIMING=1). gpuFrameMs is the first instrumented timestamp to the frame-end timestamp recorded before ResolveQueryData on the same app-queue command list (one submission), converted with the direct queue timestamp frequency. Each pass is the GPU time between that pass's begin/end EndQuery timestamps on that list. AMD Frame Generation generated and presented frames execute off the app queue and are absent. A capture is reaped only after its submission fence completes; a capture that found no free ring slot or ran out of queries is dropped whole, never waited for. Passes not recorded on a capture are absent, not zero."
+        }
+      },
+      "off": {
+        "fps": 61.900355,
+        "rt": "sections=618 built=1316 tris=972900 tlas=yes",
+        "warnings": [],
+        "capture_ok": true,
+        "maskRaw": "1291=1.000",
+        "maskResolved": "1291=1.000",
+        "captureDelta": {
+          "sections": 0,
+          "built": 0,
+          "tris": -4,
+          "tlasChanged": false,
+          "uploadTry": 6,
+          "uploadOk": 6,
+          "uploadRejected": 0,
+          "uploadBytes": 61376,
+          "placeholderIdx": 4,
+          "removed": 0,
+          "skipLayer": 14,
+          "skipMissing": 0,
+          "skipSmall": 0
+        },
+        "image": {
+          "mean_rgb": [
+            123.225,
+            126.205,
+            115.296
+          ],
+          "luma_mean": 124.99,
+          "luma_p99": 233.281,
+          "dark_lt8_pct": 0.0042,
+          "clip_ge250_any_pct": 2.1925
+        },
+        "gpuFrameMs": {
+          "count": 77,
+          "mean": 14.831056,
+          "p50": 13.18452,
+          "p95": 22.6054,
+          "max": 23.04164
+        },
+        "gpuTiming": {
+          "requested": true,
+          "nativeEnabled": true,
+          "nativeDisabledSeen": false,
+          "frequencyHz": 100000000,
+          "windowFrames": 77,
+          "headerFrames": 1661,
+          "droppedNoSlot": 0,
+          "droppedOverflow": 0,
+          "droppedAbandoned": 0,
+          "droppedEmpty": 0,
+          "pending": 1,
+          "anomalies": 0,
+          "reportDropped": 0,
+          "caveat": "Native async timestamp ring (DX12_GPU_TIMING=1). gpuFrameMs is the first instrumented timestamp to the frame-end timestamp recorded before ResolveQueryData on the same app-queue command list (one submission), converted with the direct queue timestamp frequency. Each pass is the GPU time between that pass's begin/end EndQuery timestamps on that list. AMD Frame Generation generated and presented frames execute off the app queue and are absent. A capture is reaped only after its submission fence completes; a capture that found no free ring slot or ran out of queries is dropped whole, never waited for. Passes not recorded on a capture are absent, not zero."
+        }
+      },
+      "diff": {
+        "mae": 11.1943,
+        "p99": 125.0,
+        "max": 250,
+        "pixels_gt2_pct": 65.027,
+        "pixels_gt5_pct": 50.273
+      },
+      "nrc_update_on": {
+        "count": 76,
+        "mean": 8.145438,
+        "p50": 7.51556,
+        "p95": 11.46888,
+        "max": 12.97952,
+        "share": 0.366972
+      },
+      "nrc_update_off": null
+    },
+    {
+      "scene": "atrium",
+      "index": 3,
+      "on": {
+        "fps": 45.178823,
+        "rt": "sections=621 built=1320 tris=972318 tlas=yes",
+        "warnings": [],
+        "capture_ok": true,
+        "maskRaw": "1785=1.000",
+        "maskResolved": "1785=1.000",
+        "captureDelta": {
+          "sections": 0,
+          "built": 0,
+          "tris": 0,
+          "tlasChanged": false,
+          "uploadTry": 11,
+          "uploadOk": 11,
+          "uploadRejected": 0,
+          "uploadBytes": 138336,
+          "placeholderIdx": 7,
+          "removed": 0,
+          "skipLayer": 0,
+          "skipMissing": 0,
+          "skipSmall": 0
+        },
+        "image": {
+          "mean_rgb": [
+            152.255,
+            149.271,
+            142.278
+          ],
+          "luma_mean": 148.927,
+          "luma_p99": 193.514,
+          "dark_lt8_pct": 0.0891,
+          "clip_ge250_any_pct": 0.0318
+        },
+        "gpuFrameMs": {
+          "count": 75,
+          "mean": 21.376069,
+          "p50": 21.0924,
+          "p95": 25.15592,
+          "max": 27.4988
+        },
+        "gpuTiming": {
+          "requested": true,
+          "nativeEnabled": true,
+          "nativeDisabledSeen": false,
+          "frequencyHz": 100000000,
+          "windowFrames": 75,
+          "headerFrames": 2151,
+          "droppedNoSlot": 0,
+          "droppedOverflow": 0,
+          "droppedAbandoned": 0,
+          "droppedEmpty": 0,
+          "pending": 1,
+          "anomalies": 0,
+          "reportDropped": 13,
+          "caveat": "Native async timestamp ring (DX12_GPU_TIMING=1). gpuFrameMs is the first instrumented timestamp to the frame-end timestamp recorded before ResolveQueryData on the same app-queue command list (one submission), converted with the direct queue timestamp frequency. Each pass is the GPU time between that pass's begin/end EndQuery timestamps on that list. AMD Frame Generation generated and presented frames execute off the app queue and are absent. A capture is reaped only after its submission fence completes; a capture that found no free ring slot or ran out of queries is dropped whole, never waited for. Passes not recorded on a capture are absent, not zero."
+        }
+      },
+      "off": {
+        "fps": 57.279726,
+        "rt": "sections=618 built=1316 tris=972896 tlas=yes",
+        "warnings": [],
+        "capture_ok": true,
+        "maskRaw": "1576=1.000",
+        "maskResolved": "1576=1.000",
+        "captureDelta": {
+          "sections": 0,
+          "built": 0,
+          "tris": 0,
+          "tlasChanged": false,
+          "uploadTry": 0,
+          "uploadOk": 0,
+          "uploadRejected": 0,
+          "uploadBytes": 0,
+          "placeholderIdx": 0,
+          "removed": 0,
+          "skipLayer": 0,
+          "skipMissing": 0,
+          "skipSmall": 0
+        },
+        "image": {
+          "mean_rgb": [
+            152.257,
+            149.279,
+            142.235
+          ],
+          "luma_mean": 148.924,
+          "luma_p99": 193.436,
+          "dark_lt8_pct": 0.0,
+          "clip_ge250_any_pct": 0.0139
+        },
+        "gpuFrameMs": {
+          "count": 76,
+          "mean": 13.921466,
+          "p50": 12.7754,
+          "p95": 19.8104,
+          "max": 20.74864
+        },
+        "gpuTiming": {
+          "requested": true,
+          "nativeEnabled": true,
+          "nativeDisabledSeen": false,
+          "frequencyHz": 100000000,
+          "windowFrames": 76,
+          "headerFrames": 1946,
+          "droppedNoSlot": 0,
+          "droppedOverflow": 0,
+          "droppedAbandoned": 0,
+          "droppedEmpty": 0,
+          "pending": 0,
+          "anomalies": 0,
+          "reportDropped": 0,
+          "caveat": "Native async timestamp ring (DX12_GPU_TIMING=1). gpuFrameMs is the first instrumented timestamp to the frame-end timestamp recorded before ResolveQueryData on the same app-queue command list (one submission), converted with the direct queue timestamp frequency. Each pass is the GPU time between that pass's begin/end EndQuery timestamps on that list. AMD Frame Generation generated and presented frames execute off the app queue and are absent. A capture is reaped only after its submission fence completes; a capture that found no free ring slot or ran out of queries is dropped whole, never waited for. Passes not recorded on a capture are absent, not zero."
+        }
+      },
+      "diff": {
+        "mae": 0.7614,
+        "p99": 8.0,
+        "max": 204,
+        "pixels_gt2_pct": 3.182,
+        "pixels_gt5_pct": 1.612
+      },
+      "nrc_update_on": {
+        "count": 75,
+        "mean": 8.120084,
+        "p50": 8.06472,
+        "p95": 9.38484,
+        "max": 10.24364,
+        "share": 0.379868
+      },
+      "nrc_update_off": null
+    },
+    {
+      "scene": "atrium",
+      "index": 4,
+      "on": {
+        "fps": 40.069702,
+        "rt": "sections=643 built=1368 tris=1001828 tlas=yes",
+        "warnings": [],
+        "capture_ok": true,
+        "maskRaw": "2069=1.000",
+        "maskResolved": "2069=1.000",
+        "captureDelta": {
+          "sections": 0,
+          "built": 0,
+          "tris": 0,
+          "tlasChanged": false,
+          "uploadTry": 88,
+          "uploadOk": 88,
+          "uploadRejected": 0,
+          "uploadBytes": 994560,
+          "placeholderIdx": 67,
+          "removed": 0,
+          "skipLayer": 0,
+          "skipMissing": 0,
+          "skipSmall": 0
+        },
+        "image": {
+          "mean_rgb": [
+            146.545,
+            142.248,
+            131.629
+          ],
+          "luma_mean": 143.326,
+          "luma_p99": 234.562,
+          "dark_lt8_pct": 0.9331,
+          "clip_ge250_any_pct": 0.9312
+        },
+        "gpuFrameMs": {
+          "count": 75,
+          "mean": 23.964951,
+          "p50": 23.587,
+          "p95": 28.07352,
+          "max": 31.72256
+        },
+        "gpuTiming": {
+          "requested": true,
+          "nativeEnabled": true,
+          "nativeDisabledSeen": false,
+          "frequencyHz": 100000000,
+          "windowFrames": 75,
+          "headerFrames": 2436,
+          "droppedNoSlot": 0,
+          "droppedOverflow": 0,
+          "droppedAbandoned": 0,
+          "droppedEmpty": 0,
+          "pending": 1,
+          "anomalies": 0,
+          "reportDropped": 13,
+          "caveat": "Native async timestamp ring (DX12_GPU_TIMING=1). gpuFrameMs is the first instrumented timestamp to the frame-end timestamp recorded before ResolveQueryData on the same app-queue command list (one submission), converted with the direct queue timestamp frequency. Each pass is the GPU time between that pass's begin/end EndQuery timestamps on that list. AMD Frame Generation generated and presented frames execute off the app queue and are absent. A capture is reaped only after its submission fence completes; a capture that found no free ring slot or ran out of queries is dropped whole, never waited for. Passes not recorded on a capture are absent, not zero."
+        }
+      },
+      "off": {
+        "fps": 52.543799,
+        "rt": "sections=640 built=1364 tris=1002416 tlas=yes",
+        "warnings": [],
+        "capture_ok": true,
+        "maskRaw": "1864=1.000",
+        "maskResolved": "1864=1.000",
+        "captureDelta": {
+          "sections": 0,
+          "built": 0,
+          "tris": 2,
+          "tlasChanged": false,
+          "uploadTry": 2,
+          "uploadOk": 2,
+          "uploadRejected": 0,
+          "uploadBytes": 31808,
+          "placeholderIdx": 2,
+          "removed": 0,
+          "skipLayer": 0,
+          "skipMissing": 0,
+          "skipSmall": 0
+        },
+        "image": {
+          "mean_rgb": [
+            146.904,
+            142.492,
+            131.886
+          ],
+          "luma_mean": 143.541,
+          "luma_p99": 234.421,
+          "dark_lt8_pct": 0.1583,
+          "clip_ge250_any_pct": 0.7853
+        },
+        "gpuFrameMs": {
+          "count": 77,
+          "mean": 16.109211,
+          "p50": 15.2608,
+          "p95": 21.14776,
+          "max": 24.77496
+        },
+        "gpuTiming": {
+          "requested": true,
+          "nativeEnabled": true,
+          "nativeDisabledSeen": false,
+          "frequencyHz": 100000000,
+          "windowFrames": 77,
+          "headerFrames": 2234,
+          "droppedNoSlot": 0,
+          "droppedOverflow": 0,
+          "droppedAbandoned": 0,
+          "droppedEmpty": 0,
+          "pending": 1,
+          "anomalies": 0,
+          "reportDropped": 0,
+          "caveat": "Native async timestamp ring (DX12_GPU_TIMING=1). gpuFrameMs is the first instrumented timestamp to the frame-end timestamp recorded before ResolveQueryData on the same app-queue command list (one submission), converted with the direct queue timestamp frequency. Each pass is the GPU time between that pass's begin/end EndQuery timestamps on that list. AMD Frame Generation generated and presented frames execute off the app queue and are absent. A capture is reaped only after its submission fence completes; a capture that found no free ring slot or ran out of queries is dropped whole, never waited for. Passes not recorded on a capture are absent, not zero."
+        }
+      },
+      "diff": {
+        "mae": 2.5978,
+        "p99": 79.0,
+        "max": 245,
+        "pixels_gt2_pct": 6.037,
+        "pixels_gt5_pct": 4.295
+      },
+      "nrc_update_on": {
+        "count": 75,
+        "mean": 7.990788,
+        "p50": 7.90396,
+        "p95": 9.4356,
+        "max": 10.29928,
+        "share": 0.333436
+      },
+      "nrc_update_off": null
+    },
+    {
+      "scene": "forge",
+      "index": 0,
+      "on": {
+        "fps": 49.922746,
+        "rt": "sections=137 built=302 tris=285508 tlas=yes",
+        "warnings": [],
+        "capture_ok": true,
+        "maskRaw": "725=1.000",
+        "maskResolved": "725=0.992",
+        "captureDelta": {
+          "sections": 0,
+          "built": 3,
+          "tris": 3340,
+          "tlasChanged": false,
+          "uploadTry": 3,
+          "uploadOk": 3,
+          "uploadRejected": 0,
+          "uploadBytes": 34464,
+          "placeholderIdx": 2,
+          "removed": 0,
+          "skipLayer": 0,
+          "skipMissing": 0,
+          "skipSmall": 0
+        },
+        "image": {
+          "mean_rgb": [
+            61.716,
+            54.175,
+            56.508
+          ],
+          "luma_mean": 55.63,
+          "luma_p99": 219.515,
+          "dark_lt8_pct": 0.0372,
+          "clip_ge250_any_pct": 0.0013
+        },
+        "gpuFrameMs": {
+          "count": 77,
+          "mean": 19.3535,
+          "p50": 19.099,
+          "p95": 22.18888,
+          "max": 24.55996
+        },
+        "gpuTiming": {
+          "requested": true,
+          "nativeEnabled": true,
+          "nativeDisabledSeen": false,
+          "frequencyHz": 100000000,
+          "windowFrames": 77,
+          "headerFrames": 1098,
+          "droppedNoSlot": 0,
+          "droppedOverflow": 0,
+          "droppedAbandoned": 0,
+          "droppedEmpty": 0,
+          "pending": 1,
+          "anomalies": 0,
+          "reportDropped": 0,
+          "caveat": "Native async timestamp ring (DX12_GPU_TIMING=1). gpuFrameMs is the first instrumented timestamp to the frame-end timestamp recorded before ResolveQueryData on the same app-queue command list (one submission), converted with the direct queue timestamp frequency. Each pass is the GPU time between that pass's begin/end EndQuery timestamps on that list. AMD Frame Generation generated and presented frames execute off the app queue and are absent. A capture is reaped only after its submission fence completes; a capture that found no free ring slot or ran out of queries is dropped whole, never waited for. Passes not recorded on a capture are absent, not zero."
+        }
+      },
+      "off": {
+        "fps": 62.439714,
+        "rt": "sections=137 built=305 tris=288616 tlas=yes",
+        "warnings": [],
+        "capture_ok": true,
+        "maskRaw": "855=1.000",
+        "maskResolved": "855=0.992",
+        "captureDelta": {
+          "sections": 0,
+          "built": 0,
+          "tris": 0,
+          "tlasChanged": false,
+          "uploadTry": 3,
+          "uploadOk": 3,
+          "uploadRejected": 0,
+          "uploadBytes": 49696,
+          "placeholderIdx": 2,
+          "removed": 0,
+          "skipLayer": 0,
+          "skipMissing": 0,
+          "skipSmall": 0
+        },
+        "image": {
+          "mean_rgb": [
+            61.846,
+            54.25,
+            56.612
+          ],
+          "luma_mean": 55.74,
+          "luma_p99": 220.515,
+          "dark_lt8_pct": 0.0383,
+          "clip_ge250_any_pct": 0.0053
+        },
+        "gpuFrameMs": {
+          "count": 76,
+          "mean": 12.111472,
+          "p50": 10.59772,
+          "p95": 17.8372,
+          "max": 19.20488
+        },
+        "gpuTiming": {
+          "requested": true,
+          "nativeEnabled": true,
+          "nativeDisabledSeen": false,
+          "frequencyHz": 100000000,
+          "windowFrames": 76,
+          "headerFrames": 1220,
+          "droppedNoSlot": 0,
+          "droppedOverflow": 0,
+          "droppedAbandoned": 0,
+          "droppedEmpty": 0,
+          "pending": 1,
+          "anomalies": 0,
+          "reportDropped": 120,
+          "caveat": "Native async timestamp ring (DX12_GPU_TIMING=1). gpuFrameMs is the first instrumented timestamp to the frame-end timestamp recorded before ResolveQueryData on the same app-queue command list (one submission), converted with the direct queue timestamp frequency. Each pass is the GPU time between that pass's begin/end EndQuery timestamps on that list. AMD Frame Generation generated and presented frames execute off the app queue and are absent. A capture is reaped only after its submission fence completes; a capture that found no free ring slot or ran out of queries is dropped whole, never waited for. Passes not recorded on a capture are absent, not zero."
+        }
+      },
+      "diff": {
+        "mae": 0.949,
+        "p99": 9.0,
+        "max": 245,
+        "pixels_gt2_pct": 7.875,
+        "pixels_gt5_pct": 2.892
+      },
+      "nrc_update_on": {
+        "count": 77,
+        "mean": 8.099669,
+        "p50": 8.046,
+        "p95": 9.24256,
+        "max": 9.92676,
+        "share": 0.418512
+      },
+      "nrc_update_off": null
+    },
+    {
+      "scene": "forge",
+      "index": 1,
+      "on": {
+        "fps": 41.471424,
+        "rt": "sections=273 built=599 tris=557914 tlas=yes",
+        "warnings": [],
+        "capture_ok": true,
+        "maskRaw": "1011=1.000",
+        "maskResolved": "1011=0.992",
+        "captureDelta": {
+          "sections": 0,
+          "built": 3,
+          "tris": 2082,
+          "tlasChanged": false,
+          "uploadTry": 15,
+          "uploadOk": 15,
+          "uploadRejected": 0,
+          "uploadBytes": 278944,
+          "placeholderIdx": 11,
+          "removed": 0,
+          "skipLayer": 0,
+          "skipMissing": 0,
+          "skipSmall": 0
+        },
+        "image": {
+          "mean_rgb": [
+            88.726,
+            56.185,
+            43.809
+          ],
+          "luma_mean": 61.85,
+          "luma_p99": 219.515,
+          "dark_lt8_pct": 1.4303,
+          "clip_ge250_any_pct": 0.0008
+        },
+        "gpuFrameMs": {
+          "count": 76,
+          "mean": 23.957684,
+          "p50": 23.46568,
+          "p95": 28.55672,
+          "max": 31.63604
+        },
+        "gpuTiming": {
+          "requested": true,
+          "nativeEnabled": true,
+          "nativeDisabledSeen": false,
+          "frequencyHz": 100000000,
+          "windowFrames": 76,
+          "headerFrames": 1382,
+          "droppedNoSlot": 0,
+          "droppedOverflow": 0,
+          "droppedAbandoned": 0,
+          "droppedEmpty": 0,
+          "pending": 1,
+          "anomalies": 0,
+          "reportDropped": 0,
+          "caveat": "Native async timestamp ring (DX12_GPU_TIMING=1). gpuFrameMs is the first instrumented timestamp to the frame-end timestamp recorded before ResolveQueryData on the same app-queue command list (one submission), converted with the direct queue timestamp frequency. Each pass is the GPU time between that pass's begin/end EndQuery timestamps on that list. AMD Frame Generation generated and presented frames execute off the app queue and are absent. A capture is reaped only after its submission fence completes; a capture that found no free ring slot or ran out of queries is dropped whole, never waited for. Passes not recorded on a capture are absent, not zero."
+        }
+      },
+      "off": {
+        "fps": 45.200184,
+        "rt": "sections=273 built=602 tris=559492 tlas=yes",
+        "warnings": [],
+        "capture_ok": true,
+        "maskRaw": "1140=1.000",
+        "maskResolved": "1140=0.992",
+        "captureDelta": {
+          "sections": 0,
+          "built": 0,
+          "tris": 24,
+          "tlasChanged": false,
+          "uploadTry": 12,
+          "uploadOk": 12,
+          "uploadRejected": 0,
+          "uploadBytes": 157760,
+          "placeholderIdx": 8,
+          "removed": 0,
+          "skipLayer": 0,
+          "skipMissing": 0,
+          "skipSmall": 0
+        },
+        "image": {
+          "mean_rgb": [
+            89.081,
+            56.987,
+            44.423
+          ],
+          "luma_mean": 62.567,
+          "luma_p99": 219.515,
+          "dark_lt8_pct": 1.4493,
+          "clip_ge250_any_pct": 0.0011
+        },
+        "gpuFrameMs": {
+          "count": 76,
+          "mean": 16.886406,
+          "p50": 16.28984,
+          "p95": 21.5448,
+          "max": 22.51328
+        },
+        "gpuTiming": {
+          "requested": true,
+          "nativeEnabled": true,
+          "nativeDisabledSeen": false,
+          "frequencyHz": 100000000,
+          "windowFrames": 76,
+          "headerFrames": 1506,
+          "droppedNoSlot": 0,
+          "droppedOverflow": 0,
+          "droppedAbandoned": 0,
+          "droppedEmpty": 0,
+          "pending": 0,
+          "anomalies": 0,
+          "reportDropped": 120,
+          "caveat": "Native async timestamp ring (DX12_GPU_TIMING=1). gpuFrameMs is the first instrumented timestamp to the frame-end timestamp recorded before ResolveQueryData on the same app-queue command list (one submission), converted with the direct queue timestamp frequency. Each pass is the GPU time between that pass's begin/end EndQuery timestamps on that list. AMD Frame Generation generated and presented frames execute off the app queue and are absent. A capture is reaped only after its submission fence completes; a capture that found no free ring slot or ran out of queries is dropped whole, never waited for. Passes not recorded on a capture are absent, not zero."
+        }
+      },
+      "diff": {
+        "mae": 3.8606,
+        "p99": 53.0,
+        "max": 189,
+        "pixels_gt2_pct": 27.802,
+        "pixels_gt5_pct": 21.382
+      },
+      "nrc_update_on": {
+        "count": 76,
+        "mean": 8.209335,
+        "p50": 8.12188,
+        "p95": 9.6058,
+        "max": 10.34036,
+        "share": 0.34266
+      },
+      "nrc_update_off": null
+    },
+    {
+      "scene": "forge",
+      "index": 2,
+      "on": {
+        "fps": 44.870704,
+        "rt": "sections=281 built=624 tris=579858 tlas=yes",
+        "warnings": [],
+        "capture_ok": true,
+        "maskRaw": "1355=1.000",
+        "maskResolved": "1355=0.992",
+        "captureDelta": {
+          "sections": 7,
+          "built": 17,
+          "tris": 16684,
+          "tlasChanged": false,
+          "uploadTry": 22,
+          "uploadOk": 22,
+          "uploadRejected": 0,
+          "uploadBytes": 296512,
+          "placeholderIdx": 14,
+          "removed": 0,
+          "skipLayer": 11,
+          "skipMissing": 0,
+          "skipSmall": 0
+        },
+        "image": {
+          "mean_rgb": [
+            76.609,
+            60.628,
+            59.648
+          ],
+          "luma_mean": 63.661,
+          "luma_p99": 220.303,
+          "dark_lt8_pct": 0.3383,
+          "clip_ge250_any_pct": 0.0052
+        },
+        "gpuFrameMs": {
+          "count": 75,
+          "mean": 21.137653,
+          "p50": 20.08624,
+          "p95": 28.10232,
+          "max": 31.47988
+        },
+        "gpuTiming": {
+          "requested": true,
+          "nativeEnabled": true,
+          "nativeDisabledSeen": false,
+          "frequencyHz": 100000000,
+          "windowFrames": 75,
+          "headerFrames": 1726,
+          "droppedNoSlot": 0,
+          "droppedOverflow": 0,
+          "droppedAbandoned": 0,
+          "droppedEmpty": 0,
+          "pending": 1,
+          "anomalies": 0,
+          "reportDropped": 0,
+          "caveat": "Native async timestamp ring (DX12_GPU_TIMING=1). gpuFrameMs is the first instrumented timestamp to the frame-end timestamp recorded before ResolveQueryData on the same app-queue command list (one submission), converted with the direct queue timestamp frequency. Each pass is the GPU time between that pass's begin/end EndQuery timestamps on that list. AMD Frame Generation generated and presented frames execute off the app queue and are absent. A capture is reaped only after its submission fence completes; a capture that found no free ring slot or ran out of queries is dropped whole, never waited for. Passes not recorded on a capture are absent, not zero."
+        }
+      },
+      "off": {
+        "fps": 65.647011,
+        "rt": "sections=281 built=624 tris=579314 tlas=yes",
+        "warnings": [],
+        "capture_ok": true,
+        "maskRaw": "1489=1.000",
+        "maskResolved": "1489=0.992",
+        "captureDelta": {
+          "sections": 7,
+          "built": 17,
+          "tris": 16660,
+          "tlasChanged": false,
+          "uploadTry": 25,
+          "uploadOk": 25,
+          "uploadRejected": 0,
+          "uploadBytes": 411168,
+          "placeholderIdx": 16,
+          "removed": 0,
+          "skipLayer": 11,
+          "skipMissing": 0,
+          "skipSmall": 0
+        },
+        "image": {
+          "mean_rgb": [
+            76.381,
+            60.857,
+            60.054
+          ],
+          "luma_mean": 63.804,
+          "luma_p99": 220.303,
+          "dark_lt8_pct": 0.3462,
+          "clip_ge250_any_pct": 0.0043
+        },
+        "gpuFrameMs": {
+          "count": 78,
+          "mean": 14.253738,
+          "p50": 12.47284,
+          "p95": 21.37484,
+          "max": 23.51768
+        },
+        "gpuTiming": {
+          "requested": true,
+          "nativeEnabled": true,
+          "nativeDisabledSeen": false,
+          "frequencyHz": 100000000,
+          "windowFrames": 78,
+          "headerFrames": 1856,
+          "droppedNoSlot": 0,
+          "droppedOverflow": 0,
+          "droppedAbandoned": 0,
+          "droppedEmpty": 0,
+          "pending": 1,
+          "anomalies": 0,
+          "reportDropped": 120,
+          "caveat": "Native async timestamp ring (DX12_GPU_TIMING=1). gpuFrameMs is the first instrumented timestamp to the frame-end timestamp recorded before ResolveQueryData on the same app-queue command list (one submission), converted with the direct queue timestamp frequency. Each pass is the GPU time between that pass's begin/end EndQuery timestamps on that list. AMD Frame Generation generated and presented frames execute off the app queue and are absent. A capture is reaped only after its submission fence completes; a capture that found no free ring slot or ran out of queries is dropped whole, never waited for. Passes not recorded on a capture are absent, not zero."
+        }
+      },
+      "diff": {
+        "mae": 12.3962,
+        "p99": 79.0,
+        "max": 220,
+        "pixels_gt2_pct": 75.169,
+        "pixels_gt5_pct": 64.233
+      },
+      "nrc_update_on": {
+        "count": 75,
+        "mean": 7.950034,
+        "p50": 7.69304,
+        "p95": 10.33932,
+        "max": 11.21304,
+        "share": 0.376108
+      },
+      "nrc_update_off": null
+    },
+    {
+      "scene": "forge",
+      "index": 3,
+      "on": {
+        "fps": 42.244548,
+        "rt": "sections=329 built=739 tris=661900 tlas=yes",
+        "warnings": [],
+        "capture_ok": true,
+        "maskRaw": "1710=1.000",
+        "maskResolved": "1710=0.992",
+        "captureDelta": {
+          "sections": 1,
+          "built": 1,
+          "tris": 34,
+          "tlasChanged": false,
+          "uploadTry": 1,
+          "uploadOk": 1,
+          "uploadRejected": 0,
+          "uploadBytes": 928,
+          "placeholderIdx": 1,
+          "removed": 0,
+          "skipLayer": 0,
+          "skipMissing": 0,
+          "skipSmall": 0
+        },
+        "image": {
+          "mean_rgb": [
+            71.416,
+            57.874,
+            58.692
+          ],
+          "luma_mean": 60.755,
+          "luma_p99": 216.303,
+          "dark_lt8_pct": 0.3981,
+          "clip_ge250_any_pct": 0.0046
+        },
+        "gpuFrameMs": {
+          "count": 76,
+          "mean": 21.083401,
+          "p50": 20.26216,
+          "p95": 26.48764,
+          "max": 29.81052
+        },
+        "gpuTiming": {
+          "requested": true,
+          "nativeEnabled": true,
+          "nativeDisabledSeen": false,
+          "frequencyHz": 100000000,
+          "windowFrames": 76,
+          "headerFrames": 2081,
+          "droppedNoSlot": 0,
+          "droppedOverflow": 0,
+          "droppedAbandoned": 0,
+          "droppedEmpty": 0,
+          "pending": 1,
+          "anomalies": 0,
+          "reportDropped": 0,
+          "caveat": "Native async timestamp ring (DX12_GPU_TIMING=1). gpuFrameMs is the first instrumented timestamp to the frame-end timestamp recorded before ResolveQueryData on the same app-queue command list (one submission), converted with the direct queue timestamp frequency. Each pass is the GPU time between that pass's begin/end EndQuery timestamps on that list. AMD Frame Generation generated and presented frames execute off the app queue and are absent. A capture is reaped only after its submission fence completes; a capture that found no free ring slot or ran out of queries is dropped whole, never waited for. Passes not recorded on a capture are absent, not zero."
+        }
+      },
+      "off": {
+        "fps": 74.247182,
+        "rt": "sections=329 built=739 tris=661220 tlas=yes",
+        "warnings": [],
+        "capture_ok": true,
+        "maskRaw": "1842=1.000",
+        "maskResolved": "1842=0.992",
+        "captureDelta": {
+          "sections": 1,
+          "built": 1,
+          "tris": 34,
+          "tlasChanged": false,
+          "uploadTry": 1,
+          "uploadOk": 1,
+          "uploadRejected": 0,
+          "uploadBytes": 928,
+          "placeholderIdx": 1,
+          "removed": 0,
+          "skipLayer": 0,
+          "skipMissing": 0,
+          "skipSmall": 0
+        },
+        "image": {
+          "mean_rgb": [
+            70.662,
+            58.169,
+            59.069
+          ],
+          "luma_mean": 60.851,
+          "luma_p99": 214.375,
+          "dark_lt8_pct": 0.392,
+          "clip_ge250_any_pct": 0.0056
+        },
+        "gpuFrameMs": {
+          "count": 81,
+          "mean": 12.822453,
+          "p50": 12.9632,
+          "p95": 17.87472,
+          "max": 19.85592
+        },
+        "gpuTiming": {
+          "requested": true,
+          "nativeEnabled": true,
+          "nativeDisabledSeen": false,
+          "frequencyHz": 100000000,
+          "windowFrames": 81,
+          "headerFrames": 2211,
+          "droppedNoSlot": 0,
+          "droppedOverflow": 0,
+          "droppedAbandoned": 0,
+          "droppedEmpty": 0,
+          "pending": 1,
+          "anomalies": 0,
+          "reportDropped": 120,
+          "caveat": "Native async timestamp ring (DX12_GPU_TIMING=1). gpuFrameMs is the first instrumented timestamp to the frame-end timestamp recorded before ResolveQueryData on the same app-queue command list (one submission), converted with the direct queue timestamp frequency. Each pass is the GPU time between that pass's begin/end EndQuery timestamps on that list. AMD Frame Generation generated and presented frames execute off the app queue and are absent. A capture is reaped only after its submission fence completes; a capture that found no free ring slot or ran out of queries is dropped whole, never waited for. Passes not recorded on a capture are absent, not zero."
+        }
+      },
+      "diff": {
+        "mae": 18.1687,
+        "p99": 127.0,
+        "max": 243,
+        "pixels_gt2_pct": 86.062,
+        "pixels_gt5_pct": 76.737
+      },
+      "nrc_update_on": {
+        "count": 76,
+        "mean": 7.791552,
+        "p50": 7.66644,
+        "p95": 9.45524,
+        "max": 10.37088,
+        "share": 0.369559
+      },
+      "nrc_update_off": null
+    },
+    {
+      "scene": "forge",
+      "index": 4,
+      "on": {
+        "fps": 44.893346,
+        "rt": "sections=578 built=1214 tris=1524296 tlas=yes",
+        "warnings": [],
+        "capture_ok": true,
+        "maskRaw": "1997=1.000",
+        "maskResolved": "1997=0.992",
+        "captureDelta": {
+          "sections": 0,
+          "built": 2,
+          "tris": 8058,
+          "tlasChanged": false,
+          "uploadTry": 26,
+          "uploadOk": 26,
+          "uploadRejected": 0,
+          "uploadBytes": 912224,
+          "placeholderIdx": 22,
+          "removed": 0,
+          "skipLayer": 0,
+          "skipMissing": 0,
+          "skipSmall": 0
+        },
+        "image": {
+          "mean_rgb": [
+            85.485,
+            74.409,
+            66.436
+          ],
+          "luma_mean": 75.939,
+          "luma_p99": 219.515,
+          "dark_lt8_pct": 0.6759,
+          "clip_ge250_any_pct": 0.0738
+        },
+        "gpuFrameMs": {
+          "count": 75,
+          "mean": 21.973317,
+          "p50": 21.253,
+          "p95": 28.0756,
+          "max": 31.84232
+        },
+        "gpuTiming": {
+          "requested": true,
+          "nativeEnabled": true,
+          "nativeDisabledSeen": false,
+          "frequencyHz": 100000000,
+          "windowFrames": 75,
+          "headerFrames": 2367,
+          "droppedNoSlot": 0,
+          "droppedOverflow": 0,
+          "droppedAbandoned": 0,
+          "droppedEmpty": 0,
+          "pending": 1,
+          "anomalies": 0,
+          "reportDropped": 0,
+          "caveat": "Native async timestamp ring (DX12_GPU_TIMING=1). gpuFrameMs is the first instrumented timestamp to the frame-end timestamp recorded before ResolveQueryData on the same app-queue command list (one submission), converted with the direct queue timestamp frequency. Each pass is the GPU time between that pass's begin/end EndQuery timestamps on that list. AMD Frame Generation generated and presented frames execute off the app queue and are absent. A capture is reaped only after its submission fence completes; a capture that found no free ring slot or ran out of queries is dropped whole, never waited for. Passes not recorded on a capture are absent, not zero."
+        }
+      },
+      "off": {
+        "fps": 49.185402,
+        "rt": "sections=578 built=1216 tris=1531126 tlas=yes",
+        "warnings": [],
+        "capture_ok": true,
+        "maskRaw": "2139=1.000",
+        "maskResolved": "2139=0.992",
+        "captureDelta": {
+          "sections": 0,
+          "built": 0,
+          "tris": 24,
+          "tlasChanged": false,
+          "uploadTry": 18,
+          "uploadOk": 18,
+          "uploadRejected": 0,
+          "uploadBytes": 957760,
+          "placeholderIdx": 18,
+          "removed": 0,
+          "skipLayer": 0,
+          "skipMissing": 0,
+          "skipSmall": 0
+        },
+        "image": {
+          "mean_rgb": [
+            85.175,
+            74.137,
+            66.183
+          ],
+          "luma_mean": 75.648,
+          "luma_p99": 219.515,
+          "dark_lt8_pct": 0.6734,
+          "clip_ge250_any_pct": 0.006
+        },
+        "gpuFrameMs": {
+          "count": 76,
+          "mean": 15.428215,
+          "p50": 15.31156,
+          "p95": 19.67552,
+          "max": 20.6106
+        },
+        "gpuTiming": {
+          "requested": true,
+          "nativeEnabled": true,
+          "nativeDisabledSeen": false,
+          "frequencyHz": 100000000,
+          "windowFrames": 76,
+          "headerFrames": 2504,
+          "droppedNoSlot": 0,
+          "droppedOverflow": 0,
+          "droppedAbandoned": 0,
+          "droppedEmpty": 0,
+          "pending": 0,
+          "anomalies": 0,
+          "reportDropped": 120,
+          "caveat": "Native async timestamp ring (DX12_GPU_TIMING=1). gpuFrameMs is the first instrumented timestamp to the frame-end timestamp recorded before ResolveQueryData on the same app-queue command list (one submission), converted with the direct queue timestamp frequency. Each pass is the GPU time between that pass's begin/end EndQuery timestamps on that list. AMD Frame Generation generated and presented frames execute off the app queue and are absent. A capture is reaped only after its submission fence completes; a capture that found no free ring slot or ran out of queries is dropped whole, never waited for. Passes not recorded on a capture are absent, not zero."
+        }
+      },
+      "diff": {
+        "mae": 1.1655,
+        "p99": 12.0,
+        "max": 244,
+        "pixels_gt2_pct": 3.399,
+        "pixels_gt5_pct": 1.779
+      },
+      "nrc_update_on": {
+        "count": 75,
+        "mean": 8.237139,
+        "p50": 8.07096,
+        "p95": 10.44928,
+        "max": 11.32984,
+        "share": 0.37487
+      },
+      "nrc_update_off": null
+    },
+    {
+      "scene": "horde",
+      "index": 0,
+      "on": {
+        "fps": 57.771166,
+        "rt": "sections=335 built=682 tris=492690 tlas=yes",
+        "warnings": [],
+        "capture_ok": true,
+        "maskRaw": "730=0.829",
+        "maskResolved": "730=0.821",
+        "captureDelta": {
+          "sections": 0,
+          "built": 0,
+          "tris": 64,
+          "tlasChanged": false,
+          "uploadTry": 174,
+          "uploadOk": 174,
+          "uploadRejected": 0,
+          "uploadBytes": 3051008,
+          "placeholderIdx": 163,
+          "removed": 0,
+          "skipLayer": 0,
+          "skipMissing": 0,
+          "skipSmall": 0
+        },
+        "image": {
+          "mean_rgb": [
+            137.488,
+            140.697,
+            171.564
+          ],
+          "luma_mean": 143.554,
+          "luma_p99": 234.17,
+          "dark_lt8_pct": 0.0,
+          "clip_ge250_any_pct": 46.3273
+        },
+        "gpuFrameMs": {
+          "count": 78,
+          "mean": 13.735054,
+          "p50": 13.00364,
+          "p95": 19.21528,
+          "max": 22.67984
+        },
+        "gpuTiming": {
+          "requested": true,
+          "nativeEnabled": true,
+          "nativeDisabledSeen": false,
+          "frequencyHz": 100000000,
+          "windowFrames": 78,
+          "headerFrames": 1097,
+          "droppedNoSlot": 0,
+          "droppedOverflow": 0,
+          "droppedAbandoned": 0,
+          "droppedEmpty": 0,
+          "pending": 1,
+          "anomalies": 0,
+          "reportDropped": 0,
+          "caveat": "Native async timestamp ring (DX12_GPU_TIMING=1). gpuFrameMs is the first instrumented timestamp to the frame-end timestamp recorded before ResolveQueryData on the same app-queue command list (one submission), converted with the direct queue timestamp frequency. Each pass is the GPU time between that pass's begin/end EndQuery timestamps on that list. AMD Frame Generation generated and presented frames execute off the app queue and are absent. A capture is reaped only after its submission fence completes; a capture that found no free ring slot or ran out of queries is dropped whole, never waited for. Passes not recorded on a capture are absent, not zero."
+        }
+      },
+      "off": {
+        "fps": 108.232136,
+        "rt": "sections=334 built=676 tris=490582 tlas=yes",
+        "warnings": [],
+        "capture_ok": true,
+        "maskRaw": "690=1.000",
+        "maskResolved": "690=0.996",
+        "captureDelta": {
+          "sections": 0,
+          "built": 0,
+          "tris": 8,
+          "tlasChanged": false,
+          "uploadTry": 43,
+          "uploadOk": 43,
+          "uploadRejected": 0,
+          "uploadBytes": 838016,
+          "placeholderIdx": 43,
+          "removed": 0,
+          "skipLayer": 0,
+          "skipMissing": 0,
+          "skipSmall": 0
+        },
+        "image": {
+          "mean_rgb": [
+            135.633,
+            138.756,
+            166.655
+          ],
+          "luma_mean": 141.449,
+          "luma_p99": 234.523,
+          "dark_lt8_pct": 0.0,
+          "clip_ge250_any_pct": 41.4224
+        },
+        "gpuFrameMs": {
+          "count": 75,
+          "mean": 5.151291,
+          "p50": 5.16788,
+          "p95": 6.01872,
+          "max": 6.53432
+        },
+        "gpuTiming": {
+          "requested": true,
+          "nativeEnabled": true,
+          "nativeDisabledSeen": false,
+          "frequencyHz": 100000000,
+          "windowFrames": 75,
+          "headerFrames": 1056,
+          "droppedNoSlot": 0,
+          "droppedOverflow": 0,
+          "droppedAbandoned": 0,
+          "droppedEmpty": 0,
+          "pending": 1,
+          "anomalies": 0,
+          "reportDropped": 0,
+          "caveat": "Native async timestamp ring (DX12_GPU_TIMING=1). gpuFrameMs is the first instrumented timestamp to the frame-end timestamp recorded before ResolveQueryData on the same app-queue command list (one submission), converted with the direct queue timestamp frequency. Each pass is the GPU time between that pass's begin/end EndQuery timestamps on that list. AMD Frame Generation generated and presented frames execute off the app queue and are absent. A capture is reaped only after its submission fence completes; a capture that found no free ring slot or ran out of queries is dropped whole, never waited for. Passes not recorded on a capture are absent, not zero."
+        }
+      },
+      "diff": {
+        "mae": 3.9554,
+        "p99": 103.0,
+        "max": 194,
+        "pixels_gt2_pct": 13.648,
+        "pixels_gt5_pct": 9.299
+      },
+      "nrc_update_on": {
+        "count": 78,
+        "mean": 9.251345,
+        "p50": 8.8576,
+        "p95": 13.18788,
+        "max": 13.39936,
+        "share": 0.673557
+      },
+      "nrc_update_off": null
+    },
+    {
+      "scene": "horde",
+      "index": 1,
+      "on": {
+        "fps": 49.493094,
+        "rt": "sections=406 built=846 tris=596928 tlas=yes",
+        "warnings": [],
+        "capture_ok": true,
+        "maskRaw": "1063=0.829",
+        "maskResolved": "1063=0.821",
+        "captureDelta": {
+          "sections": 9,
+          "built": 25,
+          "tris": 22622,
+          "tlasChanged": false,
+          "uploadTry": 142,
+          "uploadOk": 142,
+          "uploadRejected": 3,
+          "uploadBytes": 2467680,
+          "placeholderIdx": 131,
+          "removed": 0,
+          "skipLayer": 0,
+          "skipMissing": 0,
+          "skipSmall": 0
+        },
+        "image": {
+          "mean_rgb": [
+            133.377,
+            81.504,
+            86.25
+          ],
+          "luma_mean": 92.408,
+          "luma_p99": 220.515,
+          "dark_lt8_pct": 0.0253,
+          "clip_ge250_any_pct": 14.6849
+        },
+        "gpuFrameMs": {
+          "count": 77,
+          "mean": 17.239422,
+          "p50": 17.17708,
+          "p95": 21.9788,
+          "max": 22.42752
+        },
+        "gpuTiming": {
+          "requested": true,
+          "nativeEnabled": true,
+          "nativeDisabledSeen": false,
+          "frequencyHz": 100000000,
+          "windowFrames": 77,
+          "headerFrames": 1430,
+          "droppedNoSlot": 0,
+          "droppedOverflow": 0,
+          "droppedAbandoned": 0,
+          "droppedEmpty": 0,
+          "pending": 1,
+          "anomalies": 0,
+          "reportDropped": 0,
+          "caveat": "Native async timestamp ring (DX12_GPU_TIMING=1). gpuFrameMs is the first instrumented timestamp to the frame-end timestamp recorded before ResolveQueryData on the same app-queue command list (one submission), converted with the direct queue timestamp frequency. Each pass is the GPU time between that pass's begin/end EndQuery timestamps on that list. AMD Frame Generation generated and presented frames execute off the app queue and are absent. A capture is reaped only after its submission fence completes; a capture that found no free ring slot or ran out of queries is dropped whole, never waited for. Passes not recorded on a capture are absent, not zero."
+        }
+      },
+      "off": {
+        "fps": 97.240126,
+        "rt": "sections=410 built=854 tris=608460 tlas=yes",
+        "warnings": [],
+        "capture_ok": true,
+        "maskRaw": "1072=1.000",
+        "maskResolved": "1072=0.996",
+        "captureDelta": {
+          "sections": 10,
+          "built": 28,
+          "tris": 25348,
+          "tlasChanged": false,
+          "uploadTry": 92,
+          "uploadOk": 92,
+          "uploadRejected": 3,
+          "uploadBytes": 1552928,
+          "placeholderIdx": 81,
+          "removed": 0,
+          "skipLayer": 0,
+          "skipMissing": 0,
+          "skipSmall": 0
+        },
+        "image": {
+          "mean_rgb": [
+            132.883,
+            81.599,
+            86.669
+          ],
+          "luma_mean": 92.433,
+          "luma_p99": 220.515,
+          "dark_lt8_pct": 0.0261,
+          "clip_ge250_any_pct": 15.282
+        },
+        "gpuFrameMs": {
+          "count": 78,
+          "mean": 8.233585,
+          "p50": 8.01004,
+          "p95": 9.51952,
+          "max": 10.14212
+        },
+        "gpuTiming": {
+          "requested": true,
+          "nativeEnabled": true,
+          "nativeDisabledSeen": false,
+          "frequencyHz": 100000000,
+          "windowFrames": 78,
+          "headerFrames": 1445,
+          "droppedNoSlot": 0,
+          "droppedOverflow": 0,
+          "droppedAbandoned": 0,
+          "droppedEmpty": 0,
+          "pending": 1,
+          "anomalies": 0,
+          "reportDropped": 0,
+          "caveat": "Native async timestamp ring (DX12_GPU_TIMING=1). gpuFrameMs is the first instrumented timestamp to the frame-end timestamp recorded before ResolveQueryData on the same app-queue command list (one submission), converted with the direct queue timestamp frequency. Each pass is the GPU time between that pass's begin/end EndQuery timestamps on that list. AMD Frame Generation generated and presented frames execute off the app queue and are absent. A capture is reaped only after its submission fence completes; a capture that found no free ring slot or ran out of queries is dropped whole, never waited for. Passes not recorded on a capture are absent, not zero."
+        }
+      },
+      "diff": {
+        "mae": 21.6109,
+        "p99": 147.0,
+        "max": 254,
+        "pixels_gt2_pct": 76.255,
+        "pixels_gt5_pct": 71.132
+      },
+      "nrc_update_on": {
+        "count": 77,
+        "mean": 10.575369,
+        "p50": 10.42364,
+        "p95": 13.00952,
+        "max": 13.04628,
+        "share": 0.613441
+      },
+      "nrc_update_off": null
+    },
+    {
+      "scene": "horde",
+      "index": 2,
+      "on": {
+        "fps": 52.92052,
+        "rt": "sections=532 built=1175 tris=884784 tlas=yes",
+        "warnings": [],
+        "capture_ok": true,
+        "maskRaw": "1480=0.829",
+        "maskResolved": "1480=0.821",
+        "captureDelta": {
+          "sections": 17,
+          "built": 37,
+          "tris": 38078,
+          "tlasChanged": false,
+          "uploadTry": 128,
+          "uploadOk": 128,
+          "uploadRejected": 5,
+          "uploadBytes": 2329856,
+          "placeholderIdx": 110,
+          "removed": 0,
+          "skipLayer": 0,
+          "skipMissing": 0,
+          "skipSmall": 0
+        },
+        "image": {
+          "mean_rgb": [
+            140.75,
+            98.776,
+            102.135
+          ],
+          "luma_mean": 107.446,
+          "luma_p99": 222.45,
+          "dark_lt8_pct": 0.0049,
+          "clip_ge250_any_pct": 24.4252
+        },
+        "gpuFrameMs": {
+          "count": 76,
+          "mean": 16.396827,
+          "p50": 15.4462,
+          "p95": 23.11184,
+          "max": 24.3572
+        },
+        "gpuTiming": {
+          "requested": true,
+          "nativeEnabled": true,
+          "nativeDisabledSeen": false,
+          "frequencyHz": 100000000,
+          "windowFrames": 76,
+          "headerFrames": 1846,
+          "droppedNoSlot": 0,
+          "droppedOverflow": 0,
+          "droppedAbandoned": 0,
+          "droppedEmpty": 0,
+          "pending": 1,
+          "anomalies": 0,
+          "reportDropped": 0,
+          "caveat": "Native async timestamp ring (DX12_GPU_TIMING=1). gpuFrameMs is the first instrumented timestamp to the frame-end timestamp recorded before ResolveQueryData on the same app-queue command list (one submission), converted with the direct queue timestamp frequency. Each pass is the GPU time between that pass's begin/end EndQuery timestamps on that list. AMD Frame Generation generated and presented frames execute off the app queue and are absent. A capture is reaped only after its submission fence completes; a capture that found no free ring slot or ran out of queries is dropped whole, never waited for. Passes not recorded on a capture are absent, not zero."
+        }
+      },
+      "off": {
+        "fps": 89.762684,
+        "rt": "sections=536 built=1177 tris=881008 tlas=yes",
+        "warnings": [],
+        "capture_ok": true,
+        "maskRaw": "1605=1.000",
+        "maskResolved": "1605=0.996",
+        "captureDelta": {
+          "sections": 19,
+          "built": 45,
+          "tris": 51680,
+          "tlasChanged": false,
+          "uploadTry": 88,
+          "uploadOk": 88,
+          "uploadRejected": 5,
+          "uploadBytes": 1520960,
+          "placeholderIdx": 77,
+          "removed": 0,
+          "skipLayer": 0,
+          "skipMissing": 0,
+          "skipSmall": 0
+        },
+        "image": {
+          "mean_rgb": [
+            140.085,
+            98.329,
+            101.71
+          ],
+          "luma_mean": 106.936,
+          "luma_p99": 223.446,
+          "dark_lt8_pct": 0.0079,
+          "clip_ge250_any_pct": 23.8698
+        },
+        "gpuFrameMs": {
+          "count": 76,
+          "mean": 8.714306,
+          "p50": 8.39908,
+          "p95": 10.208,
+          "max": 11.20108
+        },
+        "gpuTiming": {
+          "requested": true,
+          "nativeEnabled": true,
+          "nativeDisabledSeen": false,
+          "frequencyHz": 100000000,
+          "windowFrames": 76,
+          "headerFrames": 1974,
+          "droppedNoSlot": 0,
+          "droppedOverflow": 0,
+          "droppedAbandoned": 0,
+          "droppedEmpty": 0,
+          "pending": 1,
+          "anomalies": 0,
+          "reportDropped": 0,
+          "caveat": "Native async timestamp ring (DX12_GPU_TIMING=1). gpuFrameMs is the first instrumented timestamp to the frame-end timestamp recorded before ResolveQueryData on the same app-queue command list (one submission), converted with the direct queue timestamp frequency. Each pass is the GPU time between that pass's begin/end EndQuery timestamps on that list. AMD Frame Generation generated and presented frames execute off the app queue and are absent. A capture is reaped only after its submission fence completes; a capture that found no free ring slot or ran out of queries is dropped whole, never waited for. Passes not recorded on a capture are absent, not zero."
+        }
+      },
+      "diff": {
+        "mae": 17.6665,
+        "p99": 131.0,
+        "max": 255,
+        "pixels_gt2_pct": 67.407,
+        "pixels_gt5_pct": 62.12
+      },
+      "nrc_update_on": {
+        "count": 76,
+        "mean": 9.591043,
+        "p50": 9.20344,
+        "p95": 12.94564,
+        "max": 13.02316,
+        "share": 0.584933
+      },
+      "nrc_update_off": null
+    },
+    {
+      "scene": "horde",
+      "index": 3,
+      "on": {
+        "fps": 48.22836,
+        "rt": "sections=629 built=1338 tris=954658 tlas=yes",
+        "warnings": [],
+        "capture_ok": true,
+        "maskRaw": "1889=0.829",
+        "maskResolved": "1889=0.821",
+        "captureDelta": {
+          "sections": 19,
+          "built": 115,
+          "tris": 82022,
+          "tlasChanged": false,
+          "uploadTry": 177,
+          "uploadOk": 177,
+          "uploadRejected": 2,
+          "uploadBytes": 2835168,
+          "placeholderIdx": 150,
+          "removed": 0,
+          "skipLayer": 37,
+          "skipMissing": 0,
+          "skipSmall": 0
+        },
+        "image": {
+          "mean_rgb": [
+            117.475,
+            121.256,
+            142.907
+          ],
+          "luma_mean": 122.278,
+          "luma_p99": 220.515,
+          "dark_lt8_pct": 0.0,
+          "clip_ge250_any_pct": 0.0002
+        },
+        "gpuFrameMs": {
+          "count": 75,
+          "mean": 16.89658,
+          "p50": 17.95396,
+          "p95": 20.3102,
+          "max": 21.29296
+        },
+        "gpuTiming": {
+          "requested": true,
+          "nativeEnabled": true,
+          "nativeDisabledSeen": false,
+          "frequencyHz": 100000000,
+          "windowFrames": 75,
+          "headerFrames": 2254,
+          "droppedNoSlot": 0,
+          "droppedOverflow": 0,
+          "droppedAbandoned": 0,
+          "droppedEmpty": 0,
+          "pending": 1,
+          "anomalies": 0,
+          "reportDropped": 0,
+          "caveat": "Native async timestamp ring (DX12_GPU_TIMING=1). gpuFrameMs is the first instrumented timestamp to the frame-end timestamp recorded before ResolveQueryData on the same app-queue command list (one submission), converted with the direct queue timestamp frequency. Each pass is the GPU time between that pass's begin/end EndQuery timestamps on that list. AMD Frame Generation generated and presented frames execute off the app queue and are absent. A capture is reaped only after its submission fence completes; a capture that found no free ring slot or ran out of queries is dropped whole, never waited for. Passes not recorded on a capture are absent, not zero."
+        }
+      },
+      "off": {
+        "fps": 107.678171,
+        "rt": "sections=647 built=1370 tris=968682 tlas=yes",
+        "warnings": [],
+        "capture_ok": true,
+        "maskRaw": "2065=1.000",
+        "maskResolved": "2065=0.996",
+        "captureDelta": {
+          "sections": 6,
+          "built": 94,
+          "tris": 77074,
+          "tlasChanged": false,
+          "uploadTry": 97,
+          "uploadOk": 97,
+          "uploadRejected": 0,
+          "uploadBytes": 1603040,
+          "placeholderIdx": 83,
+          "removed": 0,
+          "skipLayer": 37,
+          "skipMissing": 0,
+          "skipSmall": 0
+        },
+        "image": {
+          "mean_rgb": [
+            115.498,
+            117.789,
+            138.033
+          ],
+          "luma_mean": 118.837,
+          "luma_p99": 220.443,
+          "dark_lt8_pct": 0.0,
+          "clip_ge250_any_pct": 0.0006
+        },
+        "gpuFrameMs": {
+          "count": 81,
+          "mean": 5.644837,
+          "p50": 5.40324,
+          "p95": 7.0286,
+          "max": 10.48656
+        },
+        "gpuTiming": {
+          "requested": true,
+          "nativeEnabled": true,
+          "nativeDisabledSeen": false,
+          "frequencyHz": 100000000,
+          "windowFrames": 81,
+          "headerFrames": 2441,
+          "droppedNoSlot": 0,
+          "droppedOverflow": 0,
+          "droppedAbandoned": 0,
+          "droppedEmpty": 0,
+          "pending": 1,
+          "anomalies": 0,
+          "reportDropped": 0,
+          "caveat": "Native async timestamp ring (DX12_GPU_TIMING=1). gpuFrameMs is the first instrumented timestamp to the frame-end timestamp recorded before ResolveQueryData on the same app-queue command list (one submission), converted with the direct queue timestamp frequency. Each pass is the GPU time between that pass's begin/end EndQuery timestamps on that list. AMD Frame Generation generated and presented frames execute off the app queue and are absent. A capture is reaped only after its submission fence completes; a capture that found no free ring slot or ran out of queries is dropped whole, never waited for. Passes not recorded on a capture are absent, not zero."
+        }
+      },
+      "diff": {
+        "mae": 12.0848,
+        "p99": 133.0,
+        "max": 235,
+        "pixels_gt2_pct": 52.748,
+        "pixels_gt5_pct": 46.466
+      },
+      "nrc_update_on": {
+        "count": 75,
+        "mean": 11.300098,
+        "p50": 11.66224,
+        "p95": 12.78996,
+        "max": 12.80008,
+        "share": 0.66878
+      },
+      "nrc_update_off": null
+    },
+    {
+      "scene": "horde",
+      "index": 4,
+      "on": {
+        "fps": 49.694918,
+        "rt": "sections=727 built=1655 tris=1229640 tlas=yes",
+        "warnings": [],
+        "capture_ok": true,
+        "maskRaw": "2268=0.829",
+        "maskResolved": "2268=0.821",
+        "captureDelta": {
+          "sections": 0,
+          "built": 0,
+          "tris": 32,
+          "tlasChanged": false,
+          "uploadTry": 79,
+          "uploadOk": 79,
+          "uploadRejected": 2,
+          "uploadBytes": 1354336,
+          "placeholderIdx": 70,
+          "removed": 0,
+          "skipLayer": 0,
+          "skipMissing": 0,
+          "skipSmall": 0
+        },
+        "image": {
+          "mean_rgb": [
+            103.89,
+            48.407,
+            42.322
+          ],
+          "luma_mean": 59.675,
+          "luma_p99": 219.515,
+          "dark_lt8_pct": 0.0856,
+          "clip_ge250_any_pct": 0.0666
+        },
+        "gpuFrameMs": {
+          "count": 78,
+          "mean": 16.626012,
+          "p50": 15.48912,
+          "p95": 22.29248,
+          "max": 23.91312
+        },
+        "gpuTiming": {
+          "requested": true,
+          "nativeEnabled": true,
+          "nativeDisabledSeen": false,
+          "frequencyHz": 100000000,
+          "windowFrames": 78,
+          "headerFrames": 2635,
+          "droppedNoSlot": 0,
+          "droppedOverflow": 0,
+          "droppedAbandoned": 0,
+          "droppedEmpty": 0,
+          "pending": 0,
+          "anomalies": 0,
+          "reportDropped": 0,
+          "caveat": "Native async timestamp ring (DX12_GPU_TIMING=1). gpuFrameMs is the first instrumented timestamp to the frame-end timestamp recorded before ResolveQueryData on the same app-queue command list (one submission), converted with the direct queue timestamp frequency. Each pass is the GPU time between that pass's begin/end EndQuery timestamps on that list. AMD Frame Generation generated and presented frames execute off the app queue and are absent. A capture is reaped only after its submission fence completes; a capture that found no free ring slot or ran out of queries is dropped whole, never waited for. Passes not recorded on a capture are absent, not zero."
+        }
+      },
+      "off": {
+        "fps": 91.802712,
+        "rt": "sections=732 built=1666 tris=1238900 tlas=yes",
+        "warnings": [],
+        "capture_ok": true,
+        "maskRaw": "2525=1.000",
+        "maskResolved": "2525=0.996",
+        "captureDelta": {
+          "sections": 0,
+          "built": -2,
+          "tris": -1948,
+          "tlasChanged": false,
+          "uploadTry": 54,
+          "uploadOk": 54,
+          "uploadRejected": 2,
+          "uploadBytes": 889312,
+          "placeholderIdx": 50,
+          "removed": 0,
+          "skipLayer": 0,
+          "skipMissing": 0,
+          "skipSmall": 0
+        },
+        "image": {
+          "mean_rgb": [
+            103.767,
+            49.186,
+            42.607
+          ],
+          "luma_mean": 60.233,
+          "luma_p99": 219.587,
+          "dark_lt8_pct": 0.0837,
+          "clip_ge250_any_pct": 0.0506
+        },
+        "gpuFrameMs": {
+          "count": 78,
+          "mean": 8.046461,
+          "p50": 7.87164,
+          "p95": 9.43044,
+          "max": 9.67524
+        },
+        "gpuTiming": {
+          "requested": true,
+          "nativeEnabled": true,
+          "nativeDisabledSeen": false,
+          "frequencyHz": 100000000,
+          "windowFrames": 78,
+          "headerFrames": 2894,
+          "droppedNoSlot": 0,
+          "droppedOverflow": 0,
+          "droppedAbandoned": 0,
+          "droppedEmpty": 0,
+          "pending": 1,
+          "anomalies": 0,
+          "reportDropped": 0,
+          "caveat": "Native async timestamp ring (DX12_GPU_TIMING=1). gpuFrameMs is the first instrumented timestamp to the frame-end timestamp recorded before ResolveQueryData on the same app-queue command list (one submission), converted with the direct queue timestamp frequency. Each pass is the GPU time between that pass's begin/end EndQuery timestamps on that list. AMD Frame Generation generated and presented frames execute off the app queue and are absent. A capture is reaped only after its submission fence completes; a capture that found no free ring slot or ran out of queries is dropped whole, never waited for. Passes not recorded on a capture are absent, not zero."
+        }
+      },
+      "diff": {
+        "mae": 13.5573,
+        "p99": 108.0,
+        "max": 255,
+        "pixels_gt2_pct": 67.368,
+        "pixels_gt5_pct": 58.809
+      },
+      "nrc_update_on": {
+        "count": 78,
+        "mean": 9.906624,
+        "p50": 9.19544,
+        "p95": 13.11756,
+        "max": 13.1498,
+        "share": 0.595851
+      },
+      "nrc_update_off": null
+    },
+    {
+      "scene": "foundry",
+      "index": 0,
+      "on": {
+        "fps": 69.369788,
+        "rt": "sections=241 built=426 tris=351416 tlas=yes",
+        "warnings": [],
+        "capture_ok": true,
+        "maskRaw": "665=1.000",
+        "maskResolved": "665=1.000",
+        "captureDelta": {
+          "sections": 0,
+          "built": 0,
+          "tris": 0,
+          "tlasChanged": false,
+          "uploadTry": 0,
+          "uploadOk": 0,
+          "uploadRejected": 0,
+          "uploadBytes": 0,
+          "placeholderIdx": 0,
+          "removed": 0,
+          "skipLayer": 0,
+          "skipMissing": 0,
+          "skipSmall": 0
+        },
+        "image": {
+          "mean_rgb": [
+            140.581,
+            139.036,
+            143.499
+          ],
+          "luma_mean": 139.823,
+          "luma_p99": 219.515,
+          "dark_lt8_pct": 0.0146,
+          "clip_ge250_any_pct": 17.4006
+        },
+        "gpuFrameMs": {
+          "count": 77,
+          "mean": 13.603262,
+          "p50": 12.44152,
+          "p95": 19.36128,
+          "max": 20.52104
+        },
+        "gpuTiming": {
+          "requested": true,
+          "nativeEnabled": true,
+          "nativeDisabledSeen": false,
+          "frequencyHz": 100000000,
+          "windowFrames": 77,
+          "headerFrames": 1023,
+          "droppedNoSlot": 0,
+          "droppedOverflow": 0,
+          "droppedAbandoned": 0,
+          "droppedEmpty": 0,
+          "pending": 0,
+          "anomalies": 0,
+          "reportDropped": 0,
+          "caveat": "Native async timestamp ring (DX12_GPU_TIMING=1). gpuFrameMs is the first instrumented timestamp to the frame-end timestamp recorded before ResolveQueryData on the same app-queue command list (one submission), converted with the direct queue timestamp frequency. Each pass is the GPU time between that pass's begin/end EndQuery timestamps on that list. AMD Frame Generation generated and presented frames execute off the app queue and are absent. A capture is reaped only after its submission fence completes; a capture that found no free ring slot or ran out of queries is dropped whole, never waited for. Passes not recorded on a capture are absent, not zero."
+        }
+      },
+      "off": {
+        "fps": 119.856173,
+        "rt": "sections=254 built=451 tris=365484 tlas=yes",
+        "warnings": [],
+        "capture_ok": true,
+        "maskRaw": "823=1.000",
+        "maskResolved": "823=1.000",
+        "captureDelta": {
+          "sections": 0,
+          "built": 0,
+          "tris": 0,
+          "tlasChanged": false,
+          "uploadTry": 21,
+          "uploadOk": 21,
+          "uploadRejected": 0,
+          "uploadBytes": 187360,
+          "placeholderIdx": 17,
+          "removed": 0,
+          "skipLayer": 0,
+          "skipMissing": 0,
+          "skipSmall": 0
+        },
+        "image": {
+          "mean_rgb": [
+            141.102,
+            139.786,
+            144.474
+          ],
+          "luma_mean": 140.5,
+          "luma_p99": 220.515,
+          "dark_lt8_pct": 0.014,
+          "clip_ge250_any_pct": 18.1158
+        },
+        "gpuFrameMs": {
+          "count": 77,
+          "mean": 5.629634,
+          "p50": 5.5598,
+          "p95": 6.82468,
+          "max": 7.98836
+        },
+        "gpuTiming": {
+          "requested": true,
+          "nativeEnabled": true,
+          "nativeDisabledSeen": false,
+          "frequencyHz": 100000000,
+          "windowFrames": 77,
+          "headerFrames": 1189,
+          "droppedNoSlot": 0,
+          "droppedOverflow": 0,
+          "droppedAbandoned": 0,
+          "droppedEmpty": 0,
+          "pending": 1,
+          "anomalies": 0,
+          "reportDropped": 88,
+          "caveat": "Native async timestamp ring (DX12_GPU_TIMING=1). gpuFrameMs is the first instrumented timestamp to the frame-end timestamp recorded before ResolveQueryData on the same app-queue command list (one submission), converted with the direct queue timestamp frequency. Each pass is the GPU time between that pass's begin/end EndQuery timestamps on that list. AMD Frame Generation generated and presented frames execute off the app queue and are absent. A capture is reaped only after its submission fence completes; a capture that found no free ring slot or ran out of queries is dropped whole, never waited for. Passes not recorded on a capture are absent, not zero."
+        }
+      },
+      "diff": {
+        "mae": 2.4301,
+        "p99": 39.0,
+        "max": 205,
+        "pixels_gt2_pct": 18.205,
+        "pixels_gt5_pct": 10.544
+      },
+      "nrc_update_on": {
+        "count": 77,
+        "mean": 8.627985,
+        "p50": 7.92028,
+        "p95": 12.3232,
+        "max": 13.12096,
+        "share": 0.634259
+      },
+      "nrc_update_off": null
+    },
+    {
+      "scene": "foundry",
+      "index": 1,
+      "on": {
+        "fps": 44.382419,
+        "rt": "sections=482 built=850 tris=753544 tlas=yes",
+        "warnings": [],
+        "capture_ok": true,
+        "maskRaw": "1091=1.000",
+        "maskResolved": "1091=1.000",
+        "captureDelta": {
+          "sections": 68,
+          "built": 130,
+          "tris": 159980,
+          "tlasChanged": false,
+          "uploadTry": 136,
+          "uploadOk": 136,
+          "uploadRejected": 0,
+          "uploadBytes": 3379840,
+          "placeholderIdx": 131,
+          "removed": 600,
+          "skipLayer": 32,
+          "skipMissing": 0,
+          "skipSmall": 0
+        },
+        "image": {
+          "mean_rgb": [
+            117.38,
+            109.987,
+            106.41
+          ],
+          "luma_mean": 111.473,
+          "luma_p99": 220.515,
+          "dark_lt8_pct": 0.0,
+          "clip_ge250_any_pct": 2.8748
+        },
+        "gpuFrameMs": {
+          "count": 77,
+          "mean": 18.459197,
+          "p50": 17.27728,
+          "p95": 26.49832,
+          "max": 29.0712
+        },
+        "gpuTiming": {
+          "requested": true,
+          "nativeEnabled": true,
+          "nativeDisabledSeen": false,
+          "frequencyHz": 100000000,
+          "windowFrames": 77,
+          "headerFrames": 1450,
+          "droppedNoSlot": 0,
+          "droppedOverflow": 0,
+          "droppedAbandoned": 0,
+          "droppedEmpty": 0,
+          "pending": 1,
+          "anomalies": 0,
+          "reportDropped": 0,
+          "caveat": "Native async timestamp ring (DX12_GPU_TIMING=1). gpuFrameMs is the first instrumented timestamp to the frame-end timestamp recorded before ResolveQueryData on the same app-queue command list (one submission), converted with the direct queue timestamp frequency. Each pass is the GPU time between that pass's begin/end EndQuery timestamps on that list. AMD Frame Generation generated and presented frames execute off the app queue and are absent. A capture is reaped only after its submission fence completes; a capture that found no free ring slot or ran out of queries is dropped whole, never waited for. Passes not recorded on a capture are absent, not zero."
+        }
+      },
+      "off": {
+        "fps": 66.136225,
+        "rt": "sections=489 built=864 tris=761530 tlas=yes",
+        "warnings": [],
+        "capture_ok": true,
+        "maskRaw": "1261=1.000",
+        "maskResolved": "1261=1.000",
+        "captureDelta": {
+          "sections": 68,
+          "built": 130,
+          "tris": 160004,
+          "tlasChanged": false,
+          "uploadTry": 208,
+          "uploadOk": 208,
+          "uploadRejected": 0,
+          "uploadBytes": 4661312,
+          "placeholderIdx": 188,
+          "removed": 600,
+          "skipLayer": 34,
+          "skipMissing": 0,
+          "skipSmall": 0
+        },
+        "image": {
+          "mean_rgb": [
+            117.389,
+            110.465,
+            107.411
+          ],
+          "luma_mean": 111.894,
+          "luma_p99": 220.515,
+          "dark_lt8_pct": 0.0,
+          "clip_ge250_any_pct": 2.9756
+        },
+        "gpuFrameMs": {
+          "count": 76,
+          "mean": 10.834524,
+          "p50": 10.15968,
+          "p95": 15.71228,
+          "max": 17.39384
+        },
+        "gpuTiming": {
+          "requested": true,
+          "nativeEnabled": true,
+          "nativeDisabledSeen": false,
+          "frequencyHz": 100000000,
+          "windowFrames": 76,
+          "headerFrames": 1626,
+          "droppedNoSlot": 0,
+          "droppedOverflow": 0,
+          "droppedAbandoned": 0,
+          "droppedEmpty": 0,
+          "pending": 1,
+          "anomalies": 0,
+          "reportDropped": 88,
+          "caveat": "Native async timestamp ring (DX12_GPU_TIMING=1). gpuFrameMs is the first instrumented timestamp to the frame-end timestamp recorded before ResolveQueryData on the same app-queue command list (one submission), converted with the direct queue timestamp frequency. Each pass is the GPU time between that pass's begin/end EndQuery timestamps on that list. AMD Frame Generation generated and presented frames execute off the app queue and are absent. A capture is reaped only after its submission fence completes; a capture that found no free ring slot or ran out of queries is dropped whole, never waited for. Passes not recorded on a capture are absent, not zero."
+        }
+      },
+      "diff": {
+        "mae": 33.0486,
+        "p99": 172.0,
+        "max": 222,
+        "pixels_gt2_pct": 88.554,
+        "pixels_gt5_pct": 79.766
+      },
+      "nrc_update_on": {
+        "count": 77,
+        "mean": 10.033435,
+        "p50": 9.65036,
+        "p95": 13.25836,
+        "max": 13.645,
+        "share": 0.543547
+      },
+      "nrc_update_off": null
+    },
+    {
+      "scene": "foundry",
+      "index": 2,
+      "on": {
+        "fps": 55.225339,
+        "rt": "sections=620 built=1102 tris=955282 tlas=yes",
+        "warnings": [],
+        "capture_ok": true,
+        "maskRaw": "1445=1.000",
+        "maskResolved": "1445=1.000",
+        "captureDelta": {
+          "sections": 20,
+          "built": 38,
+          "tris": 25668,
+          "tlasChanged": false,
+          "uploadTry": 38,
+          "uploadOk": 38,
+          "uploadRejected": 0,
+          "uploadBytes": 474944,
+          "placeholderIdx": 38,
+          "removed": 0,
+          "skipLayer": 0,
+          "skipMissing": 0,
+          "skipSmall": 0
+        },
+        "image": {
+          "mean_rgb": [
+            123.762,
+            120.246,
+            122.886
+          ],
+          "luma_mean": 121.693,
+          "luma_p99": 220.303,
+          "dark_lt8_pct": 1.7127,
+          "clip_ge250_any_pct": 9.3366
+        },
+        "gpuFrameMs": {
+          "count": 77,
+          "mean": 15.541514,
+          "p50": 15.60008,
+          "p95": 20.14904,
+          "max": 20.73652
+        },
+        "gpuTiming": {
+          "requested": true,
+          "nativeEnabled": true,
+          "nativeDisabledSeen": false,
+          "frequencyHz": 100000000,
+          "windowFrames": 77,
+          "headerFrames": 1802,
+          "droppedNoSlot": 0,
+          "droppedOverflow": 0,
+          "droppedAbandoned": 0,
+          "droppedEmpty": 0,
+          "pending": 1,
+          "anomalies": 0,
+          "reportDropped": 0,
+          "caveat": "Native async timestamp ring (DX12_GPU_TIMING=1). gpuFrameMs is the first instrumented timestamp to the frame-end timestamp recorded before ResolveQueryData on the same app-queue command list (one submission), converted with the direct queue timestamp frequency. Each pass is the GPU time between that pass's begin/end EndQuery timestamps on that list. AMD Frame Generation generated and presented frames execute off the app queue and are absent. A capture is reaped only after its submission fence completes; a capture that found no free ring slot or ran out of queries is dropped whole, never waited for. Passes not recorded on a capture are absent, not zero."
+        }
+      },
+      "off": {
+        "fps": 90.516152,
+        "rt": "sections=627 built=1116 tris=963288 tlas=yes",
+        "warnings": [],
+        "capture_ok": true,
+        "maskRaw": "1616=1.000",
+        "maskResolved": "1616=1.000",
+        "captureDelta": {
+          "sections": 20,
+          "built": 38,
+          "tris": 25666,
+          "tlasChanged": false,
+          "uploadTry": 46,
+          "uploadOk": 46,
+          "uploadRejected": 0,
+          "uploadBytes": 579392,
+          "placeholderIdx": 45,
+          "removed": 0,
+          "skipLayer": 0,
+          "skipMissing": 0,
+          "skipSmall": 0
+        },
+        "image": {
+          "mean_rgb": [
+            124.377,
+            120.683,
+            123.444
+          ],
+          "luma_mean": 122.148,
+          "luma_p99": 220.303,
+          "dark_lt8_pct": 0.7741,
+          "clip_ge250_any_pct": 9.342
+        },
+        "gpuFrameMs": {
+          "count": 77,
+          "mean": 8.810527,
+          "p50": 8.62256,
+          "p95": 10.21784,
+          "max": 10.62344
+        },
+        "gpuTiming": {
+          "requested": true,
+          "nativeEnabled": true,
+          "nativeDisabledSeen": false,
+          "frequencyHz": 100000000,
+          "windowFrames": 77,
+          "headerFrames": 1981,
+          "droppedNoSlot": 0,
+          "droppedOverflow": 0,
+          "droppedAbandoned": 0,
+          "droppedEmpty": 0,
+          "pending": 1,
+          "anomalies": 0,
+          "reportDropped": 88,
+          "caveat": "Native async timestamp ring (DX12_GPU_TIMING=1). gpuFrameMs is the first instrumented timestamp to the frame-end timestamp recorded before ResolveQueryData on the same app-queue command list (one submission), converted with the direct queue timestamp frequency. Each pass is the GPU time between that pass's begin/end EndQuery timestamps on that list. AMD Frame Generation generated and presented frames execute off the app queue and are absent. A capture is reaped only after its submission fence completes; a capture that found no free ring slot or ran out of queries is dropped whole, never waited for. Passes not recorded on a capture are absent, not zero."
+        }
+      },
+      "diff": {
+        "mae": 12.5401,
+        "p99": 131.0,
+        "max": 251,
+        "pixels_gt2_pct": 61.668,
+        "pixels_gt5_pct": 48.789
+      },
+      "nrc_update_on": {
+        "count": 77,
+        "mean": 9.209685,
+        "p50": 9.33744,
+        "p95": 11.83448,
+        "max": 12.55788,
+        "share": 0.592586
+      },
+      "nrc_update_off": null
+    },
+    {
+      "scene": "foundry",
+      "index": 3,
+      "on": {
+        "fps": 57.77663,
+        "rt": "sections=670 built=1189 tris=1096070 tlas=yes",
+        "warnings": [],
+        "capture_ok": true,
+        "maskRaw": "1815=1.000",
+        "maskResolved": "1815=1.000",
+        "captureDelta": {
+          "sections": 21,
+          "built": 42,
+          "tris": 44664,
+          "tlasChanged": false,
+          "uploadTry": 45,
+          "uploadOk": 45,
+          "uploadRejected": 0,
+          "uploadBytes": 886912,
+          "placeholderIdx": 43,
+          "removed": 0,
+          "skipLayer": 0,
+          "skipMissing": 0,
+          "skipSmall": 0
+        },
+        "image": {
+          "mean_rgb": [
+            132.173,
+            145.412,
+            170.528
+          ],
+          "luma_mean": 144.685,
+          "luma_p99": 221.443,
+          "dark_lt8_pct": 0.0,
+          "clip_ge250_any_pct": 32.8323
+        },
+        "gpuFrameMs": {
+          "count": 75,
+          "mean": 14.62624,
+          "p50": 13.8422,
+          "p95": 20.69668,
+          "max": 21.21104
+        },
+        "gpuTiming": {
+          "requested": true,
+          "nativeEnabled": true,
+          "nativeDisabledSeen": false,
+          "frequencyHz": 100000000,
+          "windowFrames": 75,
+          "headerFrames": 2171,
+          "droppedNoSlot": 0,
+          "droppedOverflow": 0,
+          "droppedAbandoned": 0,
+          "droppedEmpty": 0,
+          "pending": 1,
+          "anomalies": 0,
+          "reportDropped": 0,
+          "caveat": "Native async timestamp ring (DX12_GPU_TIMING=1). gpuFrameMs is the first instrumented timestamp to the frame-end timestamp recorded before ResolveQueryData on the same app-queue command list (one submission), converted with the direct queue timestamp frequency. Each pass is the GPU time between that pass's begin/end EndQuery timestamps on that list. AMD Frame Generation generated and presented frames execute off the app queue and are absent. A capture is reaped only after its submission fence completes; a capture that found no free ring slot or ran out of queries is dropped whole, never waited for. Passes not recorded on a capture are absent, not zero."
+        }
+      },
+      "off": {
+        "fps": 93.687791,
+        "rt": "sections=676 built=1201 tris=1102782 tlas=yes",
+        "warnings": [],
+        "capture_ok": true,
+        "maskRaw": "1997=1.000",
+        "maskResolved": "1997=1.000",
+        "captureDelta": {
+          "sections": 21,
+          "built": 42,
+          "tris": 44662,
+          "tlasChanged": false,
+          "uploadTry": 62,
+          "uploadOk": 62,
+          "uploadRejected": 0,
+          "uploadBytes": 1051744,
+          "placeholderIdx": 54,
+          "removed": 0,
+          "skipLayer": 0,
+          "skipMissing": 0,
+          "skipSmall": 0
+        },
+        "image": {
+          "mean_rgb": [
+            131.855,
+            145.182,
+            170.421
+          ],
+          "luma_mean": 144.477,
+          "luma_p99": 220.515,
+          "dark_lt8_pct": 0.0,
+          "clip_ge250_any_pct": 32.9387
+        },
+        "gpuFrameMs": {
+          "count": 75,
+          "mean": 8.003091,
+          "p50": 7.7958,
+          "p95": 9.24884,
+          "max": 11.6626
+        },
+        "gpuTiming": {
+          "requested": true,
+          "nativeEnabled": true,
+          "nativeDisabledSeen": false,
+          "frequencyHz": 100000000,
+          "windowFrames": 75,
+          "headerFrames": 2362,
+          "droppedNoSlot": 0,
+          "droppedOverflow": 0,
+          "droppedAbandoned": 0,
+          "droppedEmpty": 0,
+          "pending": 1,
+          "anomalies": 0,
+          "reportDropped": 88,
+          "caveat": "Native async timestamp ring (DX12_GPU_TIMING=1). gpuFrameMs is the first instrumented timestamp to the frame-end timestamp recorded before ResolveQueryData on the same app-queue command list (one submission), converted with the direct queue timestamp frequency. Each pass is the GPU time between that pass's begin/end EndQuery timestamps on that list. AMD Frame Generation generated and presented frames execute off the app queue and are absent. A capture is reaped only after its submission fence completes; a capture that found no free ring slot or ran out of queries is dropped whole, never waited for. Passes not recorded on a capture are absent, not zero."
+        }
+      },
+      "diff": {
+        "mae": 10.5193,
+        "p99": 88.0,
+        "max": 254,
+        "pixels_gt2_pct": 54.332,
+        "pixels_gt5_pct": 44.173
+      },
+      "nrc_update_on": {
+        "count": 75,
+        "mean": 8.91676,
+        "p50": 8.41808,
+        "p95": 12.54328,
+        "max": 12.76868,
+        "share": 0.609641
+      },
+      "nrc_update_off": null
+    },
+    {
+      "scene": "foundry",
+      "index": 4,
+      "on": {
+        "fps": 65.358376,
+        "rt": "sections=648 built=1145 tris=1010998 tlas=yes",
+        "warnings": [],
+        "capture_ok": true,
+        "maskRaw": "2206=1.000",
+        "maskResolved": "2206=1.000",
+        "captureDelta": {
+          "sections": 0,
+          "built": 0,
+          "tris": 0,
+          "tlasChanged": false,
+          "uploadTry": 0,
+          "uploadOk": 0,
+          "uploadRejected": 0,
+          "uploadBytes": 0,
+          "placeholderIdx": 0,
+          "removed": 0,
+          "skipLayer": 0,
+          "skipMissing": 0,
+          "skipSmall": 0
+        },
+        "image": {
+          "mean_rgb": [
+            90.57,
+            81.799,
+            76.806
+          ],
+          "luma_mean": 83.31,
+          "luma_p99": 219.515,
+          "dark_lt8_pct": 0.0379,
+          "clip_ge250_any_pct": 0.0004
+        },
+        "gpuFrameMs": {
+          "count": 78,
+          "mean": 13.180106,
+          "p50": 12.399,
+          "p95": 17.38896,
+          "max": 18.47328
+        },
+        "gpuTiming": {
+          "requested": true,
+          "nativeEnabled": true,
+          "nativeDisabledSeen": false,
+          "frequencyHz": 100000000,
+          "windowFrames": 78,
+          "headerFrames": 2565,
+          "droppedNoSlot": 0,
+          "droppedOverflow": 0,
+          "droppedAbandoned": 0,
+          "droppedEmpty": 0,
+          "pending": 1,
+          "anomalies": 0,
+          "reportDropped": 0,
+          "caveat": "Native async timestamp ring (DX12_GPU_TIMING=1). gpuFrameMs is the first instrumented timestamp to the frame-end timestamp recorded before ResolveQueryData on the same app-queue command list (one submission), converted with the direct queue timestamp frequency. Each pass is the GPU time between that pass's begin/end EndQuery timestamps on that list. AMD Frame Generation generated and presented frames execute off the app queue and are absent. A capture is reaped only after its submission fence completes; a capture that found no free ring slot or ran out of queries is dropped whole, never waited for. Passes not recorded on a capture are absent, not zero."
+        }
+      },
+      "off": {
+        "fps": 155.364661,
+        "rt": "sections=654 built=1157 tris=1017706 tlas=yes",
+        "warnings": [],
+        "capture_ok": true,
+        "maskRaw": "2403=1.000",
+        "maskResolved": "2403=1.000",
+        "captureDelta": {
+          "sections": 0,
+          "built": 0,
+          "tris": 0,
+          "tlasChanged": false,
+          "uploadTry": 0,
+          "uploadOk": 0,
+          "uploadRejected": 0,
+          "uploadBytes": 0,
+          "placeholderIdx": 0,
+          "removed": 0,
+          "skipLayer": 0,
+          "skipMissing": 0,
+          "skipSmall": 0
+        },
+        "image": {
+          "mean_rgb": [
+            90.629,
+            81.891,
+            76.94
+          ],
+          "luma_mean": 83.4,
+          "luma_p99": 219.515,
+          "dark_lt8_pct": 0.0144,
+          "clip_ge250_any_pct": 0.0001
+        },
+        "gpuFrameMs": {
+          "count": 77,
+          "mean": 5.746287,
+          "p50": 5.62772,
+          "p95": 7.13268,
+          "max": 7.49708
+        },
+        "gpuTiming": {
+          "requested": true,
+          "nativeEnabled": true,
+          "nativeDisabledSeen": false,
+          "frequencyHz": 100000000,
+          "windowFrames": 77,
+          "headerFrames": 2771,
+          "droppedNoSlot": 0,
+          "droppedOverflow": 0,
+          "droppedAbandoned": 0,
+          "droppedEmpty": 0,
+          "pending": 1,
+          "anomalies": 0,
+          "reportDropped": 88,
+          "caveat": "Native async timestamp ring (DX12_GPU_TIMING=1). gpuFrameMs is the first instrumented timestamp to the frame-end timestamp recorded before ResolveQueryData on the same app-queue command list (one submission), converted with the direct queue timestamp frequency. Each pass is the GPU time between that pass's begin/end EndQuery timestamps on that list. AMD Frame Generation generated and presented frames execute off the app queue and are absent. A capture is reaped only after its submission fence completes; a capture that found no free ring slot or ran out of queries is dropped whole, never waited for. Passes not recorded on a capture are absent, not zero."
+        }
+      },
+      "diff": {
+        "mae": 19.5609,
+        "p99": 145.0,
+        "max": 226,
+        "pixels_gt2_pct": 62.033,
+        "pixels_gt5_pct": 55.217
+      },
+      "nrc_update_on": {
+        "count": 78,
+        "mean": 8.06917,
+        "p50": 7.57516,
+        "p95": 10.7014,
+        "max": 11.45508,
+        "share": 0.612223
+      },
+      "nrc_update_off": null
+    },
+    {
+      "scene": "cavern",
+      "index": 0,
+      "on": {
+        "fps": 65.299272,
+        "rt": "sections=21 built=47 tris=45726 tlas=yes",
+        "warnings": [],
+        "capture_ok": true,
+        "maskRaw": "1077=1.000",
+        "maskResolved": "1077=0.967",
+        "captureDelta": {
+          "sections": 0,
+          "built": 0,
+          "tris": 0,
+          "tlasChanged": false,
+          "uploadTry": 33,
+          "uploadOk": 33,
+          "uploadRejected": 3,
+          "uploadBytes": 318208,
+          "placeholderIdx": 22,
+          "removed": 0,
+          "skipLayer": 0,
+          "skipMissing": 0,
+          "skipSmall": 0
+        },
+        "image": {
+          "mean_rgb": [
+            109.765,
+            122.884,
+            137.48
+          ],
+          "luma_mean": 121.309,
+          "luma_p99": 212.302,
+          "dark_lt8_pct": 0.1005,
+          "clip_ge250_any_pct": 0.2116
+        },
+        "gpuFrameMs": {
+          "count": 77,
+          "mean": 14.672205,
+          "p50": 14.09748,
+          "p95": 18.19252,
+          "max": 18.873
+        },
+        "gpuTiming": {
+          "requested": true,
+          "nativeEnabled": true,
+          "nativeDisabledSeen": false,
+          "frequencyHz": 100000000,
+          "windowFrames": 77,
+          "headerFrames": 1444,
+          "droppedNoSlot": 0,
+          "droppedOverflow": 0,
+          "droppedAbandoned": 0,
+          "droppedEmpty": 0,
+          "pending": 1,
+          "anomalies": 0,
+          "reportDropped": 343,
+          "caveat": "Native async timestamp ring (DX12_GPU_TIMING=1). gpuFrameMs is the first instrumented timestamp to the frame-end timestamp recorded before ResolveQueryData on the same app-queue command list (one submission), converted with the direct queue timestamp frequency. Each pass is the GPU time between that pass's begin/end EndQuery timestamps on that list. AMD Frame Generation generated and presented frames execute off the app queue and are absent. A capture is reaped only after its submission fence completes; a capture that found no free ring slot or ran out of queries is dropped whole, never waited for. Passes not recorded on a capture are absent, not zero."
+        }
+      },
+      "off": {
+        "fps": 99.302657,
+        "rt": "sections=21 built=47 tris=45726 tlas=yes",
+        "warnings": [],
+        "capture_ok": true,
+        "maskRaw": "1092=1.000",
+        "maskResolved": "1092=0.967",
+        "captureDelta": {
+          "sections": 0,
+          "built": 0,
+          "tris": 0,
+          "tlasChanged": false,
+          "uploadTry": 0,
+          "uploadOk": 0,
+          "uploadRejected": 0,
+          "uploadBytes": 0,
+          "placeholderIdx": 0,
+          "removed": 0,
+          "skipLayer": 0,
+          "skipMissing": 0,
+          "skipSmall": 0
+        },
+        "image": {
+          "mean_rgb": [
+            109.966,
+            123.425,
+            138.764
+          ],
+          "luma_mean": 121.767,
+          "luma_p99": 214.374,
+          "dark_lt8_pct": 0.1001,
+          "clip_ge250_any_pct": 0.2138
+        },
+        "gpuFrameMs": {
+          "count": 76,
+          "mean": 7.079766,
+          "p50": 6.61344,
+          "p95": 9.9414,
+          "max": 10.54604
+        },
+        "gpuTiming": {
+          "requested": true,
+          "nativeEnabled": true,
+          "nativeDisabledSeen": false,
+          "frequencyHz": 100000000,
+          "windowFrames": 76,
+          "headerFrames": 1453,
+          "droppedNoSlot": 0,
+          "droppedOverflow": 0,
+          "droppedAbandoned": 0,
+          "droppedEmpty": 0,
+          "pending": 0,
+          "anomalies": 0,
+          "reportDropped": 353,
+          "caveat": "Native async timestamp ring (DX12_GPU_TIMING=1). gpuFrameMs is the first instrumented timestamp to the frame-end timestamp recorded before ResolveQueryData on the same app-queue command list (one submission), converted with the direct queue timestamp frequency. Each pass is the GPU time between that pass's begin/end EndQuery timestamps on that list. AMD Frame Generation generated and presented frames execute off the app queue and are absent. A capture is reaped only after its submission fence completes; a capture that found no free ring slot or ran out of queries is dropped whole, never waited for. Passes not recorded on a capture are absent, not zero."
+        }
+      },
+      "diff": {
+        "mae": 4.6217,
+        "p99": 71.0,
+        "max": 148,
+        "pixels_gt2_pct": 20.453,
+        "pixels_gt5_pct": 13.314
+      },
+      "nrc_update_on": {
+        "count": 77,
+        "mean": 8.342467,
+        "p50": 8.01384,
+        "p95": 10.39308,
+        "max": 10.757,
+        "share": 0.56859
+      },
+      "nrc_update_off": null
+    },
+    {
+      "scene": "cavern",
+      "index": 1,
+      "on": {
+        "fps": 55.362287,
+        "rt": "sections=297 built=657 tris=902794 tlas=yes",
+        "warnings": [],
+        "capture_ok": true,
+        "maskRaw": "1407=1.000",
+        "maskResolved": "1407=0.967",
+        "captureDelta": {
+          "sections": 0,
+          "built": 0,
+          "tris": -2,
+          "tlasChanged": false,
+          "uploadTry": 75,
+          "uploadOk": 75,
+          "uploadRejected": 0,
+          "uploadBytes": 2010016,
+          "placeholderIdx": 62,
+          "removed": 0,
+          "skipLayer": 0,
+          "skipMissing": 0,
+          "skipSmall": 0
+        },
+        "image": {
+          "mean_rgb": [
+            70.114,
+            93.834,
+            107.783
+          ],
+          "luma_mean": 90.095,
+          "luma_p99": 219.515,
+          "dark_lt8_pct": 0.0483,
+          "clip_ge250_any_pct": 0.2256
+        },
+        "gpuFrameMs": {
+          "count": 77,
+          "mean": 17.355996,
+          "p50": 15.77084,
+          "p95": 25.4196,
+          "max": 25.705
+        },
+        "gpuTiming": {
+          "requested": true,
+          "nativeEnabled": true,
+          "nativeDisabledSeen": false,
+          "frequencyHz": 100000000,
+          "windowFrames": 77,
+          "headerFrames": 1773,
+          "droppedNoSlot": 0,
+          "droppedOverflow": 0,
+          "droppedAbandoned": 0,
+          "droppedEmpty": 0,
+          "pending": 1,
+          "anomalies": 0,
+          "reportDropped": 343,
+          "caveat": "Native async timestamp ring (DX12_GPU_TIMING=1). gpuFrameMs is the first instrumented timestamp to the frame-end timestamp recorded before ResolveQueryData on the same app-queue command list (one submission), converted with the direct queue timestamp frequency. Each pass is the GPU time between that pass's begin/end EndQuery timestamps on that list. AMD Frame Generation generated and presented frames execute off the app queue and are absent. A capture is reaped only after its submission fence completes; a capture that found no free ring slot or ran out of queries is dropped whole, never waited for. Passes not recorded on a capture are absent, not zero."
+        }
+      },
+      "off": {
+        "fps": 84.815626,
+        "rt": "sections=299 built=662 tris=908130 tlas=yes",
+        "warnings": [],
+        "capture_ok": true,
+        "maskRaw": "1357=1.000",
+        "maskResolved": "1357=0.967",
+        "captureDelta": {
+          "sections": 0,
+          "built": 0,
+          "tris": 0,
+          "tlasChanged": false,
+          "uploadTry": 0,
+          "uploadOk": 0,
+          "uploadRejected": 0,
+          "uploadBytes": 0,
+          "placeholderIdx": 0,
+          "removed": 0,
+          "skipLayer": 0,
+          "skipMissing": 0,
+          "skipSmall": 0
+        },
+        "image": {
+          "mean_rgb": [
+            70.109,
+            93.76,
+            107.663
+          ],
+          "luma_mean": 90.057,
+          "luma_p99": 219.515,
+          "dark_lt8_pct": 0.0484,
+          "clip_ge250_any_pct": 0.2338
+        },
+        "gpuFrameMs": {
+          "count": 76,
+          "mean": 8.200487,
+          "p50": 7.67056,
+          "p95": 11.14468,
+          "max": 11.81336
+        },
+        "gpuTiming": {
+          "requested": true,
+          "nativeEnabled": true,
+          "nativeDisabledSeen": false,
+          "frequencyHz": 100000000,
+          "windowFrames": 76,
+          "headerFrames": 1718,
+          "droppedNoSlot": 0,
+          "droppedOverflow": 0,
+          "droppedAbandoned": 0,
+          "droppedEmpty": 0,
+          "pending": 0,
+          "anomalies": 0,
+          "reportDropped": 353,
+          "caveat": "Native async timestamp ring (DX12_GPU_TIMING=1). gpuFrameMs is the first instrumented timestamp to the frame-end timestamp recorded before ResolveQueryData on the same app-queue command list (one submission), converted with the direct queue timestamp frequency. Each pass is the GPU time between that pass's begin/end EndQuery timestamps on that list. AMD Frame Generation generated and presented frames execute off the app queue and are absent. A capture is reaped only after its submission fence completes; a capture that found no free ring slot or ran out of queries is dropped whole, never waited for. Passes not recorded on a capture are absent, not zero."
+        }
+      },
+      "diff": {
+        "mae": 1.2235,
+        "p99": 16.0,
+        "max": 131,
+        "pixels_gt2_pct": 15.486,
+        "pixels_gt5_pct": 8.071
+      },
+      "nrc_update_on": {
+        "count": 77,
+        "mean": 8.734418,
+        "p50": 8.01848,
+        "p95": 12.725,
+        "max": 12.7762,
+        "share": 0.503251
+      },
+      "nrc_update_off": null
+    },
+    {
+      "scene": "cavern",
+      "index": 2,
+      "on": {
+        "fps": 57.647755,
+        "rt": "sections=412 built=887 tris=1237718 tlas=yes",
+        "warnings": [],
+        "capture_ok": true,
+        "maskRaw": "1670=1.000",
+        "maskResolved": "1670=0.967",
+        "captureDelta": {
+          "sections": 0,
+          "built": 0,
+          "tris": 0,
+          "tlasChanged": false,
+          "uploadTry": 2,
+          "uploadOk": 2,
+          "uploadRejected": 0,
+          "uploadBytes": 137472,
+          "placeholderIdx": 2,
+          "removed": 0,
+          "skipLayer": 0,
+          "skipMissing": 0,
+          "skipSmall": 0
+        },
+        "image": {
+          "mean_rgb": [
+            70.965,
+            87.583,
+            93.081
+          ],
+          "luma_mean": 84.55,
+          "luma_p99": 219.515,
+          "dark_lt8_pct": 0.0,
+          "clip_ge250_any_pct": 0.0206
+        },
+        "gpuFrameMs": {
+          "count": 75,
+          "mean": 17.197451,
+          "p50": 16.27252,
+          "p95": 22.65832,
+          "max": 25.6948
+        },
+        "gpuTiming": {
+          "requested": true,
+          "nativeEnabled": true,
+          "nativeDisabledSeen": false,
+          "frequencyHz": 100000000,
+          "windowFrames": 75,
+          "headerFrames": 2033,
+          "droppedNoSlot": 0,
+          "droppedOverflow": 0,
+          "droppedAbandoned": 0,
+          "droppedEmpty": 0,
+          "pending": 1,
+          "anomalies": 0,
+          "reportDropped": 343,
+          "caveat": "Native async timestamp ring (DX12_GPU_TIMING=1). gpuFrameMs is the first instrumented timestamp to the frame-end timestamp recorded before ResolveQueryData on the same app-queue command list (one submission), converted with the direct queue timestamp frequency. Each pass is the GPU time between that pass's begin/end EndQuery timestamps on that list. AMD Frame Generation generated and presented frames execute off the app queue and are absent. A capture is reaped only after its submission fence completes; a capture that found no free ring slot or ran out of queries is dropped whole, never waited for. Passes not recorded on a capture are absent, not zero."
+        }
+      },
+      "off": {
+        "fps": 80.218091,
+        "rt": "sections=413 built=889 tris=1242724 tlas=yes",
+        "warnings": [],
+        "capture_ok": true,
+        "maskRaw": "1619=1.000",
+        "maskResolved": "1619=0.967",
+        "captureDelta": {
+          "sections": 0,
+          "built": 0,
+          "tris": -2,
+          "tlasChanged": false,
+          "uploadTry": 4,
+          "uploadOk": 4,
+          "uploadRejected": 0,
+          "uploadBytes": 272256,
+          "placeholderIdx": 4,
+          "removed": 0,
+          "skipLayer": 0,
+          "skipMissing": 0,
+          "skipSmall": 0
+        },
+        "image": {
+          "mean_rgb": [
+            69.045,
+            86.086,
+            92.142
+          ],
+          "luma_mean": 82.966,
+          "luma_p99": 219.515,
+          "dark_lt8_pct": 0.0,
+          "clip_ge250_any_pct": 0.0205
+        },
+        "gpuFrameMs": {
+          "count": 75,
+          "mean": 9.203097,
+          "p50": 8.21116,
+          "p95": 13.59032,
+          "max": 14.16632
+        },
+        "gpuTiming": {
+          "requested": true,
+          "nativeEnabled": true,
+          "nativeDisabledSeen": false,
+          "frequencyHz": 100000000,
+          "windowFrames": 75,
+          "headerFrames": 1981,
+          "droppedNoSlot": 0,
+          "droppedOverflow": 0,
+          "droppedAbandoned": 0,
+          "droppedEmpty": 0,
+          "pending": 0,
+          "anomalies": 0,
+          "reportDropped": 353,
+          "caveat": "Native async timestamp ring (DX12_GPU_TIMING=1). gpuFrameMs is the first instrumented timestamp to the frame-end timestamp recorded before ResolveQueryData on the same app-queue command list (one submission), converted with the direct queue timestamp frequency. Each pass is the GPU time between that pass's begin/end EndQuery timestamps on that list. AMD Frame Generation generated and presented frames execute off the app queue and are absent. A capture is reaped only after its submission fence completes; a capture that found no free ring slot or ran out of queries is dropped whole, never waited for. Passes not recorded on a capture are absent, not zero."
+        }
+      },
+      "diff": {
+        "mae": 3.6182,
+        "p99": 90.0,
+        "max": 166,
+        "pixels_gt2_pct": 13.361,
+        "pixels_gt5_pct": 9.025
+      },
+      "nrc_update_on": {
+        "count": 75,
+        "mean": 8.441757,
+        "p50": 8.03908,
+        "p95": 10.98084,
+        "max": 12.15248,
+        "share": 0.490873
+      },
+      "nrc_update_off": null
+    },
+    {
+      "scene": "cavern",
+      "index": 3,
+      "on": {
+        "fps": 54.629368,
+        "rt": "sections=422 built=907 tris=1269048 tlas=yes",
+        "warnings": [],
+        "capture_ok": true,
+        "maskRaw": "1864=1.000",
+        "maskResolved": "1864=0.967",
+        "captureDelta": {
+          "sections": 0,
+          "built": 0,
+          "tris": 0,
+          "tlasChanged": false,
+          "uploadTry": 0,
+          "uploadOk": 0,
+          "uploadRejected": 0,
+          "uploadBytes": 0,
+          "placeholderIdx": 0,
+          "removed": 0,
+          "skipLayer": 39,
+          "skipMissing": 0,
+          "skipSmall": 0
+        },
+        "image": {
+          "mean_rgb": [
+            107.401,
+            122.138,
+            133.287
+          ],
+          "luma_mean": 119.678,
+          "luma_p99": 220.303,
+          "dark_lt8_pct": 0.1083,
+          "clip_ge250_any_pct": 0.6354
+        },
+        "gpuFrameMs": {
+          "count": 76,
+          "mean": 15.346653,
+          "p50": 15.22428,
+          "p95": 18.5058,
+          "max": 19.18444
+        },
+        "gpuTiming": {
+          "requested": true,
+          "nativeEnabled": true,
+          "nativeDisabledSeen": false,
+          "frequencyHz": 100000000,
+          "windowFrames": 76,
+          "headerFrames": 2229,
+          "droppedNoSlot": 0,
+          "droppedOverflow": 0,
+          "droppedAbandoned": 0,
+          "droppedEmpty": 0,
+          "pending": 1,
+          "anomalies": 0,
+          "reportDropped": 343,
+          "caveat": "Native async timestamp ring (DX12_GPU_TIMING=1). gpuFrameMs is the first instrumented timestamp to the frame-end timestamp recorded before ResolveQueryData on the same app-queue command list (one submission), converted with the direct queue timestamp frequency. Each pass is the GPU time between that pass's begin/end EndQuery timestamps on that list. AMD Frame Generation generated and presented frames execute off the app queue and are absent. A capture is reaped only after its submission fence completes; a capture that found no free ring slot or ran out of queries is dropped whole, never waited for. Passes not recorded on a capture are absent, not zero."
+        }
+      },
+      "off": {
+        "fps": 102.685026,
+        "rt": "sections=423 built=909 tris=1274052 tlas=yes",
+        "warnings": [],
+        "capture_ok": true,
+        "maskRaw": "1824=1.000",
+        "maskResolved": "1824=0.967",
+        "captureDelta": {
+          "sections": 0,
+          "built": 0,
+          "tris": 0,
+          "tlasChanged": false,
+          "uploadTry": 2,
+          "uploadOk": 2,
+          "uploadRejected": 0,
+          "uploadBytes": 164032,
+          "placeholderIdx": 2,
+          "removed": 0,
+          "skipLayer": 40,
+          "skipMissing": 0,
+          "skipSmall": 0
+        },
+        "image": {
+          "mean_rgb": [
+            108.036,
+            122.906,
+            134.798
+          ],
+          "luma_mean": 120.535,
+          "luma_p99": 220.303,
+          "dark_lt8_pct": 0.1112,
+          "clip_ge250_any_pct": 0.6932
+        },
+        "gpuFrameMs": {
+          "count": 82,
+          "mean": 8.576465,
+          "p50": 8.5754,
+          "p95": 10.84672,
+          "max": 11.26948
+        },
+        "gpuTiming": {
+          "requested": true,
+          "nativeEnabled": true,
+          "nativeDisabledSeen": false,
+          "frequencyHz": 100000000,
+          "windowFrames": 82,
+          "headerFrames": 2192,
+          "droppedNoSlot": 0,
+          "droppedOverflow": 0,
+          "droppedAbandoned": 0,
+          "droppedEmpty": 0,
+          "pending": 1,
+          "anomalies": 0,
+          "reportDropped": 353,
+          "caveat": "Native async timestamp ring (DX12_GPU_TIMING=1). gpuFrameMs is the first instrumented timestamp to the frame-end timestamp recorded before ResolveQueryData on the same app-queue command list (one submission), converted with the direct queue timestamp frequency. Each pass is the GPU time between that pass's begin/end EndQuery timestamps on that list. AMD Frame Generation generated and presented frames execute off the app queue and are absent. A capture is reaped only after its submission fence completes; a capture that found no free ring slot or ran out of queries is dropped whole, never waited for. Passes not recorded on a capture are absent, not zero."
+        }
+      },
+      "diff": {
+        "mae": 10.9272,
+        "p99": 77.0,
+        "max": 224,
+        "pixels_gt2_pct": 73.364,
+        "pixels_gt5_pct": 57.136
+      },
+      "nrc_update_on": {
+        "count": 76,
+        "mean": 8.297803,
+        "p50": 8.07036,
+        "p95": 10.04012,
+        "max": 10.48056,
+        "share": 0.540691
+      },
+      "nrc_update_off": null
+    },
+    {
+      "scene": "cavern",
+      "index": 4,
+      "on": {
+        "fps": 45.827249,
+        "rt": "sections=585 built=1232 tris=1736234 tlas=yes",
+        "warnings": [],
+        "capture_ok": true,
+        "maskRaw": "2056=1.000",
+        "maskResolved": "2056=0.967",
+        "captureDelta": {
+          "sections": 69,
+          "built": 153,
+          "tris": 153428,
+          "tlasChanged": false,
+          "uploadTry": 192,
+          "uploadOk": 192,
+          "uploadRejected": 2,
+          "uploadBytes": 4570592,
+          "placeholderIdx": 161,
+          "removed": 0,
+          "skipLayer": 0,
+          "skipMissing": 0,
+          "skipSmall": 0
+        },
+        "image": {
+          "mean_rgb": [
+            75.704,
+            95.387,
+            124.733
+          ],
+          "luma_mean": 93.395,
+          "luma_p99": 219.515,
+          "dark_lt8_pct": 0.0,
+          "clip_ge250_any_pct": 0.0127
+        },
+        "gpuFrameMs": {
+          "count": 75,
+          "mean": 17.687801,
+          "p50": 16.8864,
+          "p95": 23.26584,
+          "max": 25.2436
+        },
+        "gpuTiming": {
+          "requested": true,
+          "nativeEnabled": true,
+          "nativeDisabledSeen": false,
+          "frequencyHz": 100000000,
+          "windowFrames": 75,
+          "headerFrames": 2420,
+          "droppedNoSlot": 0,
+          "droppedOverflow": 0,
+          "droppedAbandoned": 0,
+          "droppedEmpty": 0,
+          "pending": 1,
+          "anomalies": 0,
+          "reportDropped": 343,
+          "caveat": "Native async timestamp ring (DX12_GPU_TIMING=1). gpuFrameMs is the first instrumented timestamp to the frame-end timestamp recorded before ResolveQueryData on the same app-queue command list (one submission), converted with the direct queue timestamp frequency. Each pass is the GPU time between that pass's begin/end EndQuery timestamps on that list. AMD Frame Generation generated and presented frames execute off the app queue and are absent. A capture is reaped only after its submission fence completes; a capture that found no free ring slot or ran out of queries is dropped whole, never waited for. Passes not recorded on a capture are absent, not zero."
+        }
+      },
+      "off": {
+        "fps": 68.143392,
+        "rt": "sections=587 built=1233 tris=1740700 tlas=yes",
+        "warnings": [],
+        "capture_ok": true,
+        "maskRaw": "2031=1.000",
+        "maskResolved": "2031=0.967",
+        "captureDelta": {
+          "sections": 71,
+          "built": 166,
+          "tris": 169236,
+          "tlasChanged": false,
+          "uploadTry": 189,
+          "uploadOk": 189,
+          "uploadRejected": 0,
+          "uploadBytes": 4293664,
+          "placeholderIdx": 157,
+          "removed": 0,
+          "skipLayer": 0,
+          "skipMissing": 0,
+          "skipSmall": 0
+        },
+        "image": {
+          "mean_rgb": [
+            73.209,
+            93.675,
+            124.389
+          ],
+          "luma_mean": 91.552,
+          "luma_p99": 219.515,
+          "dark_lt8_pct": 0.0,
+          "clip_ge250_any_pct": 0.0102
+        },
+        "gpuFrameMs": {
+          "count": 75,
+          "mean": 11.393299,
+          "p50": 10.922,
+          "p95": 16.07368,
+          "max": 17.1296
+        },
+        "gpuTiming": {
+          "requested": true,
+          "nativeEnabled": true,
+          "nativeDisabledSeen": false,
+          "frequencyHz": 100000000,
+          "windowFrames": 75,
+          "headerFrames": 2391,
+          "droppedNoSlot": 0,
+          "droppedOverflow": 0,
+          "droppedAbandoned": 0,
+          "droppedEmpty": 0,
+          "pending": 1,
+          "anomalies": 0,
+          "reportDropped": 353,
+          "caveat": "Native async timestamp ring (DX12_GPU_TIMING=1). gpuFrameMs is the first instrumented timestamp to the frame-end timestamp recorded before ResolveQueryData on the same app-queue command list (one submission), converted with the direct queue timestamp frequency. Each pass is the GPU time between that pass's begin/end EndQuery timestamps on that list. AMD Frame Generation generated and presented frames execute off the app queue and are absent. A capture is reaped only after its submission fence completes; a capture that found no free ring slot or ran out of queries is dropped whole, never waited for. Passes not recorded on a capture are absent, not zero."
+        }
+      },
+      "diff": {
+        "mae": 17.0767,
+        "p99": 132.0,
+        "max": 233,
+        "pixels_gt2_pct": 82.15,
+        "pixels_gt5_pct": 65.0
+      },
+      "nrc_update_on": {
+        "count": 75,
+        "mean": 8.818624,
+        "p50": 8.67936,
+        "p95": 10.67008,
+        "max": 11.1374,
+        "share": 0.498571
+      },
+      "nrc_update_off": null
+    },
+    {
+      "scene": "vista",
+      "index": 0,
+      "on": {
+        "fps": 74.875161,
+        "rt": "sections=160 built=257 tris=302512 tlas=yes",
+        "warnings": [],
+        "capture_ok": true,
+        "maskRaw": "601=1.000",
+        "maskResolved": "601=0.990",
+        "captureDelta": {
+          "sections": 3,
+          "built": 6,
+          "tris": 11920,
+          "tlasChanged": false,
+          "uploadTry": 17,
+          "uploadOk": 17,
+          "uploadRejected": 0,
+          "uploadBytes": 611104,
+          "placeholderIdx": 17,
+          "removed": 0,
+          "skipLayer": 12,
+          "skipMissing": 0,
+          "skipSmall": 0
+        },
+        "image": {
+          "mean_rgb": [
+            154.437,
+            184.065,
+            202.781
+          ],
+          "luma_mean": 178.794,
+          "luma_p99": 223.234,
+          "dark_lt8_pct": 1.5544,
+          "clip_ge250_any_pct": 42.989
+        },
+        "gpuFrameMs": {
+          "count": 75,
+          "mean": 12.071482,
+          "p50": 10.95968,
+          "p95": 18.30908,
+          "max": 18.88324
+        },
+        "gpuTiming": {
+          "requested": true,
+          "nativeEnabled": true,
+          "nativeDisabledSeen": false,
+          "frequencyHz": 100000000,
+          "windowFrames": 75,
+          "headerFrames": 970,
+          "droppedNoSlot": 0,
+          "droppedOverflow": 0,
+          "droppedAbandoned": 0,
+          "droppedEmpty": 0,
+          "pending": 1,
+          "anomalies": 0,
+          "reportDropped": 0,
+          "caveat": "Native async timestamp ring (DX12_GPU_TIMING=1). gpuFrameMs is the first instrumented timestamp to the frame-end timestamp recorded before ResolveQueryData on the same app-queue command list (one submission), converted with the direct queue timestamp frequency. Each pass is the GPU time between that pass's begin/end EndQuery timestamps on that list. AMD Frame Generation generated and presented frames execute off the app queue and are absent. A capture is reaped only after its submission fence completes; a capture that found no free ring slot or ran out of queries is dropped whole, never waited for. Passes not recorded on a capture are absent, not zero."
+        }
+      },
+      "off": {
+        "fps": 111.967802,
+        "rt": "sections=93 built=113 tris=68738 tlas=yes",
+        "warnings": [],
+        "capture_ok": true,
+        "maskRaw": "588=1.000",
+        "maskResolved": "588=0.991",
+        "captureDelta": {
+          "sections": 20,
+          "built": 39,
+          "tris": 89676,
+          "tlasChanged": false,
+          "uploadTry": 133,
+          "uploadOk": 133,
+          "uploadRejected": 10,
+          "uploadBytes": 2578720,
+          "placeholderIdx": 120,
+          "removed": 0,
+          "skipLayer": 13,
+          "skipMissing": 0,
+          "skipSmall": 0
+        },
+        "image": {
+          "mean_rgb": [
+            154.638,
+            183.435,
+            202.072
+          ],
+          "luma_mean": 178.457,
+          "luma_p99": 223.234,
+          "dark_lt8_pct": 1.8526,
+          "clip_ge250_any_pct": 42.8024
+        },
+        "gpuFrameMs": {
+          "count": 78,
+          "mean": 5.590067,
+          "p50": 5.29204,
+          "p95": 7.95748,
+          "max": 8.21148
+        },
+        "gpuTiming": {
+          "requested": true,
+          "nativeEnabled": true,
+          "nativeDisabledSeen": false,
+          "frequencyHz": 100000000,
+          "windowFrames": 78,
+          "headerFrames": 950,
+          "droppedNoSlot": 0,
+          "droppedOverflow": 0,
+          "droppedAbandoned": 0,
+          "droppedEmpty": 0,
+          "pending": 0,
+          "anomalies": 0,
+          "reportDropped": 0,
+          "caveat": "Native async timestamp ring (DX12_GPU_TIMING=1). gpuFrameMs is the first instrumented timestamp to the frame-end timestamp recorded before ResolveQueryData on the same app-queue command list (one submission), converted with the direct queue timestamp frequency. Each pass is the GPU time between that pass's begin/end EndQuery timestamps on that list. AMD Frame Generation generated and presented frames execute off the app queue and are absent. A capture is reaped only after its submission fence completes; a capture that found no free ring slot or ran out of queries is dropped whole, never waited for. Passes not recorded on a capture are absent, not zero."
+        }
+      },
+      "diff": {
+        "mae": 9.33,
+        "p99": 86.0,
+        "max": 239,
+        "pixels_gt2_pct": 42.538,
+        "pixels_gt5_pct": 36.735
+      },
+      "nrc_update_on": {
+        "count": 75,
+        "mean": 8.192749,
+        "p50": 7.43552,
+        "p95": 12.44472,
+        "max": 12.79672,
+        "share": 0.678686
+      },
+      "nrc_update_off": null
+    },
+    {
+      "scene": "vista",
+      "index": 1,
+      "on": {
+        "fps": 77.891458,
+        "rt": "sections=163 built=263 tris=314432 tlas=yes",
+        "warnings": [],
+        "capture_ok": true,
+        "maskRaw": "862=1.000",
+        "maskResolved": "862=0.990",
+        "captureDelta": {
+          "sections": 0,
+          "built": 0,
+          "tris": 0,
+          "tlasChanged": false,
+          "uploadTry": 12,
+          "uploadOk": 12,
+          "uploadRejected": 0,
+          "uploadBytes": 127488,
+          "placeholderIdx": 12,
+          "removed": 0,
+          "skipLayer": 0,
+          "skipMissing": 0,
+          "skipSmall": 0
+        },
+        "image": {
+          "mean_rgb": [
+            191.65,
+            213.373,
+            236.168
+          ],
+          "luma_mean": 208.2,
+          "luma_p99": 244.374,
+          "dark_lt8_pct": 0.0,
+          "clip_ge250_any_pct": 57.543
+        },
+        "gpuFrameMs": {
+          "count": 78,
+          "mean": 11.354349,
+          "p50": 10.8364,
+          "p95": 15.07292,
+          "max": 16.17248
+        },
+        "gpuTiming": {
+          "requested": true,
+          "nativeEnabled": true,
+          "nativeDisabledSeen": false,
+          "frequencyHz": 100000000,
+          "windowFrames": 78,
+          "headerFrames": 1235,
+          "droppedNoSlot": 0,
+          "droppedOverflow": 0,
+          "droppedAbandoned": 0,
+          "droppedEmpty": 0,
+          "pending": 1,
+          "anomalies": 0,
+          "reportDropped": 0,
+          "caveat": "Native async timestamp ring (DX12_GPU_TIMING=1). gpuFrameMs is the first instrumented timestamp to the frame-end timestamp recorded before ResolveQueryData on the same app-queue command list (one submission), converted with the direct queue timestamp frequency. Each pass is the GPU time between that pass's begin/end EndQuery timestamps on that list. AMD Frame Generation generated and presented frames execute off the app queue and are absent. A capture is reaped only after its submission fence completes; a capture that found no free ring slot or ran out of queries is dropped whole, never waited for. Passes not recorded on a capture are absent, not zero."
+        }
+      },
+      "off": {
+        "fps": 107.280051,
+        "rt": "sections=146 built=218 tris=287302 tlas=yes",
+        "warnings": [],
+        "capture_ok": true,
+        "maskRaw": "854=1.000",
+        "maskResolved": "854=0.991",
+        "captureDelta": {
+          "sections": 0,
+          "built": 0,
+          "tris": 0,
+          "tlasChanged": false,
+          "uploadTry": 74,
+          "uploadOk": 74,
+          "uploadRejected": 10,
+          "uploadBytes": 2594080,
+          "placeholderIdx": 73,
+          "removed": 0,
+          "skipLayer": 0,
+          "skipMissing": 0,
+          "skipSmall": 0
+        },
+        "image": {
+          "mean_rgb": [
+            191.94,
+            214.302,
+            235.744
+          ],
+          "luma_mean": 208.081,
+          "luma_p99": 245.374,
+          "dark_lt8_pct": 0.2161,
+          "clip_ge250_any_pct": 57.5297
+        },
+        "gpuFrameMs": {
+          "count": 79,
+          "mean": 5.283218,
+          "p50": 5.14372,
+          "p95": 7.22816,
+          "max": 7.75872
+        },
+        "gpuTiming": {
+          "requested": true,
+          "nativeEnabled": true,
+          "nativeDisabledSeen": false,
+          "frequencyHz": 100000000,
+          "windowFrames": 79,
+          "headerFrames": 1218,
+          "droppedNoSlot": 0,
+          "droppedOverflow": 0,
+          "droppedAbandoned": 0,
+          "droppedEmpty": 0,
+          "pending": 1,
+          "anomalies": 0,
+          "reportDropped": 0,
+          "caveat": "Native async timestamp ring (DX12_GPU_TIMING=1). gpuFrameMs is the first instrumented timestamp to the frame-end timestamp recorded before ResolveQueryData on the same app-queue command list (one submission), converted with the direct queue timestamp frequency. Each pass is the GPU time between that pass's begin/end EndQuery timestamps on that list. AMD Frame Generation generated and presented frames execute off the app queue and are absent. A capture is reaped only after its submission fence completes; a capture that found no free ring slot or ran out of queries is dropped whole, never waited for. Passes not recorded on a capture are absent, not zero."
+        }
+      },
+      "diff": {
+        "mae": 0.762,
+        "p99": 3.0,
+        "max": 168,
+        "pixels_gt2_pct": 1.396,
+        "pixels_gt5_pct": 0.867
+      },
+      "nrc_update_on": {
+        "count": 78,
+        "mean": 7.818881,
+        "p50": 7.41836,
+        "p95": 10.36744,
+        "max": 11.09352,
+        "share": 0.688624
+      },
+      "nrc_update_off": null
+    },
+    {
+      "scene": "vista",
+      "index": 2,
+      "on": {
+        "fps": 44.432596,
+        "rt": "sections=520 built=939 tris=1398198 tlas=yes",
+        "warnings": [],
+        "capture_ok": true,
+        "maskRaw": "1060=1.000",
+        "maskResolved": "1060=0.990",
+        "captureDelta": {
+          "sections": 167,
+          "built": 338,
+          "tris": 522204,
+          "tlasChanged": false,
+          "uploadTry": 365,
+          "uploadOk": 365,
+          "uploadRejected": 0,
+          "uploadBytes": 10528704,
+          "placeholderIdx": 322,
+          "removed": 0,
+          "skipLayer": 0,
+          "skipMissing": 0,
+          "skipSmall": 0
+        },
+        "image": {
+          "mean_rgb": [
+            158.398,
+            177.195,
+            189.004
+          ],
+          "luma_mean": 174.325,
+          "luma_p99": 220.515,
+          "dark_lt8_pct": 1.1001,
+          "clip_ge250_any_pct": 26.8068
+        },
+        "gpuFrameMs": {
+          "count": 76,
+          "mean": 18.073764,
+          "p50": 17.97232,
+          "p95": 20.67292,
+          "max": 21.32044
+        },
+        "gpuTiming": {
+          "requested": true,
+          "nativeEnabled": true,
+          "nativeDisabledSeen": false,
+          "frequencyHz": 100000000,
+          "windowFrames": 76,
+          "headerFrames": 1430,
+          "droppedNoSlot": 0,
+          "droppedOverflow": 0,
+          "droppedAbandoned": 0,
+          "droppedEmpty": 0,
+          "pending": 1,
+          "anomalies": 0,
+          "reportDropped": 0,
+          "caveat": "Native async timestamp ring (DX12_GPU_TIMING=1). gpuFrameMs is the first instrumented timestamp to the frame-end timestamp recorded before ResolveQueryData on the same app-queue command list (one submission), converted with the direct queue timestamp frequency. Each pass is the GPU time between that pass's begin/end EndQuery timestamps on that list. AMD Frame Generation generated and presented frames execute off the app queue and are absent. A capture is reaped only after its submission fence completes; a capture that found no free ring slot or ran out of queries is dropped whole, never waited for. Passes not recorded on a capture are absent, not zero."
+        }
+      },
+      "off": {
+        "fps": 55.674513,
+        "rt": "sections=507 built=898 tris=1389280 tlas=yes",
+        "warnings": [],
+        "capture_ok": true,
+        "maskRaw": "1058=1.000",
+        "maskResolved": "1058=0.991",
+        "captureDelta": {
+          "sections": 175,
+          "built": 370,
+          "tris": 532724,
+          "tlasChanged": false,
+          "uploadTry": 482,
+          "uploadOk": 482,
+          "uploadRejected": 4,
+          "uploadBytes": 12055296,
+          "placeholderIdx": 423,
+          "removed": 0,
+          "skipLayer": 0,
+          "skipMissing": 0,
+          "skipSmall": 0
+        },
+        "image": {
+          "mean_rgb": [
+            156.255,
+            174.308,
+            187.133
+          ],
+          "luma_mean": 172.134,
+          "luma_p99": 220.515,
+          "dark_lt8_pct": 3.0625,
+          "clip_ge250_any_pct": 29.4104
+        },
+        "gpuFrameMs": {
+          "count": 75,
+          "mean": 6.447849,
+          "p50": 6.2678,
+          "p95": 9.0022,
+          "max": 10.95088
+        },
+        "gpuTiming": {
+          "requested": true,
+          "nativeEnabled": true,
+          "nativeDisabledSeen": false,
+          "frequencyHz": 100000000,
+          "windowFrames": 75,
+          "headerFrames": 1415,
+          "droppedNoSlot": 0,
+          "droppedOverflow": 0,
+          "droppedAbandoned": 0,
+          "droppedEmpty": 0,
+          "pending": 1,
+          "anomalies": 0,
+          "reportDropped": 0,
+          "caveat": "Native async timestamp ring (DX12_GPU_TIMING=1). gpuFrameMs is the first instrumented timestamp to the frame-end timestamp recorded before ResolveQueryData on the same app-queue command list (one submission), converted with the direct queue timestamp frequency. Each pass is the GPU time between that pass's begin/end EndQuery timestamps on that list. AMD Frame Generation generated and presented frames execute off the app queue and are absent. A capture is reaped only after its submission fence completes; a capture that found no free ring slot or ran out of queries is dropped whole, never waited for. Passes not recorded on a capture are absent, not zero."
+        }
+      },
+      "diff": {
+        "mae": 24.4849,
+        "p99": 185.0,
+        "max": 255,
+        "pixels_gt2_pct": 65.734,
+        "pixels_gt5_pct": 60.609
+      },
+      "nrc_update_on": {
+        "count": 76,
+        "mean": 11.933376,
+        "p50": 11.90628,
+        "p95": 12.23652,
+        "max": 12.34532,
+        "share": 0.66026
+      },
+      "nrc_update_off": null
+    },
+    {
+      "scene": "vista",
+      "index": 3,
+      "on": {
+        "fps": 69.017844,
+        "rt": "sections=845 built=1656 tris=2227014 tlas=yes",
+        "warnings": [],
+        "capture_ok": true,
+        "maskRaw": "1327=1.000",
+        "maskResolved": "1327=0.990",
+        "captureDelta": {
+          "sections": 0,
+          "built": 0,
+          "tris": -2,
+          "tlasChanged": false,
+          "uploadTry": 8,
+          "uploadOk": 8,
+          "uploadRejected": 0,
+          "uploadBytes": 138432,
+          "placeholderIdx": 6,
+          "removed": 0,
+          "skipLayer": 0,
+          "skipMissing": 0,
+          "skipSmall": 0
+        },
+        "image": {
+          "mean_rgb": [
+            140.314,
+            168.172,
+            162.634
+          ],
+          "luma_mean": 161.121,
+          "luma_p99": 219.515,
+          "dark_lt8_pct": 0.0,
+          "clip_ge250_any_pct": 0.01
+        },
+        "gpuFrameMs": {
+          "count": 75,
+          "mean": 13.96279,
+          "p50": 12.366,
+          "p95": 19.47284,
+          "max": 19.77448
+        },
+        "gpuTiming": {
+          "requested": true,
+          "nativeEnabled": true,
+          "nativeDisabledSeen": false,
+          "frequencyHz": 100000000,
+          "windowFrames": 75,
+          "headerFrames": 1697,
+          "droppedNoSlot": 0,
+          "droppedOverflow": 0,
+          "droppedAbandoned": 0,
+          "droppedEmpty": 0,
+          "pending": 1,
+          "anomalies": 0,
+          "reportDropped": 0,
+          "caveat": "Native async timestamp ring (DX12_GPU_TIMING=1). gpuFrameMs is the first instrumented timestamp to the frame-end timestamp recorded before ResolveQueryData on the same app-queue command list (one submission), converted with the direct queue timestamp frequency. Each pass is the GPU time between that pass's begin/end EndQuery timestamps on that list. AMD Frame Generation generated and presented frames execute off the app queue and are absent. A capture is reaped only after its submission fence completes; a capture that found no free ring slot or ran out of queries is dropped whole, never waited for. Passes not recorded on a capture are absent, not zero."
+        }
+      },
+      "off": {
+        "fps": 83.881506,
+        "rt": "sections=842 built=1650 tris=2224984 tlas=yes",
+        "warnings": [],
+        "capture_ok": true,
+        "maskRaw": "1319=1.000",
+        "maskResolved": "1319=0.991",
+        "captureDelta": {
+          "sections": 0,
+          "built": 0,
+          "tris": 156,
+          "tlasChanged": false,
+          "uploadTry": 84,
+          "uploadOk": 84,
+          "uploadRejected": 0,
+          "uploadBytes": 874944,
+          "placeholderIdx": 62,
+          "removed": 0,
+          "skipLayer": 0,
+          "skipMissing": 0,
+          "skipSmall": 0
+        },
+        "image": {
+          "mean_rgb": [
+            140.389,
+            168.262,
+            162.735
+          ],
+          "luma_mean": 161.212,
+          "luma_p99": 219.515,
+          "dark_lt8_pct": 0.0,
+          "clip_ge250_any_pct": 0.0176
+        },
+        "gpuFrameMs": {
+          "count": 76,
+          "mean": 6.607576,
+          "p50": 6.5772,
+          "p95": 6.98004,
+          "max": 8.89224
+        },
+        "gpuTiming": {
+          "requested": true,
+          "nativeEnabled": true,
+          "nativeDisabledSeen": false,
+          "frequencyHz": 100000000,
+          "windowFrames": 76,
+          "headerFrames": 1679,
+          "droppedNoSlot": 0,
+          "droppedOverflow": 0,
+          "droppedAbandoned": 0,
+          "droppedEmpty": 0,
+          "pending": 1,
+          "anomalies": 0,
+          "reportDropped": 0,
+          "caveat": "Native async timestamp ring (DX12_GPU_TIMING=1). gpuFrameMs is the first instrumented timestamp to the frame-end timestamp recorded before ResolveQueryData on the same app-queue command list (one submission), converted with the direct queue timestamp frequency. Each pass is the GPU time between that pass's begin/end EndQuery timestamps on that list. AMD Frame Generation generated and presented frames execute off the app queue and are absent. A capture is reaped only after its submission fence completes; a capture that found no free ring slot or ran out of queries is dropped whole, never waited for. Passes not recorded on a capture are absent, not zero."
+        }
+      },
+      "diff": {
+        "mae": 0.6958,
+        "p99": 9.0,
+        "max": 188,
+        "pixels_gt2_pct": 5.928,
+        "pixels_gt5_pct": 2.147
+      },
+      "nrc_update_on": {
+        "count": 75,
+        "mean": 9.035144,
+        "p50": 7.9692,
+        "p95": 12.70228,
+        "max": 12.75444,
+        "share": 0.647087
+      },
+      "nrc_update_off": null
+    }
+  ],
+  "scenes": {
+    "atrium": {
+      "on": {
+        "rows": 5,
+        "fps_mean": 43.536,
+        "gpu_frame_mean": 21.626,
+        "gpu_frame_p50": 20.775,
+        "nrc_update_mean": 8.088,
+        "nrc_update_p50": 7.849,
+        "path_trace_mean": 11.555,
+        "luma_mean": 132.374,
+        "p99_luma": 226.039,
+        "all_warnings_empty": true,
+        "all_capture_ok": true
+      },
+      "off": {
+        "rows": 5,
+        "fps_mean": 59.24,
+        "gpu_frame_mean": 14.222,
+        "gpu_frame_p50": 13.204,
+        "nrc_update_mean": null,
+        "nrc_update_p50": null,
+        "path_trace_mean": 12.374,
+        "luma_mean": 132.149,
+        "p99_luma": 225.982,
+        "all_warnings_empty": true,
+        "all_capture_ok": true
+      },
+      "delta": {
+        "fps_pct_off_vs_on": 36.07,
+        "gpu_frame_ms": -7.4,
+        "nrc_update_ms": null
+      }
+    },
+    "forge": {
+      "on": {
+        "rows": 5,
+        "fps_mean": 44.681,
+        "gpu_frame_mean": 21.501,
+        "gpu_frame_p50": 20.833,
+        "nrc_update_mean": 8.058,
+        "nrc_update_p50": 7.92,
+        "path_trace_mean": 11.535,
+        "luma_mean": 63.567,
+        "p99_luma": 219.03,
+        "all_warnings_empty": true,
+        "all_capture_ok": true
+      },
+      "off": {
+        "rows": 5,
+        "fps_mean": 59.344,
+        "gpu_frame_mean": 14.3,
+        "gpu_frame_p50": 13.527,
+        "nrc_update_mean": null,
+        "nrc_update_p50": null,
+        "path_trace_mean": 12.43,
+        "luma_mean": 63.722,
+        "p99_luma": 218.845,
+        "all_warnings_empty": true,
+        "all_capture_ok": true
+      },
+      "delta": {
+        "fps_pct_off_vs_on": 32.82,
+        "gpu_frame_ms": -7.2,
+        "nrc_update_ms": null
+      }
+    },
+    "horde": {
+      "on": {
+        "rows": 5,
+        "fps_mean": 51.622,
+        "gpu_frame_mean": 16.179,
+        "gpu_frame_p50": 15.814,
+        "nrc_update_mean": 10.125,
+        "nrc_update_p50": 9.868,
+        "path_trace_mean": 3.573,
+        "luma_mean": 105.072,
+        "p99_luma": 223.433,
+        "all_warnings_empty": true,
+        "all_capture_ok": true
+      },
+      "off": {
+        "rows": 5,
+        "fps_mean": 98.943,
+        "gpu_frame_mean": 7.158,
+        "gpu_frame_p50": 6.97,
+        "nrc_update_mean": null,
+        "nrc_update_p50": null,
+        "path_trace_mean": 4.586,
+        "luma_mean": 103.978,
+        "p99_luma": 223.703,
+        "all_warnings_empty": true,
+        "all_capture_ok": true
+      },
+      "delta": {
+        "fps_pct_off_vs_on": 91.67,
+        "gpu_frame_ms": -9.02,
+        "nrc_update_ms": null
+      }
+    },
+    "foundry": {
+      "on": {
+        "rows": 5,
+        "fps_mean": 58.423,
+        "gpu_frame_mean": 15.082,
+        "gpu_frame_p50": 14.312,
+        "nrc_update_mean": 8.971,
+        "nrc_update_p50": 8.58,
+        "path_trace_mean": 4.183,
+        "luma_mean": 120.197,
+        "p99_luma": 220.258,
+        "all_warnings_empty": true,
+        "all_capture_ok": true
+      },
+      "off": {
+        "rows": 5,
+        "fps_mean": 105.112,
+        "gpu_frame_mean": 7.805,
+        "gpu_frame_p50": 7.553,
+        "nrc_update_mean": null,
+        "nrc_update_p50": null,
+        "path_trace_mean": 5.554,
+        "luma_mean": 120.484,
+        "p99_luma": 220.273,
+        "all_warnings_empty": true,
+        "all_capture_ok": true
+      },
+      "delta": {
+        "fps_pct_off_vs_on": 79.92,
+        "gpu_frame_ms": -7.28,
+        "nrc_update_ms": null
+      }
+    },
+    "cavern": {
+      "on": {
+        "rows": 5,
+        "fps_mean": 55.753,
+        "gpu_frame_mean": 16.452,
+        "gpu_frame_p50": 15.65,
+        "nrc_update_mean": 8.527,
+        "nrc_update_p50": 8.164,
+        "path_trace_mean": 5.942,
+        "luma_mean": 101.805,
+        "p99_luma": 218.23,
+        "all_warnings_empty": true,
+        "all_capture_ok": true
+      },
+      "off": {
+        "rows": 5,
+        "fps_mean": 87.033,
+        "gpu_frame_mean": 8.891,
+        "gpu_frame_p50": 8.399,
+        "nrc_update_mean": null,
+        "nrc_update_p50": null,
+        "path_trace_mean": 6.829,
+        "luma_mean": 101.375,
+        "p99_luma": 218.644,
+        "all_warnings_empty": true,
+        "all_capture_ok": true
+      },
+      "delta": {
+        "fps_pct_off_vs_on": 56.1,
+        "gpu_frame_ms": -7.56,
+        "nrc_update_ms": null
+      }
+    },
+    "vista": {
+      "on": {
+        "rows": 4,
+        "fps_mean": 66.554,
+        "gpu_frame_mean": 13.866,
+        "gpu_frame_p50": 13.034,
+        "nrc_update_mean": 9.245,
+        "nrc_update_p50": 8.682,
+        "path_trace_mean": 2.448,
+        "luma_mean": 180.61,
+        "p99_luma": 226.91,
+        "all_warnings_empty": true,
+        "all_capture_ok": true
+      },
+      "off": {
+        "rows": 4,
+        "fps_mean": 89.701,
+        "gpu_frame_mean": 5.982,
+        "gpu_frame_p50": 5.82,
+        "nrc_update_mean": null,
+        "nrc_update_p50": null,
+        "path_trace_mean": 3.361,
+        "luma_mean": 179.971,
+        "p99_luma": 227.16,
+        "all_warnings_empty": true,
+        "all_capture_ok": true
+      },
+      "delta": {
+        "fps_pct_off_vs_on": 34.78,
+        "gpu_frame_ms": -7.88,
+        "nrc_update_ms": null
+      }
+    }
+  }
+}
