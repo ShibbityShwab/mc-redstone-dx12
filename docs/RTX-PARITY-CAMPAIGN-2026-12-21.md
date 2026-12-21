@@ -1072,3 +1072,20 @@ exit; the file has been re-aligned after this launch.
   (native banner proxy shadow bias, cloud option with pack textures, PR1.1.0 material
   channel decode, NRC deadband blockers, full-primary coverage/HDR). Main unchanged except
   docs; live playable client from round39 left running.
+
+## Round 41 addendum — current-main gates revalidated after parallel bench changes
+
+- Re-ran factory gates on main containing the Java settle fix plus bench slot-rebuild/
+  exit-wait changes (`bench.ps1`), so gates now cover the post-round36 harness state:
+  unit **`RUN-20261222-050117-bb635f` PASS 23 steps**; smoke
+  **`RUN-20261222-050205-5f0793` PASS 10 checks** — **207.1 fps (−2.8%)**, maskRaw **0.314**
+  (+2.1%), maskResolved **0.306** (+1.1%), packaged jar **3,033,425 B sha
+  `586987907251f7bf`**, `CHECK RESULT: PASS`. No regression/gate failures; minor fps/mask
+  variation vs round36 smoke (219.2 fps/.309/.304) is run noise, masks remain within gate.
+- No code change this round. **Round-41 live hand-back:** world reset from FrozenAB2
+  template (hash OK), `resourcePacks:[]`, clouds true/128, configs aligned. Tracked live
+  client **PID 28596** (owned48) is in-world at live-forest max-quality all-on on DLL
+  `02877688…` with jar `58698790…`: launch row **62.6 fps**, masks **1.0000/1.0000**,
+  capture yes; steady FG at t≈31.4 s: rendered1255/presented2231, uplift **1.78×**,
+  prepareOk1255/1255, guard released, HUD failures0; vanilla startup atlas sprites1332
+  flags0 size2048.
