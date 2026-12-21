@@ -480,6 +480,9 @@ exit; the file has been re-aligned after this launch.
   baseline and gate defaults remain untouched pending owner approval. Doc
   `docs/SHOWCASE-BASELINE-PINNED-CANDIDATE-20261221.md`. No code/default change; GPU runs/docs
   only this round (gates remain round15 unit/smoke PASS on code `5ae536f`).
+- **Round-18 live state:** offline-only round; the tracked client from round17 (**PID 14504**,
+  owned48) remains running in-world on all-on config (render_scale100/FG1/NRC1/path_trace1/
+  rtx_sky1 verified), `resourcePacks:[]`, clouds true/128 — no relaunch or config drift.
 
 ## Round 16 addendum (goal round 15 continuation)
 
