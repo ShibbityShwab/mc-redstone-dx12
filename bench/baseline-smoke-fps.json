@@ -1,0 +1,21 @@
+{
+  "schema": "factory/smoke-fps-baseline/1",
+  "description": "Owner-approved (2026-12-21) same-protocol baseline for check.ps1 -Fast. Measured on the final build with three launches per attempt, 600 warm-up frames + 600 measured fps frames, maxFps 240, smoke scenario at the committed baseline pose/time. A single launch is noisy; the gate compares the same-build three-launch median against this six-launch median. This file is separate from bench/baseline-matrix.jsonl because that signed matrix baseline uses the standard short matrix sampling window (~119 fps at t-09000 on the same build); -Fast's longer robust window reaches ~213 fps.",
+  "source": "factory smoke run RUN-20261221-155125-3932df (two robust-gate attempts, six same-build launches)",
+  "dllSha256": "de0fb5f03dc167802aeb394df59b435bea088ff24736a585a55865593500d9dd",
+  "jar": "redstonerender-1.6.jar",
+  "scenario": "bench/scenarios/smoke.json",
+  "protocol": {
+    "repeatsPerAttempt": 3,
+    "warmupFrames": 600,
+    "fpsFrames": 600,
+    "maxFps": 240
+  },
+  "attempts": [
+    { "attempt": 1, "fps": [200.0, 213.9, 227.8], "median": 213.9, "spreadPct": 13.0, "maskRaw": 0.323, "maskResolved": 0.316 },
+    { "attempt": 2, "fps": [210.2, 217.8, 212.1], "median": 212.1, "spreadPct": 3.5, "maskRaw": 0.307, "maskResolved": 0.302 }
+  ],
+  "baselineFps": 213.0,
+  "baselineNote": "Median of all six same-protocol launches: 200.0, 210.2, 212.1, 213.9, 217.8, 227.8 fps.",
+  "evidence": "docs/evidence/factory-smoke-final-20261221.json"
+}

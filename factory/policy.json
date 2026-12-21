@@ -11,8 +11,8 @@
   },
   "w6": {
     "description": "W6 parity/native-quality CPU gates, checked by static.* in the unit tier. Updating a contract (ABI count or evidence freshness) is an owner-gated change to this policy, not a silent gate edit.",
-    "abiExports": 202,
-    "abiJavaNatives": 200,
+    "abiExports": 210,
+    "abiJavaNatives": 208,
     "abiOrphans": 2,
     "evidenceMaxAgeDays": 30,
     "validationPolicy": "renderer/tools/validation/policy.json",
@@ -23,7 +23,7 @@
   "abiContract": {
     "description": "ABI v1 contract checked by static.abi_contract from the live gen_abi.py --check report. Values are owner-gated: a rename, a second declaration class that gen_abi generates, a v2 addition, or a second C++/Java signature exception is a contract decision, not a silent gate edit.",
     "exports": 199,
-    "javaNatives": 200,
+    "javaNatives": 208,
     "orphans": 2,
     "cppSigs": 197,
     "cppSigExceptions": [
@@ -33,7 +33,15 @@
     "additions": [
       "dx12DrawIndexedBatch",
       "dx12RtDispatchPathTrace",
-      "dx12RtPathTraceSetEntityBoxes"
+      "dx12RtPathTraceSetEntityBoxes",
+      "dx12RtPathTraceSetAtlasSrv",
+      "dx12RtPathTraceSetLabPbrAtlases",
+      "dx12FfxSetProviderTuning",
+      "dx12GpuTimingPoll",
+      "dx12GpuTimingScope",
+      "dx12RtPathTraceGuideCopy",
+      "dx12RtPathTraceEmissionCopy",
+      "dx12RtPathTraceSpecularGuideCopy"
     ]
   },
   "tiers": {

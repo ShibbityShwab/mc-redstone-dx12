@@ -448,8 +448,15 @@ $current = @()
 if (-not $launchMissing -and $launchRows.Count -eq $SmokeFpsRepeats) {
     $current = @($launchRows.ToArray())
     if ($Fast) {
-        $baseSmoke = $baseline | Where-Object { $_.id -eq 't-09000' } | Select-Object -First 1
-        $baselineFps = if ($null -ne $baseSmoke -and $null -ne $baseSmoke.fps) { [double]$baseSmoke.fps } else { 0.0 }
+        # -Fast uses the robust 600-warm-up/600-frame/maxFps240 protocol; compare against
+        # the owner-approved same-protocol baseline first (falls back to matrix t-09000).
+        $robustSmokeBaselinePath = Join-Path $benchDir 'baseline-smoke-fps.json'
+        $robustSmokeBaselineJson = if (Test-Path -LiteralPath $robustSmokeBaselinePath) {
+            Get-Content -LiteralPath $robustSmokeBaselinePath -Raw
+        } else { '' }
+        $matrixBaselineJsonl = Get-Content -LiteralPath $baselinePath -Raw
+        $baselineFps = Get-SmokeBaselineFpsFromJson -RobustJson $robustSmokeBaselineJson `
+            -MatrixJsonl $matrixBaselineJsonl
         $summary = Get-SmokeFpsSummary -Rows $current -Tags $launchTags.ToArray() `
             -JsonlPaths $launchPaths.ToArray() -BaselineFps $baselineFps -TolerancePct $tolFps `
             -MaxFps $smokeMaxFps -MinWarmupFrames $smokeWarmupFrames `
@@ -506,7 +513,15 @@ Write-Host ("== numeric gate: " + $current.Count + " current row(s), " + $baseli
 function Find-BaselineRow($row, [int]$index) {
     if ($Fast) {
         # smoke / smoke-fps have one row; compare it with the baseline's first t-09000 row.
-        return $baseline | Where-Object { $_.id -eq 't-09000' } | Select-Object -First 1
+        # Keep the matrix row's mask references, but replace its fps with the same-protocol
+        # robust smoke baseline chosen above (baseline-smoke-fps.json); the standard matrix
+        # window and -Fast's 600+600/maxFps240 window are not comparable fps series.
+        $b = $baseline | Where-Object { $_.id -eq 't-09000' } | Select-Object -First 1
+        if ($null -ne $b -and $baselineFps -gt 0.0) {
+            $b = $b.PSObject.Copy()
+            $b.fps = [double]$baselineFps
+        }
+        return $b
     }
     if ($index -lt $baseline.Count) { return $baseline[$index] }
     return $null

@@ -170,6 +170,16 @@ $missingFocus = Get-SmokeFpsSummary -Rows @(
 )
 Assert-True (-not $missingFocus.Valid) 'focus: missing focus fields are rejected, not silently dropped'
 
+# Robust smoke baseline reader (owner-approved 2026-12-21): same-protocol baseline wins,
+# matrix t-09000 is only a fallback, malformed robust JSON falls back safely.
+$robustDoc = '{"schema":"factory/smoke-fps-baseline/1","baselineFps":213.0}'
+$matrixDoc = "{`"id`":`"t-09000`",`"fps`":118.797}`n{`"id`":`"t-09000`",`"fps`":119.609}`n"
+Assert-Approximately (Get-SmokeBaselineFpsFromJson -RobustJson $robustDoc -MatrixJsonl $matrixDoc) 213.0 0.0001 'robust baseline wins over matrix row'
+Assert-Approximately (Get-SmokeBaselineFpsFromJson -RobustJson '' -MatrixJsonl $matrixDoc) 118.797 0.0001 'matrix first t-09000 row is fallback'
+Assert-Approximately (Get-SmokeBaselineFpsFromJson -RobustJson '{not json' -MatrixJsonl $matrixDoc) 118.797 0.0001 'malformed robust baseline falls back to matrix'
+Assert-Approximately (Get-SmokeBaselineFpsFromJson -RobustJson '{"baselineFps":0}' -MatrixJsonl $matrixDoc) 118.797 0.0001 'non-positive robust baseline falls back'
+Assert-Approximately (Get-SmokeBaselineFpsFromJson -RobustJson '{}' -MatrixJsonl '') 0.0 0.0001 'no baseline sources -> zero'
+
 Write-Host ''
 if ($script:failed -gt 0) {
     Write-Host ("SMOKE FPS LIB TESTS FAIL ({0} failed, {1} passed)" -f $script:failed, $script:passed) -ForegroundColor Red

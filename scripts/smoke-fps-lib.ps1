@@ -210,3 +210,41 @@ function Get-SmokeFpsSummary {
         Samples                   = $samples.ToArray()
     }
 }
+
+# Robust smoke fps baseline (owner-approved 2026-12-21).
+# The serialized matrix baseline (baseline-matrix.jsonl, id t-09000) was recorded with
+# the standard matrix sampling window (~120 warm-up frames, short fps window, default cap).
+# `check.ps1 -Fast` measures three launches with warm-up 600 + 600 fps frames at maxFps 240;
+# those two protocols measure different GPU/clock regimes (~119 vs ~213 fps on the same
+# build), so -Fast reads its own same-protocol baseline from baseline-smoke-fps.json first.
+# Falls back to the matrix t-09000 fps only when no robust baseline is present.
+function Get-SmokeBaselineFpsFromJson {
+    param(
+        [string]$RobustJson = '',
+        [string]$MatrixJsonl = ''
+    )
+    if ($RobustJson -and $RobustJson.Trim()) {
+        try {
+            $doc = $RobustJson | ConvertFrom-Json
+            if ($null -ne $doc.baselineFps) {
+                $v = [double]$doc.baselineFps
+                if (-not [double]::IsNaN($v) -and -not [double]::IsInfinity($v) -and $v -gt 0.0) {
+                    return $v
+                }
+            }
+        } catch { }
+    }
+    if ($MatrixJsonl) {
+        foreach ($line in ($MatrixJsonl -split "`n")) {
+            if (-not $line.Trim()) { continue }
+            try {
+                $row = $line | ConvertFrom-Json
+                if ([string]$row.id -eq 't-09000' -and $null -ne $row.fps) {
+                    $v = [double]$row.fps
+                    if ($v -gt 0.0) { return $v }
+                }
+            } catch { }
+        }
+    }
+    return 0.0
+}
