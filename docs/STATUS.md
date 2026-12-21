@@ -460,6 +460,13 @@ interpolation=off guard=engaged, generated frozen464 across rendered834→954; r
 prepareFail0. Root cause unproven; mitigation + A/B. Live restored all-on amd_fg=1 guard on at garden
 pose fleet-round38-live DLLef9b4e6f 29.9fps masks1.0 capture; config aligned all-on. Static splotches
 unchanged (separate raster content). User to test movement. Goal active.
+**Round 39 — garden splotch identification:** repeated static capture with Minecraft particles
+disabled (options particles:0, restored): splotches persist identically; with proxies off and path
+trace off also present → not particles/proxies/path trace; narrowed to raster-world cutout/
+crossed-quad crop/foliage content (yellow/white pixelated quads at the planter) — raster cutout
+bug to investigate. Live diagnostic noFG had no user guard-engaged events yet; client relaunched
+all-on with FG guard fleet-round39-live DLLef9b4e6f garden pose 26.4fps masks1.0 capture; config
+aligned all-on, options restored; awaiting user movement confirmation. Goal active.
 Default-hybrid no-regression: after pinning LOD off in the bench shipped-profile, a focused
 direct smoke measured 103.9 fps (p50 9.44 ms, p99 12.64 ms, windowFocused=true, masks within ~1.5%).
 Automated factory smoke rows were marked `windowFocused=false` by the new telemetry and were

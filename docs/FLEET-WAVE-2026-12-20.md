@@ -1681,6 +1681,23 @@ geometry/particles/foliage and slowly accumulating path-trace/RR shading history
   (pixelated white/yellow foliage-like clusters in front of a stone wall; present in raster/hybrid
   and with proxies off — not TLAS proxies, likely raster particle/foliage content).
 
+### Round 39 — garden static splotches narrowed to raster cutout/crop content; live all-on + FG guard restored
+
+- Repeated the garden static capture with **Minecraft particles disabled** (`options.txt
+  particles:0`, restored afterward): splotches persist identically
+  ([evidence/garden-artifact-noparticles-20261221.png](evidence/garden-artifact-noparticles-20261221.png),
+  25.7 fps, masks raw/resolved 1.0000) — so they are **not Minecraft particles, not TLAS proxies,
+  and not path trace**: they are raster-world content. The zoomed crop shows yellow/white pixelated
+  crop/foliage-like quads against the stone planter — consistent with alpha-cutout/crossed-quad
+  plant (e.g. wheat/crop) rendering exposing opaque/white texels or otherwise mishandling the
+  cutout sprite in the raster carrier. Static garden issue remains open for raster cutout
+  investigation; separate from the motion overlay.
+- Live diagnostics: no guard-engaged events were logged during the user's live session yet (camera
+  still); guard remains enabled by default. Client was briefly stopped for the particle test, then
+  relaunched **all-on with FG guard** (`fleet-round39-live`, DLL `ef9b4e6f…`, garden pose): 26.4 fps,
+  masks raw/resolved 1.0000, capture ok; config aligned all-on (`amd_fg=1`), options restored;
+  client left running for user movement confirmation.
+
 ## Goal round 17 — R-002 root cause fixed with dedicated RR-independent primary guide
 
 `guide-channel-fix` diagnosed round 16's sparse material guide:
