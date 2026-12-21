@@ -123,6 +123,16 @@ final class Dx12PathTracePass {
     static final String RR_ALLOW_ENV = "DX12_PT_RR_ALLOW";
     /** Force the raw-signal path-trace RR bypass for any preview mode (native diagnostic). */
     static final String RR_BYPASS_ENV = "DX12_PT_RR_BYPASS";
+    /**
+     * Path-trace signal work mode. {@code auto} (unset/blank) and {@code nrc} select the
+     * NRC-only fast path only when guided modulation, full-primary, debug views, the LabPBR raw
+     * probe and {@code DX12_PT_RR_ALLOW} are all off; {@code full}/{@code all} (and off-like or
+     * unknown values) keep the previous four-signal work. Native evaluates the same environment
+     * once and writes the authoritative mode to the file sink.
+     */
+    static final String SIGNAL_MODE_ENV = "DX12_PT_SIGNAL_MODE";
+    /** Raw LabPBR sidecar sample probe; disabled for NRC-only so diagnostic output stays exact. */
+    static final String LABPBR_DEBUG_ENV = "DX12_PT_LABPBR_DEBUG";
 
     static final float FULL_PRIMARY_AUTO_KEY_DEFAULT = 0.10f;
     static final float FULL_PRIMARY_DENOISE_DEFAULT = 1.0f;
@@ -149,6 +159,10 @@ final class Dx12PathTracePass {
     static final int EMISSION_DEBUG_RAW = 1;
     static final int EMISSION_DEBUG_BRIGHTNESS = 2;
 
+    static final int SIGNAL_MODE_AUTO = 0;
+    static final int SIGNAL_MODE_NRC = 1;
+    static final int SIGNAL_MODE_FULL = 2;
+
     /** Environment switches, read once at class initialization (JVM class-init is thread-safe). */
     static final boolean FULL_PRIMARY = flag(System.getenv(FULL_PRIMARY_ENV));
     static final int MATERIAL_DEBUG_MODE = materialDebugMode(System.getenv(MATERIAL_DEBUG_ENV));
@@ -174,6 +188,15 @@ final class Dx12PathTracePass {
     static final boolean GUIDED_MODULATION = flag(System.getenv(GUIDED_MODULATION_ENV));
     static final boolean RR_ALLOW = flag(System.getenv(RR_ALLOW_ENV));
     static final boolean RR_BYPASS_FORCED = flag(System.getenv(RR_BYPASS_ENV));
+    static final int SIGNAL_MODE_REQUEST = signalModeRequest(System.getenv(SIGNAL_MODE_ENV));
+    static final boolean DEBUG_VIEW_REQUESTED =
+        debugEnvRequested(System.getenv(MATERIAL_DEBUG_ENV))
+            || debugEnvRequested(System.getenv(EMISSION_DEBUG_ENV));
+    static final boolean LABPBR_DEBUG_REQUESTED =
+        debugEnvRequested(System.getenv(LABPBR_DEBUG_ENV));
+    static final boolean SIGNAL_MODE_NRC_ONLY = signalModeNrcOnly(SIGNAL_MODE_REQUEST,
+        GUIDED_MODULATION, FULL_PRIMARY, RR_ALLOW, DEBUG_VIEW_REQUESTED,
+        LABPBR_DEBUG_REQUESTED);
     /** Mirrors native `path_trace_rr_bypass_decision`: whether RR is expected to be skipped. */
     static final boolean GUIDED_RR_BYPASS = guidedRrBypass(GUIDED_MODULATION, FULL_PRIMARY,
         RR_ALLOW, RR_BYPASS_FORCED);
@@ -984,14 +1007,94 @@ final class Dx12PathTracePass {
     /**
      * Whether the native path-trace four-signal RR dispatch is expected to be bypassed for this
      * process. Mirror of {@code redstone_ffx::rayregen::path_trace_rr_bypass_decision}: the
-     * guided-modulation opt-in runs on the raw path signals unless {@code DX12_PT_RR_ALLOW=1},
-     * the full-primary preview keeps RR, and {@code DX12_PT_RR_BYPASS=1} forces raw for any mode.
-     * Display aid only: the native `[rt-denoise] path-trace 4-signal RR bypassed` evidence line
-     * is authoritative for whether RR actually ran.
+     * default guided-modulation-off passthrough and the guided-modulation opt-in both run on the
+     * raw path signals unless {@code DX12_PT_RR_ALLOW=1}, the full-primary preview keeps RR, and
+     * {@code DX12_PT_RR_BYPASS=1} forces raw for any mode. Display aid only: the native
+     * `[rt-denoise] path-trace 4-signal RR bypassed` evidence line is authoritative for whether RR
+     * actually ran.
      */
     static boolean guidedRrBypass(boolean guidedModulation, boolean fullPrimary,
                                   boolean rrAllow, boolean forceBypass) {
-        return forceBypass || (guidedModulation && !fullPrimary && !rrAllow);
+        return forceBypass || (!fullPrimary && !rrAllow);
+    }
+
+    /**
+     * Parse {@code DX12_PT_SIGNAL_MODE}. Unset/blank/auto and nrc/nrc-only/fast request the
+     * NRC-only fast path when eligible; full/all/off/0/false/no and unknown values keep the
+     * previous four-signal work (fail closed). Native mirrors this parser in
+     * {@code redstone_rt::path_trace::path_trace_signal_mode_from_env}.
+     */
+    static int signalModeRequest(String value) {
+        if (value == null) {
+            return SIGNAL_MODE_AUTO;
+        }
+        switch (value.trim().toLowerCase(Locale.ROOT)) {
+            case "":
+            case "auto":
+                return SIGNAL_MODE_AUTO;
+            case "nrc":
+            case "nrc-only":
+            case "nrc_only":
+            case "fast":
+                return SIGNAL_MODE_NRC;
+            case "full":
+            case "all":
+            case "off":
+            case "0":
+            case "false":
+            case "no":
+                return SIGNAL_MODE_FULL;
+            default:
+                return SIGNAL_MODE_FULL;
+        }
+    }
+
+    /** Stable short label for the path signal mode evidence line and tests. */
+    static String signalModeName(int request) {
+        switch (request) {
+            case SIGNAL_MODE_AUTO:
+                return "auto";
+            case SIGNAL_MODE_NRC:
+                return "nrc";
+            case SIGNAL_MODE_FULL:
+                return "full";
+            default:
+                return "full";
+        }
+    }
+
+    /**
+     * Conservative debug-env check shared with the native gate: unset/blank/off-like values are
+     * off, any other value disables NRC-only so a diagnostic request never loses its inputs.
+     */
+    static boolean debugEnvRequested(String value) {
+        if (value == null) {
+            return false;
+        }
+        switch (value.trim().toLowerCase(Locale.ROOT)) {
+            case "":
+            case "0":
+            case "off":
+            case "false":
+            case "no":
+                return false;
+            default:
+                return true;
+        }
+    }
+
+    /**
+     * Effective NRC-only gate. {@code auto}/{@code nrc} enable it only for the default guided
+     * passthrough with no debug probe and no RR-denoised guided-bucket request; {@code full} and
+     * every non-eligible consumer keep the previous four-signal shader work.
+     */
+    static boolean signalModeNrcOnly(int request, boolean guidedModulation,
+                                     boolean fullPrimary, boolean rrAllow,
+                                     boolean debugView, boolean labpbrDebug) {
+        if (request != SIGNAL_MODE_AUTO && request != SIGNAL_MODE_NRC) {
+            return false;
+        }
+        return !guidedModulation && !fullPrimary && !rrAllow && !debugView && !labpbrDebug;
     }
 
     /**
@@ -1360,6 +1463,7 @@ final class Dx12PathTracePass {
     private boolean historyLoggedFirstUse;
     private boolean previewModeLogged;
     private boolean guidedRrNoticeLogged;
+    private boolean signalModeLogged;
     private boolean dedicatedGuideLogged;
     private boolean legacyGuideFallbackLogged;
     private boolean primaryEmissionLogged;
@@ -1880,6 +1984,20 @@ final class Dx12PathTracePass {
                 + " (four-signal path trace; denoised by native AMD RR when guides are ready)");
             System.err.flush();
         }
+        if (!signalModeLogged) {
+            signalModeLogged = true;
+            System.err.println("[rt-path-trace] path signal mode="
+                + (SIGNAL_MODE_NRC_ONLY ? "nrc-only" : "full")
+                + " env=" + SIGNAL_MODE_ENV + " request="
+                + signalModeName(SIGNAL_MODE_REQUEST)
+                + (SIGNAL_MODE_NRC_ONLY
+                    ? " (raw IndirectDiffuse + NRC guides u4/u5 + dedicated guide u6 + emission"
+                        + " u10; direct NEE, first-lobe-specular/water-secondary rays,"
+                        + " IndirectSpecular and RR-guide writes skipped)"
+                    : " (previous four-signal path; explicit full or a consumer/eligibility"
+                        + " guard)"));
+            System.err.flush();
+        }
         if (!previewModeLogged) {
             previewModeLogged = true;
             if (PREVIEW_MODE == MODE_FULL_PRIMARY) {
@@ -2107,6 +2225,7 @@ final class Dx12PathTracePass {
         tonemapMode = -1;
         historyLoggedFirstUse = false;
         previewModeLogged = false;
+        signalModeLogged = false;
         dedicatedGuideLogged = false;
         legacyGuideFallbackLogged = false;
         primaryEmissionLogged = false;

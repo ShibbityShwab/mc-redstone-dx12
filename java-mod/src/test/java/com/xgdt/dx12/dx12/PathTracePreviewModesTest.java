@@ -363,13 +363,16 @@ final class PathTracePreviewModesTest {
     @Test
     void guidedModulationRunsOnRawSignalsAndRrAllowRestoresTheDenoisedBuckets() throws IOException {
         // Native mirror (redstone_ffx::rayregen::path_trace_rr_bypass_decision): the default
-        // process state has modulation off and both RR switches off, so RR runs unchanged.
+        // process state has modulation off and both RR switches off, so the unused 4-signal RR
+        // dispatch is bypassed and the guided passthrough reads raw signals.
         assertFalse(Dx12PathTracePass.RR_ALLOW);
         assertFalse(Dx12PathTracePass.RR_BYPASS_FORCED);
-        assertFalse(Dx12PathTracePass.GUIDED_RR_BYPASS);
+        assertTrue(Dx12PathTracePass.GUIDED_RR_BYPASS);
         assertEquals("DX12_PT_RR_ALLOW", Dx12PathTracePass.RR_ALLOW_ENV);
         assertEquals("DX12_PT_RR_BYPASS", Dx12PathTracePass.RR_BYPASS_ENV);
-        // Guided-modulation opt-in: raw path signals (RR skipped) unless RR_ALLOW is set.
+        // Default passthrough and guided-modulation opt-in both skip RR unless RR_ALLOW is set.
+        assertTrue(Dx12PathTracePass.guidedRrBypass(false, false, false, false));
+        assertFalse(Dx12PathTracePass.guidedRrBypass(false, false, true, false));
         assertTrue(Dx12PathTracePass.guidedRrBypass(true, false, false, false));
         assertFalse(Dx12PathTracePass.guidedRrBypass(true, false, true, false));
         // Full-primary is the radiance preview and keeps RR; the diagnostic bypass wins over all.

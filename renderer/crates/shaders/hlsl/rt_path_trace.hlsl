@@ -168,6 +168,16 @@
 //   u10 PrimaryEmission: RGBA16F, rgb = linear-HDR primary emission (terrain LoadMaterial/LabPBR
 //      or proxy emission, clamped to [0,64]), a = 1 on a covered primary hit, 0 on primary sky.
 //      Never read or written by RR/NRC/FSR4/FG; copied to Java by `dx12RtPathTraceEmissionCopy`.
+//   * NRC-only signal work mode (`DX12_PT_SIGNAL_MODE=auto|nrc`, carried in b2
+//      `LabPbrAtlasFlags.x` bit 16; eligible only when guided modulation, full-primary, debug
+//      views, the LabPBR probe and `DX12_PT_RR_ALLOW` are all off): emit the raw
+//      IndirectDiffuse signal (u1, bit-identical estimator/RNG stream), the path-primary NRC
+//      guide pair (u4/u5), the dedicated preview guide (u6, with legacy guide alphas in u0/u2),
+//      and additive primary emission (u10). Primary NEE/direct shading, first-lobe-specular
+//      continuations, water/glass secondary transport, IndirectSpecular (u3) and RR guide writes
+//      (u7..u9) are skipped because the default guided-passthrough preview and NRC path bridge
+//      have no consumer for them. `full`/`all` and every non-eligible consumer keep the previous
+//      four-signal behavior.
 // ===========================================================================
 
 #ifndef RT_PATH_LIGHT_MAX
@@ -260,8 +270,8 @@ cbuffer PathTraceHitAttributeCounts : register(b1)
 // Root constants b2 (`SetComputeRoot32BitConstants`, four DWORDs). x bit 0 = the t12 LabPBR `_s`
 // sidecar atlas is bound; bit 1 = the t13 LabPBR `_n` sidecar atlas is bound; bit 2 = the t14
 // derived emissive atlas is bound (when set, LabPBR emission is read from its R channel and the
-// sampled `_s` alpha is only a fallback). All bits clear keeps the exact block-average material
-// path (vanilla runtime has zero `_s`/`_n` sidecars).
+// sampled `_s` alpha is only a fallback); bit 16 = NRC-only signal work mode. All bits clear
+// keeps the exact block-average material path (vanilla runtime has zero `_s`/`_n` sidecars).
 cbuffer PathTraceLabPbrFlags : register(b2)
 {
     uint4 LabPbrAtlasFlags;
@@ -901,6 +911,15 @@ void ResolveAtlasAlbedo(HitAttributesSample attributes, float atlasFootprint, in
 uint LabPbrDebugMode()
 {
     return (LabPbrAtlasFlags.x >> RT_PATH_LABPBR_DEBUG_SHIFT) & RT_PATH_LABPBR_DEBUG_MASK;
+}
+
+// NRC-only path-signal mode (`DX12_PT_SIGNAL_MODE=auto|nrc` when eligible; root constant b2
+// bit 16). This is a uniform branch for the whole dispatch: no ABI/layout change and the flag
+// stays clear for the previous full four-signal behavior.
+#define RT_PATH_SIGNAL_MODE_NRC_ONLY_BIT 0x00010000u
+bool NrcOnlySignalMode()
+{
+    return (LabPbrAtlasFlags.x & RT_PATH_SIGNAL_MODE_NRC_ONLY_BIT) != 0u;
 }
 
 // LabPBR atlas selector for the shared explicit-footprint sampler: 0 = t12 `_s`, 1 = t13 `_n`,
@@ -1922,6 +1941,17 @@ void AddDirectPrimary(float3 P, float3 N, float3 V, float roughness, bool includ
     }
 }
 
+// NRC-only diagnostic/fast path: primary NEE/direct shading is unused, but AddDirectPrimary
+// consumes exactly two RNG draws for its sun-cone sample (LocalBlockLight draws none). Advance
+// those two draws without tracing any shadow rays so the subsequent indirect-diffuse lobe choice,
+// direction sample, bounce shading and throughput stay on the exact same RNG stream as the full
+// four-signal path. This preserves the raw IndirectDiffuse estimator bit-for-bit.
+void SkipDirectPrimaryRng(inout uint rng)
+{
+    rng = PcgNext(rng);
+    rng = PcgNext(rng);
+}
+
 // ---------------------------------------------------------------------------
 // P-022b: bounded secondary dielectric transport
 // ---------------------------------------------------------------------------
@@ -2224,6 +2254,7 @@ void PathTraceRayGen()
 
     const bool opaqueHit = opaque.instance != 0u;
     const bool waterHit = wet.instance != 0u;
+    const bool nrcOnly = NrcOnlySignalMode();
     if (!opaqueHit && !waterHit)
     {
         // Primary sky: the same SkyRadiance() the secondary lookups use, in the
@@ -2234,21 +2265,31 @@ void PathTraceRayGen()
         const float firefly = max(PathParams.z, 1.0);
         const float3 sky = min(max(SkyRadiance(primary), 0.0), float3(firefly, firefly, firefly));
         const float4 zero = float4(0.0, 0.0, 0.0, 0.0);
-        OutDirectDiffuse[pix] = float4(sky, 0.0);
+        // NRC-only: DirectDiffuse.rgb has no NRC/emission consumer; keep only zero guide alphas
+        // so the legacy fallback guide still decodes this pixel as sky. Full mode keeps sky.
+        if (nrcOnly)
+            OutDirectDiffuse[pix] = zero;
+        else
+            OutDirectDiffuse[pix] = float4(sky, 0.0);
         OutIndirectDiffuse[pix] = float4(0.0, 0.0, 0.0, RT_PATH_RR_HIT_DISTANCE_MISS);
         OutDirectSpecular[pix] = zero;
-        OutIndirectSpecular[pix] = float4(0.0, 0.0, 0.0, RT_PATH_RR_HIT_DISTANCE_MISS);
+        if (!nrcOnly)
+            OutIndirectSpecular[pix] = float4(0.0, 0.0, 0.0, RT_PATH_RR_HIT_DISTANCE_MISS);
         OutGuideNormal[pix] = zero;
         OutGuideAlbedo[pix] = zero;
         OutPrimaryGuide[pix] = zero;
         OutPrimaryEmission[pix] = zero;
-        // RR does not treat the sky as an uncovered sentinel: use the same neutral guide the
-        // shared G-buffer writes (up normal, roughness 1, white diffuse, F0 0.02).
-        OutRRGuideNormal[pix] = RRGuideNormal(float3(0.0, 1.0, 0.0), 1.0,
-                                              RT_PATH_RR_MATERIAL_OPAQUE);
-        OutRRGuideDiffuse[pix] = float4(1.0, 1.0, 1.0, 1.0);
-        OutRRGuideSpecular[pix] = RRGuideAlbedo(float3(
-            RT_PATH_RR_SKY_SPECULAR_F0, RT_PATH_RR_SKY_SPECULAR_F0, RT_PATH_RR_SKY_SPECULAR_F0));
+        if (!nrcOnly)
+        {
+            // RR does not treat the sky as an uncovered sentinel: use the same neutral guide the
+            // shared G-buffer writes (up normal, roughness 1, white diffuse, F0 0.02).
+            OutRRGuideNormal[pix] = RRGuideNormal(float3(0.0, 1.0, 0.0), 1.0,
+                                                  RT_PATH_RR_MATERIAL_OPAQUE);
+            OutRRGuideDiffuse[pix] = float4(1.0, 1.0, 1.0, 1.0);
+            OutRRGuideSpecular[pix] = RRGuideAlbedo(float3(
+                RT_PATH_RR_SKY_SPECULAR_F0, RT_PATH_RR_SKY_SPECULAR_F0,
+                RT_PATH_RR_SKY_SPECULAR_F0));
+        }
         return;
     }
     const bool useWater = waterHit && (!opaqueHit || wet.t < opaque.t);
@@ -2309,6 +2350,13 @@ void PathTraceRayGen()
         primaryDiffuseAlbedo = float3(1.0 - F, 1.0 - F, 1.0 - F);
         primarySpecularF0 = F;
         primarySpecularF0RGB = float3(F, F, F);
+        // NRC-only: primary water/glass/ice reflection and transmission rays only feed the
+        // direct-specular/direct-diffuse buckets (RR bypassed, guided modulation off) and are not
+        // part of the raw IndirectDiffuse signal (this slice writes zero for dielectric primary).
+        // Skip both secondary transport blocks; the shared water-exit writes below keep the NRC
+        // guides, dedicated preview guide, legacy guide alphas and emission covered-alpha marker.
+        if (!nrcOnly)
+        {
         // Reflection ray into both TLAS families. The class roughness perturbs the mirror
         // direction with a GGX half-vector (water is nearly a mirror; ice is noticeably rough).
         // A nearer WaterScene hit resolves one secondary dielectric event; an opaque hit keeps
@@ -2480,6 +2528,7 @@ void PathTraceRayGen()
                 directDiffuse += radiance;
             }
         }
+        }
 
         float waterGuideLow;
         float waterGuideHigh;
@@ -2488,19 +2537,24 @@ void PathTraceRayGen()
         OutDirectDiffuse[pix] = float4(min(max(directDiffuse, 0.0), float3(64.0, 64.0, 64.0)), waterGuideLow);
         OutDirectSpecular[pix] = float4(min(max(directSpecular, 0.0), float3(64.0, 64.0, 64.0)), waterGuideHigh);
         OutIndirectDiffuse[pix] = float4(0.0, 0.0, 0.0, RT_PATH_RR_HIT_DISTANCE_MISS);
-        OutIndirectSpecular[pix] = float4(0.0, 0.0, 0.0, RT_PATH_RR_HIT_DISTANCE_MISS);
+        if (!nrcOnly)
+            OutIndirectSpecular[pix] = float4(0.0, 0.0, 0.0, RT_PATH_RR_HIT_DISTANCE_MISS);
         // Dielectric primary guide: the interface normal; the diffuse-side (1-F) interface
         // reflectance and optical-class roughness stand in for the diffuse albedo/roughness the
         // NRC input expects (water's indirect signal is zero in this slice).
         OutGuideNormal[pix] = float4(N, 1.0);
         OutGuideAlbedo[pix] = float4(saturate(primaryDiffuseAlbedo), saturate(optics.roughness));
-        // Path-primary RR guides for the dielectric entry: the interface normal/roughness, the
-        // (1-F) diffuse-side and F specular-side first-interface reflectance in sqrt encoding.
-        OutRRGuideNormal[pix] = RRGuideNormal(N, optics.roughness, RT_PATH_RR_MATERIAL_WATER);
-        OutRRGuideDiffuse[pix] = RRGuideAlbedo(primaryDiffuseAlbedo);
-        // Full RGB specular guide: the dielectric entry Fresnel F is neutral (replicated), so
-        // this is the same texel as the old scalar form for water/glass/ice.
-        OutRRGuideSpecular[pix] = RRGuideAlbedo(primarySpecularF0RGB);
+        if (!nrcOnly)
+        {
+            // Path-primary RR guides for the dielectric entry: the interface normal/roughness,
+            // the (1-F) diffuse-side and F specular-side first-interface reflectance in sqrt
+            // encoding.
+            OutRRGuideNormal[pix] = RRGuideNormal(N, optics.roughness, RT_PATH_RR_MATERIAL_WATER);
+            OutRRGuideDiffuse[pix] = RRGuideAlbedo(primaryDiffuseAlbedo);
+            // Full RGB specular guide: the dielectric entry Fresnel F is neutral (replicated), so
+            // this is the same texel as the old scalar form for water/glass/ice.
+            OutRRGuideSpecular[pix] = RRGuideAlbedo(primarySpecularF0RGB);
+        }
         // The entry interface itself is not emissive; reflected/transmitted secondary emission
         // remains part of the RR signals above and is not primary emission.
         OutPrimaryEmission[pix] = float4(0.0, 0.0, 0.0, 1.0);
@@ -2571,10 +2625,20 @@ void PathTraceRayGen()
     const float3 primaryEmission = min(max(emission, 0.0),
         float3(RT_PATH_PRIMARY_EMISSION_MAX, RT_PATH_PRIMARY_EMISSION_MAX,
                RT_PATH_PRIMARY_EMISSION_MAX));
-    AddDirectPrimary(P, N, -primary, roughness, true, surfaceFootprint, rng,
-                     directDiffuse, directSpecular);
-    directDiffuse *= primaryAttenuation;
-    directSpecular *= primaryAttenuation;
+    if (nrcOnly)
+    {
+        // DirectDiffuse/DirectSpecular are not read by NRC, the default passthrough preview or
+        // emission. Skip the primary sun/local shadow rays and direct BRDF work while consuming
+        // the same two RNG draws so the indirect estimator below is unchanged.
+        SkipDirectPrimaryRng(rng);
+    }
+    else
+    {
+        AddDirectPrimary(P, N, -primary, roughness, true, surfaceFootprint, rng,
+                         directDiffuse, directSpecular);
+        directDiffuse *= primaryAttenuation;
+        directSpecular *= primaryAttenuation;
+    }
 
     float3 indirectDiffuse = float3(0.0, 0.0, 0.0);
     float3 indirectSpecular = float3(0.0, 0.0, 0.0);
@@ -2596,6 +2660,13 @@ void PathTraceRayGen()
         const bool chooseSpecular = (Rand(rng) < pSpec);
         const int lobe = chooseSpecular ? 1 : 0;
         if (bounce == 0) firstLobe = lobe;
+        if (bounce == 0 && nrcOnly && chooseSpecular)
+        {
+            // Bounce-0 lobe probability is kept exactly. A specular-first path contributes only
+            // to IndirectSpecular, which has no consumer in NRC-only mode, so stop before its GGX
+            // sample/continuation. Diffuse-first paths keep the identical RNG stream and work.
+            break;
+        }
 
         float3 L;
         if (chooseSpecular)
@@ -2704,21 +2775,37 @@ void PathTraceRayGen()
     EncodePrimaryGuide(primaryDiffuseAlbedo, primarySpecularF0, guideLow, guideHigh);
     WritePrimaryGuide(pix, primaryDiffuseAlbedo, primarySpecularF0);
     OutPrimaryEmission[pix] = float4(primaryEmission, 1.0);
-    OutDirectDiffuse[pix] = float4(directDiffuse, guideLow);
-    OutIndirectDiffuse[pix] = float4(indirectDiffuse, firstContinuationDistance);
-    OutDirectSpecular[pix] = float4(directSpecular, guideHigh);
-    OutIndirectSpecular[pix] = float4(indirectSpecular, firstContinuationDistance);
+    if (nrcOnly)
+    {
+        // Only the raw IndirectDiffuse signal and the NRC/emission guides have default
+        // passthrough consumers. Write deterministic zero direct RGB with the legacy guide
+        // alphas (fallback when the dedicated u6 copy is unavailable) and skip the unused
+        // IndirectSpecular and RR-guide (u7..u9) writes entirely.
+        OutDirectDiffuse[pix] = float4(0.0, 0.0, 0.0, guideLow);
+        OutIndirectDiffuse[pix] = float4(indirectDiffuse, firstContinuationDistance);
+        OutDirectSpecular[pix] = float4(0.0, 0.0, 0.0, guideHigh);
+    }
+    else
+    {
+        OutDirectDiffuse[pix] = float4(directDiffuse, guideLow);
+        OutIndirectDiffuse[pix] = float4(indirectDiffuse, firstContinuationDistance);
+        OutDirectSpecular[pix] = float4(directSpecular, guideHigh);
+        OutIndirectSpecular[pix] = float4(indirectSpecular, firstContinuationDistance);
+    }
     OutGuideNormal[pix] = float4(primaryGuideNormal, 1.0);
     OutGuideAlbedo[pix] = float4(saturate(primaryGuideAlbedo), saturate(primaryGuideRoughness));
-    // Path-primary RR guides (u7..u9): resolved shading normal/roughness/material type and
-    // sqrt-encoded first-bounce diffuse/specular reflectance. The four RR signals above remain
-    // albedo-free; these are separate outputs consumed by RR's guide descriptors (`u9` is also
-    // copied to the preview as the full RGB F0 guide). `u9` carries the full coloured F0 so
-    // gold/copper LabPBR metal keeps its tint in the RR specular guide and the preview.
-    OutRRGuideNormal[pix] = RRGuideNormal(primaryGuideNormal, primaryGuideRoughness,
-                                          primaryGuideMaterialType);
-    OutRRGuideDiffuse[pix] = RRGuideAlbedo(primaryGuideAlbedo);
-    OutRRGuideSpecular[pix] = RRGuideAlbedo(primarySpecularF0RGB);
+    if (!nrcOnly)
+    {
+        // Path-primary RR guides (u7..u9): resolved shading normal/roughness/material type and
+        // sqrt-encoded first-bounce diffuse/specular reflectance. The four RR signals above remain
+        // albedo-free; these are separate outputs consumed by RR's guide descriptors (`u9` is
+        // also copied to the preview as the full RGB F0 guide). `u9` carries the full coloured F0
+        // so gold/copper LabPBR metal keeps its tint in the RR specular guide and the preview.
+        OutRRGuideNormal[pix] = RRGuideNormal(primaryGuideNormal, primaryGuideRoughness,
+                                              primaryGuideMaterialType);
+        OutRRGuideDiffuse[pix] = RRGuideAlbedo(primaryGuideAlbedo);
+        OutRRGuideSpecular[pix] = RRGuideAlbedo(primarySpecularF0RGB);
+    }
 }
 
 [shader("closesthit")]

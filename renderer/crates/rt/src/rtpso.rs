@@ -258,6 +258,10 @@ pub const PATH_TRACE_LABPBR_FLAG_EMISSIVE: u32 = 4;
 pub const PATH_TRACE_LABPBR_DEBUG_SHIFT: u32 = 8;
 /// Mask of the raw `_s` sample probe mode in `LabPbrAtlasFlags.x`.
 pub const PATH_TRACE_LABPBR_DEBUG_MASK: u32 = 0xFF;
+/// `LabPbrAtlasFlags.x` bit 16: the raygen runs the NRC-only signal work mode (raw
+/// `IndirectDiffuse` + NRC guides `u4`/`u5` + dedicated guide `u6` + emission `u10` only). Bit 16
+/// was reserved before this flag; no root-constant, texture, buffer, or ABI layout changes.
+pub const PATH_TRACE_LABPBR_FLAG_NRC_ONLY_SIGNAL: u32 = 1 << 16;
 /// Probe off: default emission path, byte-for-byte unchanged.
 pub const PATH_TRACE_LABPBR_DEBUG_NONE: u32 = 0;
 /// Probe writes the raw `_s` sample RGB into the primary emission channel.
@@ -1598,6 +1602,10 @@ pub struct PathTracePipeline {
     /// Opt-in raw `_s` sample probe mode (`DX12_PT_LABPBR_DEBUG`, 0 = off). Packed into
     /// `LabPbrAtlasFlags.x` bits 8..15 by [`Self::labpbr_flags`]; never changes default shading.
     labpbr_debug_mode: u32,
+    /// True when `state.rs` selected the NRC-only signal work mode for the default passthrough
+    /// (`DX12_PT_SIGNAL_MODE=auto|nrc`, with guided modulation/full-primary/debug views/RR_ALLOW
+    /// off). Packed into `LabPbrAtlasFlags.x` bit 16 by [`Self::labpbr_flags`].
+    signal_mode_nrc_only: bool,
     /// NRC path-primary guide textures (`u4` normal+a, `u5` albedo+roughness), RGBA16F at the
     /// path-trace render size. Persist across frames and are rewritten by every `PathTraceRayGen`
     /// dispatch; recreated only on a render-size change. Kept alive across the three descriptor
@@ -1716,6 +1724,7 @@ impl PathTracePipeline {
             labpbr_emissive_upload: None,
             labpbr_generation: 0,
             labpbr_debug_mode: PATH_TRACE_LABPBR_DEBUG_NONE,
+            signal_mode_nrc_only: false,
             guide_normal: None,
             guide_albedo: None,
             guide_primary: None,
@@ -1991,7 +2000,7 @@ impl PathTracePipeline {
 
     /// `LabPbrAtlasFlags.x` root-constant bits: bit 0 = `t12` `_s` bound, bit 1 = `t13` `_n`
     /// bound, bit 2 = `t14` emissive atlas bound, bits 8..15 = opt-in raw sample probe mode
-    /// (0 = off).
+    /// (0 = off), bit 16 = NRC-only signal work mode.
     pub fn labpbr_flags(&self) -> u32 {
         let mut flags = 0u32;
         if self.labpbr_specular.is_some() {
@@ -2003,6 +2012,9 @@ impl PathTracePipeline {
         if self.labpbr_emissive.is_some() {
             flags |= PATH_TRACE_LABPBR_FLAG_EMISSIVE;
         }
+        if self.signal_mode_nrc_only {
+            flags |= PATH_TRACE_LABPBR_FLAG_NRC_ONLY_SIGNAL;
+        }
         labpbr_flags_with_debug(flags, self.labpbr_debug_mode)
     }
 
@@ -2010,6 +2022,13 @@ impl PathTracePipeline {
     /// the shader's emission path unchanged; 1/2/3 select RGB / alpha / green replication.
     pub fn set_labpbr_debug_mode(&mut self, mode: u32) {
         self.labpbr_debug_mode = mode & PATH_TRACE_LABPBR_DEBUG_MASK;
+    }
+
+    /// Select the NRC-only signal work mode (packed into `LabPbrAtlasFlags.x` bit 16). The caller
+    /// (`state.rs`) is responsible for the safe-passthrough eligibility decision; false keeps the
+    /// previous four-signal shader behavior.
+    pub fn set_signal_mode_nrc_only(&mut self, enabled: bool) {
+        self.signal_mode_nrc_only = enabled;
     }
 
     /// Create one linear RGBA8_UNORM texture, upload `pixels` into it through an UPLOAD buffer

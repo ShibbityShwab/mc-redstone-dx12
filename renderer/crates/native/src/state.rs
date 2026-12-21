@@ -829,6 +829,11 @@ static LABPBR_DEBUG_PROBE_LOGGED: AtomicBool = AtomicBool::new(false);
 /// `redstone_ffx::rayregen::path_trace_rr_bypass_decision`).
 static PATH_TRACE_RR_BYPASS_LOGGED: AtomicBool = AtomicBool::new(false);
 
+/// One-shot evidence line for the selected path-trace signal work mode
+/// (`DX12_PT_SIGNAL_MODE=auto|nrc|full`; NRC-only and full both describe the same b2 flag the
+/// shader reads).
+static PATH_TRACE_SIGNAL_MODE_LOGGED: AtomicBool = AtomicBool::new(false);
+
 /// Capability line returned before a device exists (the oracle printed the same zeros from an
 /// empty `gCtx`, `native/src/dx12_device.cpp:1448-1460`).
 pub(crate) const ZERO_CAPABILITIES: &str =
@@ -4511,6 +4516,18 @@ impl Bridge {
             std::env::var("DX12_PT_LABPBR_DEBUG").ok().as_deref(),
         );
         pipeline.set_labpbr_debug_mode(labpbr_debug_mode);
+        let signal_mode = redstone_rt::path_trace::path_trace_signal_mode_from_env();
+        pipeline.set_signal_mode_nrc_only(signal_mode.is_nrc_only());
+        if !PATH_TRACE_SIGNAL_MODE_LOGGED.swap(true, Ordering::Relaxed) {
+            evidence(format!(
+                "[rt-path-trace] path signal mode={} env={} (auto|nrc enable nrc-only only when \
+                 guided modulation, full-primary, debug views, DX12_PT_LABPBR_DEBUG and \
+                 DX12_PT_RR_ALLOW are all off; full/all and every consumer request keep all four \
+                 RR signals + RR guide writes)",
+                signal_mode.label(),
+                redstone_rt::path_trace::PATH_TRACE_SIGNAL_MODE_ENV,
+            ));
+        }
         if labpbr_debug_mode != 0 && !LABPBR_DEBUG_PROBE_LOGGED.swap(true, Ordering::Relaxed) {
             evidence(format!(
                 "[rt-path-trace] LabPBR raw `_s` sample probe active: env=DX12_PT_LABPBR_DEBUG \

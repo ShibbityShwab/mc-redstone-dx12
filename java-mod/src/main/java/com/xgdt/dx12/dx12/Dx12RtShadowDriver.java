@@ -1689,6 +1689,11 @@ public final class Dx12RtShadowDriver {
      * writes the RR-owned guides (u7..u9), selected by {@code state.rs}/{@code rtpso.rs} in place
      * of the raster G-buffer guide views, and a dedicated linear-HDR primary-emission channel
      * (u10) copied via {@code dx12RtPathTraceEmissionCopy} for the additive preview term.
+     * With guided modulation/full-primary/debug views/RR_ALLOW off, {@code DX12_PT_SIGNAL_MODE}
+     * (auto/nrc) selects the default-safe NRC-only signal work mode in the native raygen: raw
+     * IndirectDiffuse, NRC guides u4/u5, preview guide u6 and emission u10 are kept, while primary
+     * NEE/direct buckets/first-lobe-specular and water-secondary rays, IndirectSpecular and RR
+     * guide writes are skipped. {@code full}/{@code all} restores the previous four-signal work.
      */
     private boolean tryPathTrace(long ctx, Dx12GpuTexture color, int colorWidth, int colorHeight,
                                  int slot, Minecraft minecraft,

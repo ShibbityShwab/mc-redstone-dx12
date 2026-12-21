@@ -29,6 +29,7 @@
 
 #![allow(unsafe_code)] // DXR-only COM calls; each unsafe block carries a SAFETY note.
 
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use redstone_diag::{counter, evidence};
@@ -72,6 +73,123 @@ use crate::stats::RGBA16F_ORDINAL;
 
 /// Number of RGBA16F output targets (direct/indirect diffuse, direct/indirect specular).
 pub const PATH_TRACE_OUTPUTS: usize = 4;
+/// Environment selector for the path-trace signal work mode. Unset/`auto` and `nrc` enable the
+/// NRC-only fast path only under the safe passthrough conditions below; `full`/`all` keep the
+/// previous four-signal shader work; unknown values fail closed to full. The preview is also
+/// gated by the Java `DX12_PT_SIGNAL_MODE` constants and the native evidence line.
+pub const PATH_TRACE_SIGNAL_MODE_ENV: &str = "DX12_PT_SIGNAL_MODE";
+/// Effective work mode of the path-trace raygen for this process.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PathTraceSignalMode {
+    /// Previous behavior: trace/sample/write all four RR signals and the RR guide trio.
+    Full,
+    /// NRC-only passthrough fast path: emit raw `IndirectDiffuse`, path-primary guides `u4`/`u5`,
+    /// dedicated preview guide `u6` plus legacy guide alphas, and additive emission `u10`; skip
+    /// primary NEE, direct buckets, first-lobe-specular continuations, water/glass secondary
+    /// transport, `IndirectSpecular` and RR-guide writes.
+    NrcOnly,
+}
+
+impl PathTraceSignalMode {
+    /// True when the raygen should skip work with no NRC/emission consumer.
+    pub const fn is_nrc_only(self) -> bool {
+        matches!(self, Self::NrcOnly)
+    }
+
+    /// Stable short name used by the native evidence line and tests.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Full => "full",
+            Self::NrcOnly => "nrc-only",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SignalModeRequest {
+    Auto,
+    Nrc,
+    Full,
+}
+
+fn signal_mode_request(value: Option<&str>) -> SignalModeRequest {
+    let Some(value) = value else {
+        return SignalModeRequest::Auto;
+    };
+    match value.trim().to_ascii_lowercase().as_str() {
+        "" | "auto" => SignalModeRequest::Auto,
+        "nrc" | "nrc-only" | "nrc_only" | "fast" => SignalModeRequest::Nrc,
+        "full" | "all" | "off" | "0" | "false" | "no" => SignalModeRequest::Full,
+        // Unknown values fail closed to the previous full four-signal behavior.
+        _ => SignalModeRequest::Full,
+    }
+}
+
+fn preview_env_flag(value: Option<&str>) -> bool {
+    matches!(
+        value.map(|v| v.trim().to_ascii_lowercase()).as_deref(),
+        Some("1" | "on" | "true" | "yes")
+    )
+}
+
+/// Conservative debug-env check shared with the Java preview gate: unset/blank/off-like values
+/// are off; every other value disables the NRC-only fast path so a diagnostic request never
+/// silently loses its inputs. (The debug view parsers themselves still treat unknown values as
+/// off, which only makes this gate stricter.)
+fn debug_env_requested(value: Option<&str>) -> bool {
+    match value.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
+        None | Some("" | "0" | "off" | "false" | "no") => false,
+        Some(_) => true,
+    }
+}
+
+/// Pure decision function for the path-trace signal work mode.
+///
+/// NRC-only is eligible only for the default passthrough consumer: guided modulation off,
+/// full-primary off, RR-denoised guided buckets not requested (`DX12_PT_RR_ALLOW` unset), no
+/// material/emission debug view and no LabPBR raw-sample probe. Any of those consumers keeps
+/// the previous full four-signal work. An explicit `full`/`all`/off-like request always keeps
+/// full work; `auto` and `nrc` both enable NRC-only only when eligible.
+pub fn path_trace_signal_mode_decision(
+    request: Option<&str>,
+    guided_modulation: bool,
+    full_primary: bool,
+    rr_allow: bool,
+    debug_view: bool,
+    labpbr_debug: bool,
+) -> PathTraceSignalMode {
+    if signal_mode_request(request) == SignalModeRequest::Full {
+        return PathTraceSignalMode::Full;
+    }
+    if guided_modulation || full_primary || rr_allow || debug_view || labpbr_debug {
+        return PathTraceSignalMode::Full;
+    }
+    PathTraceSignalMode::NrcOnly
+}
+
+/// Process-cached effective signal mode from the same environment switches the Java preview
+/// reads once at class initialization. Native reads it before the path-trace dispatch so the
+/// b2 flag and the Java log always describe the same process-wide mode.
+pub fn path_trace_signal_mode_from_env() -> PathTraceSignalMode {
+    static CACHED: OnceLock<PathTraceSignalMode> = OnceLock::new();
+    *CACHED.get_or_init(|| {
+        let request = std::env::var(PATH_TRACE_SIGNAL_MODE_ENV).ok();
+        let flag = |name: &str| preview_env_flag(std::env::var(name).ok().as_deref());
+        let debug_view =
+            debug_env_requested(std::env::var("DX12_PT_MATERIAL_DEBUG").ok().as_deref())
+                || debug_env_requested(std::env::var("DX12_PT_EMISSION_DEBUG").ok().as_deref());
+        let labpbr_debug =
+            debug_env_requested(std::env::var("DX12_PT_LABPBR_DEBUG").ok().as_deref());
+        path_trace_signal_mode_decision(
+            request.as_deref(),
+            flag("DX12_PT_GUIDED_MODULATION"),
+            flag("DX12_PT_FULL_PRIMARY"),
+            flag("DX12_PT_RR_ALLOW"),
+            debug_view,
+            labpbr_debug,
+        )
+    })
+}
 /// Bytes of one `PathTraceConstants` float4.
 pub const CONSTANT_FLOAT4_FLOATS: usize = 4;
 /// Number of float4 rows in `PathTraceConstants`.
@@ -6137,6 +6255,250 @@ mod tests {
             assert!(
                 native_state.contains(token),
                 "native state missing LabPBR emissive-atlas token: {token}"
+            );
+        }
+    }
+
+    #[test]
+    fn nrc_only_signal_mode_is_default_safe_and_explicitly_opt_out() {
+        use PathTraceSignalMode::{Full, NrcOnly};
+
+        // Default (unset) and explicit auto/nrc enable the fast path only for the default
+        // guided-passthrough consumer.
+        for request in [
+            None,
+            Some(""),
+            Some("auto"),
+            Some(" AUTO "),
+            Some("nrc"),
+            Some("nrc-only"),
+            Some(" NRC_ONLY "),
+            Some("fast"),
+        ] {
+            assert_eq!(
+                path_trace_signal_mode_decision(request, false, false, false, false, false),
+                NrcOnly,
+                "default-safe NRC-only request: {request:?}"
+            );
+        }
+        // Explicit full/all/off-like and unknown requests keep the previous four-signal behavior
+        // even when the passthrough would otherwise be eligible.
+        for request in [
+            Some("full"),
+            Some(" ALL "),
+            Some("off"),
+            Some("0"),
+            Some("false"),
+            Some("no"),
+            Some("unexpected"),
+        ] {
+            assert_eq!(
+                path_trace_signal_mode_decision(request, false, false, false, false, false),
+                Full,
+                "opt-out/unknown request must keep full work: {request:?}"
+            );
+        }
+        // Every displayed/diagnostic consumer keeps the full four-signal shader path.
+        for (guided, full_primary, rr_allow, debug, labpbr_debug) in [
+            (true, false, false, false, false),
+            (false, true, false, false, false),
+            (false, false, true, false, false),
+            (false, false, false, true, false),
+            (false, false, false, false, true),
+        ] {
+            assert_eq!(
+                path_trace_signal_mode_decision(
+                    Some("nrc"),
+                    guided,
+                    full_primary,
+                    rr_allow,
+                    debug,
+                    labpbr_debug,
+                ),
+                Full,
+                "consumer guard must fall back to full: \
+                 guided={guided} full={full_primary} rr_allow={rr_allow} debug={debug} \
+                 labpbr_debug={labpbr_debug}"
+            );
+        }
+        assert_eq!(PATH_TRACE_SIGNAL_MODE_ENV, "DX12_PT_SIGNAL_MODE");
+        assert_eq!(Full.label(), "full");
+        assert_eq!(NrcOnly.label(), "nrc-only");
+        assert!(!Full.is_nrc_only());
+        assert!(NrcOnly.is_nrc_only());
+    }
+
+    #[test]
+    fn nrc_only_shader_preserves_indirect_guides_emission_and_rng_stream() {
+        let shader =
+            redstone_shaders::source(redstone_shaders::ShaderId::RtPathTrace).replace("\r\n", "\n");
+        for token in [
+            "#define RT_PATH_SIGNAL_MODE_NRC_ONLY_BIT 0x00010000u",
+            "bool NrcOnlySignalMode()",
+            "return (LabPbrAtlasFlags.x & RT_PATH_SIGNAL_MODE_NRC_ONLY_BIT) != 0u;",
+            "const bool nrcOnly = NrcOnlySignalMode();",
+            // Primary direct work is skipped but the two RNG draws are preserved exactly.
+            "void SkipDirectPrimaryRng(inout uint rng)",
+            "SkipDirectPrimaryRng(rng);",
+            "AddDirectPrimary(P, N, -primary, roughness, true, surfaceFootprint, rng,",
+            // The lobe choice is preserved; specular-first (IndirectSpecular-only) paths stop.
+            "const bool chooseSpecular = (Rand(rng) < pSpec);",
+            "if (bounce == 0 && nrcOnly && chooseSpecular)",
+            // Raw IndirectDiffuse remains the full-estimator write for diffuse-first paths.
+            "OutIndirectDiffuse[pix] = float4(indirectDiffuse, firstContinuationDistance);",
+            // NRC pair, dedicated guide/legacy alphas and emission remain on every covered path.
+            "OutGuideNormal[pix] = float4(primaryGuideNormal, 1.0);",
+            "OutGuideAlbedo[pix] = float4(saturate(primaryGuideAlbedo), saturate(primaryGuideRoughness));",
+            "OutGuideNormal[pix] = float4(N, 1.0);",
+            "OutGuideAlbedo[pix] = float4(saturate(primaryDiffuseAlbedo), saturate(optics.roughness));",
+            "OutPrimaryEmission[pix] = float4(primaryEmission, 1.0);",
+            "OutPrimaryEmission[pix] = float4(0.0, 0.0, 0.0, 1.0);",
+            // NRC-only direct RGB is zero with guide alphas kept for the u6-copy fallback.
+            "OutDirectDiffuse[pix] = float4(0.0, 0.0, 0.0, guideLow);",
+            "OutDirectSpecular[pix] = float4(0.0, 0.0, 0.0, guideHigh);",
+            // Previous full four-signal writes stay intact behind the mode branch.
+            "OutDirectDiffuse[pix] = float4(directDiffuse, guideLow);",
+            "OutDirectSpecular[pix] = float4(directSpecular, guideHigh);",
+            "OutIndirectSpecular[pix] = float4(indirectSpecular, firstContinuationDistance);",
+        ] {
+            assert!(
+                shader.contains(token),
+                "path shader missing NRC-only signal-mode token: {token}"
+            );
+        }
+        // Exactly two PCG advances replace AddDirectPrimary's two sun-sample draws; the skipped
+        // primary NEE must not accidentally consume a different number of random values.
+        let skip_fn_start = shader
+            .find("void SkipDirectPrimaryRng(inout uint rng)")
+            .expect("SkipDirectPrimaryRng definition");
+        let skip_fn_body = &shader[skip_fn_start..];
+        let skip_fn_end = skip_fn_body
+            .find("\n}\n")
+            .expect("SkipDirectPrimaryRng end");
+        assert_eq!(
+            skip_fn_body[..skip_fn_end]
+                .matches("rng = PcgNext(rng);")
+                .count(),
+            2,
+            "skipped primary NEE must advance the RNG exactly two draws"
+        );
+        // The skipped water/glass primary transport is gated before either reflection or
+        // refraction-secondary ray block; the shared water-exit writes still emit guides/emission.
+        let water_nrc_skip = shader
+            .find("// NRC-only: primary water/glass/ice reflection and transmission rays only feed")
+            .expect("NRC-only dielectric transport guard");
+        let water_reflection = shader
+            .find("float3 R = reflect(primary, N);")
+            .expect("full dielectric reflection block");
+        assert!(
+            water_nrc_skip < water_reflection,
+            "NRC-only dielectric transport guard must precede secondary transport"
+        );
+        // Skipped outputs/writes stay inside mode guards: RR guide writes and IndirectSpecular
+        // write are present for full mode but gated off for NRC-only.
+        for prefix in [
+            "OutRRGuideNormal[pix] =",
+            "OutRRGuideDiffuse[pix] =",
+            "OutRRGuideSpecular[pix] =",
+        ] {
+            assert_eq!(
+                shader
+                    .lines()
+                    .filter(|line| line.trim_start().starts_with(prefix))
+                    .count(),
+                3,
+                "full-mode sky/water/opaque RR guide writes must remain: {prefix}"
+            );
+        }
+        assert!(
+            shader.matches("if (!nrcOnly)").count() >= 3,
+            "sky RR guides, opaque RR guides and NRC-only skip branches must remain guarded"
+        );
+        let bottom_nrc = shader
+            .find("OutDirectDiffuse[pix] = float4(0.0, 0.0, 0.0, guideLow);")
+            .expect("NRC-only opaque signal write");
+        let bottom_full = shader
+            .find("OutDirectDiffuse[pix] = float4(directDiffuse, guideLow);")
+            .expect("full opaque direct write");
+        assert!(
+            bottom_nrc < bottom_full,
+            "NRC-only write branch must precede the unchanged full write branch"
+        );
+    }
+
+    #[test]
+    fn nrc_only_mode_is_wired_across_shader_native_java_and_b2_flag() {
+        use crate::rtpso::{
+            PATH_TRACE_LABPBR_DEBUG_MASK, PATH_TRACE_LABPBR_DEBUG_SHIFT,
+            PATH_TRACE_LABPBR_FLAG_EMISSIVE, PATH_TRACE_LABPBR_FLAG_NORMAL,
+            PATH_TRACE_LABPBR_FLAG_NRC_ONLY_SIGNAL, PATH_TRACE_LABPBR_FLAG_SPECULAR,
+        };
+        let rtpso_source = include_str!("rtpso.rs");
+        for token in [
+            "pub const PATH_TRACE_LABPBR_FLAG_NRC_ONLY_SIGNAL: u32 = 1 << 16;",
+            "signal_mode_nrc_only: bool,",
+            "signal_mode_nrc_only: false,",
+            "if self.signal_mode_nrc_only {",
+            "flags |= PATH_TRACE_LABPBR_FLAG_NRC_ONLY_SIGNAL;",
+            "pub fn set_signal_mode_nrc_only(&mut self, enabled: bool)",
+            "self.signal_mode_nrc_only = enabled;",
+        ] {
+            assert!(
+                rtpso_source.contains(token),
+                "rtpso missing NRC-only b2 flag wiring token: {token}"
+            );
+        }
+        assert_eq!(PATH_TRACE_LABPBR_FLAG_NRC_ONLY_SIGNAL, 0x0001_0000);
+        // The new flag must not overlap the LabPBR bound/debug bits it shares in b2.x.
+        assert_eq!(
+            PATH_TRACE_LABPBR_FLAG_NRC_ONLY_SIGNAL
+                & (PATH_TRACE_LABPBR_FLAG_SPECULAR
+                    | PATH_TRACE_LABPBR_FLAG_NORMAL
+                    | PATH_TRACE_LABPBR_FLAG_EMISSIVE
+                    | (PATH_TRACE_LABPBR_DEBUG_MASK << PATH_TRACE_LABPBR_DEBUG_SHIFT)),
+            0
+        );
+        let native_state = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../native/src/state.rs"
+        ))
+        .expect("read the Rust native state");
+        for token in [
+            "static PATH_TRACE_SIGNAL_MODE_LOGGED: AtomicBool = AtomicBool::new(false);",
+            "let signal_mode = redstone_rt::path_trace::path_trace_signal_mode_from_env();",
+            "pipeline.set_signal_mode_nrc_only(signal_mode.is_nrc_only());",
+            "[rt-path-trace] path signal mode={} env={}",
+            "signal_mode.label(),",
+            "redstone_rt::path_trace::PATH_TRACE_SIGNAL_MODE_ENV,",
+        ] {
+            assert!(
+                native_state.contains(token),
+                "native state missing NRC-only signal-mode wiring token: {token}"
+            );
+        }
+        let java_pass = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../java-mod/src/main/java/com/xgdt/dx12/dx12/Dx12PathTracePass.java"
+        ))
+        .expect("read Dx12PathTracePass.java");
+        for token in [
+            "static final String SIGNAL_MODE_ENV = \"DX12_PT_SIGNAL_MODE\";",
+            "static final String LABPBR_DEBUG_ENV = \"DX12_PT_LABPBR_DEBUG\";",
+            "static final int SIGNAL_MODE_REQUEST = signalModeRequest(System.getenv(SIGNAL_MODE_ENV));",
+            "static final boolean SIGNAL_MODE_NRC_ONLY = signalModeNrcOnly(SIGNAL_MODE_REQUEST,",
+            "case \"nrc\":",
+            "case \"full\":",
+            "case \"all\":",
+            "return !guidedModulation && !fullPrimary && !rrAllow && !debugView && !labpbrDebug;",
+            "[rt-path-trace] path signal mode=",
+            "(SIGNAL_MODE_NRC_ONLY ? \"nrc-only\" : \"full\")",
+            "explicit full or a consumer/eligibility",
+            "return forceBypass || (!fullPrimary && !rrAllow);",
+            "signalModeLogged = false;",
+        ] {
+            assert!(
+                java_pass.contains(token),
+                "Dx12PathTracePass missing NRC-only signal-mode wiring token: {token}"
             );
         }
     }
