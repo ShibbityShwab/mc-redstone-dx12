@@ -441,6 +441,25 @@ exit; the file has been re-aligned after this launch.
   steady FG at t≈37.4 s: rendered1259/presented2234, uplift **1.77×**, prepareOk1259/1259,
   guard released, HUD failures0. Test packs removed, resourcePacks[], clouds true/128,
   configs aligned; vanilla startup atlas sprites1332 flags0 size2048.
+
+## Round 16 addendum (goal round 15 continuation)
+
+- **Full 29-shot relocated calibrated-pack showcase completed → viable owner-review
+  candidate.** Pack `RedstonePBR-1.0.0-em1_32-relocated.zip` (`6cff2716…`) installed alone,
+  default emission1.0, cloud-pinned all-on vs `pinned-20261221` control. Both arms **29/29
+  capture OK, warnings[]**. Mechanism `sprites=1332 labpbr_s=1322/n=1322 flags=3 size=2048²`.
+  MAE mean **5.39** (min0.38/max26.02) vs old mislocated pack8.55; mean luma109.69→109.88,
+  p99220.48→220.61, luma≥220 2.627→2.664%, all≥245 .0111→.0123% (max.1321%), dark<8
+  .423→.364%. Static shots ~0.4–3.2 MAE; moving/animated shots higher from crowd/pan/frame
+  timing. Visual review all six paired sheets: Atrium/Forge/Horde/Foundry/Cavern/Vista
+  palettes and textures faithful; cyan tile/purple glyph/white path/cyan strips/Foundry
+  purple-teal shifts all gone; normal-map relief and subtle glow retained without clipping
+  surge. Per-scene one-pass fps:45.5/44.1/58.2/64.6/55.6/60.4 (context only). Doc
+  `docs/LABPBR-RELOCATED-PACK-SHOWCASE-20261221.md` + evidence
+  `docs/evidence/labpbr-relocated-multiscene-20261221/` (six JSONLs, six paired sheets,
+  report, summary). Pack candidate only, not promoted; defaults unchanged. Test pack removed,
+  options restored resourcePacks[]; GPU runs/docs only this round (gates remain round15
+  unit/smoke pass on code `5ae536f`).
 - **Round-12 live hand-back (docs commit `dbc73da`):** tracked client **PID 11236** (owned 48)
   is live in-world at live-forest max-quality all-on on DLL `02877688…`: launch row **48.6 fps**
   (lower than earlier 60–65 fps rows after sustained pack/showcase load), masks

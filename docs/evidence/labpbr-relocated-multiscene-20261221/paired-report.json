@@ -1,0 +1,2149 @@
+{
+  "shots": [
+    {
+      "scene": "atrium",
+      "index": 0,
+      "control": {
+        "fps": 49.103226,
+        "gpuFrameMs": {
+          "count": 76,
+          "mean": 16.622649,
+          "p50": 15.9238,
+          "p95": 20.65304,
+          "max": 24.29872
+        },
+        "maskRaw": "769=1.000",
+        "maskResolved": "769=1.000",
+        "warnings": [],
+        "rt": "sections=202 built=421 tris=324738 tlas=yes",
+        "image": {
+          "mean_rgb": [
+            118.36,
+            123.42,
+            118.73
+          ],
+          "luma_mean": 122.6,
+          "luma_p50": 118.98,
+          "luma_p90": 224.98,
+          "luma_p99": 234.14,
+          "ge200": 13.898,
+          "ge220": 11.953,
+          "ge235": 0.174,
+          "dark_lt8": 0.0463,
+          "all_ge245": 0.0161
+        }
+      },
+      "exp08": {
+        "fps": 57.22923,
+        "gpuFrameMs": {
+          "count": 77,
+          "mean": 16.823157,
+          "p50": 16.44816,
+          "p95": 19.69224,
+          "max": 21.55676
+        },
+        "maskRaw": "747=1.000",
+        "maskResolved": "747=1.000",
+        "warnings": [],
+        "rt": "sections=202 built=421 tris=325756 tlas=yes",
+        "image": {
+          "mean_rgb": [
+            119.06,
+            124.02,
+            119.21
+          ],
+          "luma_mean": 123.21,
+          "luma_p50": 119.32,
+          "luma_p90": 224.91,
+          "luma_p99": 234.2,
+          "ge200": 14.368,
+          "ge220": 10.939,
+          "ge235": 0.14,
+          "dark_lt8": 0.0001,
+          "all_ge245": 0.0033
+        }
+      },
+      "diff": {
+        "mae": 1.546,
+        "p99": 24.0,
+        "max": 223,
+        "gt2_pct": 11.82,
+        "gt5_pct": 6.73
+      }
+    },
+    {
+      "scene": "atrium",
+      "index": 1,
+      "control": {
+        "fps": 23.160114,
+        "gpuFrameMs": {
+          "count": 76,
+          "mean": 30.33121,
+          "p50": 27.26288,
+          "p95": 44.15596,
+          "max": 47.05952
+        },
+        "maskRaw": "1146=1.000",
+        "maskResolved": "1146=1.000",
+        "warnings": [],
+        "rt": "sections=611 built=1282 tris=942090 tlas=yes",
+        "image": {
+          "mean_rgb": [
+            125.04,
+            116.66,
+            96.58
+          ],
+          "luma_mean": 117.45,
+          "luma_p50": 80.49,
+          "luma_p90": 230.12,
+          "luma_p99": 234.56,
+          "ge200": 27.554,
+          "ge220": 18.155,
+          "ge235": 0.826,
+          "dark_lt8": 0.2991,
+          "all_ge245": 0.0001
+        }
+      },
+      "exp08": {
+        "fps": 35.336958,
+        "gpuFrameMs": {
+          "count": 75,
+          "mean": 25.319141,
+          "p50": 22.86048,
+          "p95": 37.26416,
+          "max": 38.3282
+        },
+        "maskRaw": "1074=1.000",
+        "maskResolved": "1074=1.000",
+        "warnings": [],
+        "rt": "sections=603 built=1272 tris=933918 tlas=yes",
+        "image": {
+          "mean_rgb": [
+            125.66,
+            117.24,
+            97.15
+          ],
+          "luma_mean": 118.0,
+          "luma_p50": 81.54,
+          "luma_p90": 230.12,
+          "luma_p99": 234.63,
+          "ge200": 26.886,
+          "ge220": 17.664,
+          "ge235": 0.894,
+          "dark_lt8": 0.1344,
+          "all_ge245": 0.0342
+        }
+      },
+      "diff": {
+        "mae": 1.066,
+        "p99": 19.0,
+        "max": 234,
+        "gt2_pct": 4.41,
+        "gt5_pct": 2.25
+      }
+    },
+    {
+      "scene": "atrium",
+      "index": 2,
+      "control": {
+        "fps": 43.485662,
+        "gpuFrameMs": {
+          "count": 75,
+          "mean": 20.885655,
+          "p50": 20.11396,
+          "p95": 27.41472,
+          "max": 29.2382
+        },
+        "maskRaw": "1487=1.000",
+        "maskResolved": "1487=1.000",
+        "warnings": [],
+        "rt": "sections=667 built=1424 tris=1049130 tlas=yes",
+        "image": {
+          "mean_rgb": [
+            111.62,
+            114.62,
+            104.2
+          ],
+          "luma_mean": 113.39,
+          "luma_p50": 110.71,
+          "luma_p90": 195.8,
+          "luma_p99": 233.56,
+          "ge200": 9.356,
+          "ge220": 6.113,
+          "ge235": 0.354,
+          "dark_lt8": 0.1754,
+          "all_ge245": 0.0331
+        }
+      },
+      "exp08": {
+        "fps": 44.111567,
+        "gpuFrameMs": {
+          "count": 75,
+          "mean": 20.662789,
+          "p50": 19.858,
+          "p95": 26.08272,
+          "max": 28.01604
+        },
+        "maskRaw": "1415=1.000",
+        "maskResolved": "1415=1.000",
+        "warnings": [],
+        "rt": "sections=615 built=1306 tris=960810 tlas=yes",
+        "image": {
+          "mean_rgb": [
+            112.1,
+            115.26,
+            104.78
+          ],
+          "luma_mean": 113.98,
+          "luma_p50": 110.99,
+          "luma_p90": 197.73,
+          "luma_p99": 233.56,
+          "ge200": 9.61,
+          "ge220": 6.214,
+          "ge235": 0.383,
+          "dark_lt8": 0.0054,
+          "all_ge245": 0.0469
+        }
+      },
+      "diff": {
+        "mae": 1.36,
+        "p99": 24.0,
+        "max": 247,
+        "gt2_pct": 9.71,
+        "gt5_pct": 4.05
+      }
+    },
+    {
+      "scene": "atrium",
+      "index": 3,
+      "control": {
+        "fps": 45.60464,
+        "gpuFrameMs": {
+          "count": 76,
+          "mean": 21.329096,
+          "p50": 21.10232,
+          "p95": 24.12896,
+          "max": 26.78976
+        },
+        "maskRaw": "1771=1.000",
+        "maskResolved": "1771=1.000",
+        "warnings": [],
+        "rt": "sections=667 built=1424 tris=1049116 tlas=yes",
+        "image": {
+          "mean_rgb": [
+            109.35,
+            106.91,
+            101.85
+          ],
+          "luma_mean": 107.08,
+          "luma_p50": 113.71,
+          "luma_p90": 176.03,
+          "luma_p99": 195.08,
+          "ge200": 0.494,
+          "ge220": 0.092,
+          "ge235": 0.012,
+          "dark_lt8": 0.089,
+          "all_ge245": 0.0019
+        }
+      },
+      "exp08": {
+        "fps": 47.221149,
+        "gpuFrameMs": {
+          "count": 75,
+          "mean": 20.60718,
+          "p50": 20.43512,
+          "p95": 23.45176,
+          "max": 25.35396
+        },
+        "maskRaw": "1704=1.000",
+        "maskResolved": "1704=1.000",
+        "warnings": [],
+        "rt": "sections=615 built=1306 tris=960810 tlas=yes",
+        "image": {
+          "mean_rgb": [
+            109.98,
+            107.45,
+            102.3
+          ],
+          "luma_mean": 107.59,
+          "luma_p50": 114.35,
+          "luma_p90": 176.1,
+          "luma_p99": 198.51,
+          "ge200": 0.898,
+          "ge220": 0.144,
+          "ge235": 0.008,
+          "dark_lt8": 0.0,
+          "all_ge245": 0.0023
+        }
+      },
+      "diff": {
+        "mae": 1.393,
+        "p99": 23.0,
+        "max": 200,
+        "gt2_pct": 7.77,
+        "gt5_pct": 5.4
+      }
+    },
+    {
+      "scene": "atrium",
+      "index": 4,
+      "control": {
+        "fps": 41.010817,
+        "gpuFrameMs": {
+          "count": 76,
+          "mean": 23.903126,
+          "p50": 23.55624,
+          "p95": 27.2072,
+          "max": 30.75684
+        },
+        "maskRaw": "2056=1.000",
+        "maskResolved": "2056=1.000",
+        "warnings": [],
+        "rt": "sections=689 built=1472 tris=1078632 tlas=yes",
+        "image": {
+          "mean_rgb": [
+            140.97,
+            135.88,
+            123.61
+          ],
+          "luma_mean": 136.96,
+          "luma_p50": 143.14,
+          "luma_p90": 230.7,
+          "luma_p99": 234.56,
+          "ge200": 24.267,
+          "ge220": 20.76,
+          "ge235": 0.753,
+          "dark_lt8": 0.9249,
+          "all_ge245": 0.1355
+        }
+      },
+      "exp08": {
+        "fps": 43.813809,
+        "gpuFrameMs": {
+          "count": 77,
+          "mean": 22.655059,
+          "p50": 22.18304,
+          "p95": 26.71812,
+          "max": 30.26896
+        },
+        "maskRaw": "1991=1.000",
+        "maskResolved": "1991=1.000",
+        "warnings": [],
+        "rt": "sections=637 built=1354 tris=990318 tlas=yes",
+        "image": {
+          "mean_rgb": [
+            141.88,
+            136.93,
+            124.39
+          ],
+          "luma_mean": 137.91,
+          "luma_p50": 143.93,
+          "luma_p90": 230.63,
+          "luma_p99": 234.56,
+          "ge200": 24.917,
+          "ge220": 20.093,
+          "ge235": 0.673,
+          "dark_lt8": 0.159,
+          "all_ge245": 0.1103
+        }
+      },
+      "diff": {
+        "mae": 3.015,
+        "p99": 84.0,
+        "max": 242,
+        "gt2_pct": 9.88,
+        "gt5_pct": 7.95
+      }
+    },
+    {
+      "scene": "forge",
+      "index": 0,
+      "control": {
+        "fps": 43.76872,
+        "gpuFrameMs": {
+          "count": 75,
+          "mean": 19.363615,
+          "p50": 19.17492,
+          "p95": 20.80968,
+          "max": 21.67884
+        },
+        "maskRaw": "821=1.000",
+        "maskResolved": "821=1.000",
+        "warnings": [],
+        "rt": "sections=138 built=306 tris=293632 tlas=yes",
+        "image": {
+          "mean_rgb": [
+            61.76,
+            54.31,
+            56.63
+          ],
+          "luma_mean": 55.75,
+          "luma_p50": 40.29,
+          "luma_p90": 121.93,
+          "luma_p99": 219.52,
+          "ge200": 2.186,
+          "ge220": 0.35,
+          "ge235": 0.007,
+          "dark_lt8": 0.0396,
+          "all_ge245": 0.0001
+        }
+      },
+      "exp08": {
+        "fps": 46.315276,
+        "gpuFrameMs": {
+          "count": 76,
+          "mean": 18.819681,
+          "p50": 18.64148,
+          "p95": 19.66788,
+          "max": 19.9528
+        },
+        "maskRaw": "852=1.000",
+        "maskResolved": "852=1.000",
+        "warnings": [],
+        "rt": "sections=138 built=306 tris=297968 tlas=yes",
+        "image": {
+          "mean_rgb": [
+            62.05,
+            54.26,
+            56.63
+          ],
+          "luma_mean": 55.79,
+          "luma_p50": 40.5,
+          "luma_p90": 120.0,
+          "luma_p99": 220.52,
+          "ge200": 2.238,
+          "ge220": 1.534,
+          "ge235": 0.001,
+          "dark_lt8": 0.0377,
+          "all_ge245": 0.0
+        }
+      },
+      "diff": {
+        "mae": 1.064,
+        "p99": 17.0,
+        "max": 227,
+        "gt2_pct": 8.77,
+        "gt5_pct": 4.78
+      }
+    },
+    {
+      "scene": "forge",
+      "index": 1,
+      "control": {
+        "fps": 35.987631,
+        "gpuFrameMs": {
+          "count": 76,
+          "mean": 23.864561,
+          "p50": 23.70704,
+          "p95": 24.7008,
+          "max": 26.3258
+        },
+        "maskRaw": "1122=1.000",
+        "maskResolved": "1122=1.000",
+        "warnings": [],
+        "rt": "sections=271 built=596 tris=555522 tlas=yes",
+        "image": {
+          "mean_rgb": [
+            88.64,
+            56.12,
+            43.9
+          ],
+          "luma_mean": 61.8,
+          "luma_p50": 46.57,
+          "luma_p90": 118.12,
+          "luma_p99": 219.52,
+          "ge200": 2.098,
+          "ge220": 0.444,
+          "ge235": 0.002,
+          "dark_lt8": 1.5967,
+          "all_ge245": 0.0001
+        }
+      },
+      "exp08": {
+        "fps": 40.231435,
+        "gpuFrameMs": {
+          "count": 76,
+          "mean": 23.610063,
+          "p50": 23.86844,
+          "p95": 24.15608,
+          "max": 24.30152
+        },
+        "maskRaw": "1134=1.000",
+        "maskResolved": "1134=1.000",
+        "warnings": [],
+        "rt": "sections=272 built=598 tris=575690 tlas=yes",
+        "image": {
+          "mean_rgb": [
+            91.23,
+            56.61,
+            43.95
+          ],
+          "luma_mean": 62.76,
+          "luma_p50": 47.58,
+          "luma_p90": 117.74,
+          "luma_p99": 219.52,
+          "ge200": 2.078,
+          "ge220": 0.876,
+          "ge235": 0.002,
+          "dark_lt8": 1.3648,
+          "all_ge245": 0.0
+        }
+      },
+      "diff": {
+        "mae": 3.208,
+        "p99": 33.0,
+        "max": 190,
+        "gt2_pct": 37.25,
+        "gt5_pct": 28.53
+      }
+    },
+    {
+      "scene": "forge",
+      "index": 2,
+      "control": {
+        "fps": 44.399387,
+        "gpuFrameMs": {
+          "count": 75,
+          "mean": 20.737207,
+          "p50": 20.05952,
+          "p95": 25.5184,
+          "max": 28.03196
+        },
+        "maskRaw": "1465=1.000",
+        "maskResolved": "1465=1.000",
+        "warnings": [],
+        "rt": "sections=279 built=618 tris=576226 tlas=yes",
+        "image": {
+          "mean_rgb": [
+            76.73,
+            60.94,
+            59.8
+          ],
+          "luma_mean": 63.93,
+          "luma_p50": 45.86,
+          "luma_p90": 135.24,
+          "luma_p99": 220.3,
+          "ge200": 2.104,
+          "ge220": 1.234,
+          "ge235": 0.011,
+          "dark_lt8": 0.3462,
+          "all_ge245": 0.0
+        }
+      },
+      "exp08": {
+        "fps": 43.021273,
+        "gpuFrameMs": {
+          "count": 75,
+          "mean": 20.384271,
+          "p50": 20.29688,
+          "p95": 21.6122,
+          "max": 22.62652
+        },
+        "maskRaw": "1479=1.000",
+        "maskResolved": "1479=1.000",
+        "warnings": [],
+        "rt": "sections=281 built=622 tris=596922 tlas=yes",
+        "image": {
+          "mean_rgb": [
+            77.28,
+            60.86,
+            59.77
+          ],
+          "luma_mean": 64.0,
+          "luma_p50": 45.93,
+          "luma_p90": 135.24,
+          "luma_p99": 220.37,
+          "ge200": 2.131,
+          "ge220": 1.354,
+          "ge235": 0.014,
+          "dark_lt8": 0.3174,
+          "all_ge245": 0.0002
+        }
+      },
+      "diff": {
+        "mae": 5.777,
+        "p99": 46.0,
+        "max": 208,
+        "gt2_pct": 53.14,
+        "gt5_pct": 37.52
+      }
+    },
+    {
+      "scene": "forge",
+      "index": 3,
+      "control": {
+        "fps": 41.899577,
+        "gpuFrameMs": {
+          "count": 77,
+          "mean": 20.887045,
+          "p50": 20.26528,
+          "p95": 25.60368,
+          "max": 26.88736
+        },
+        "maskRaw": "1834=1.000",
+        "maskResolved": "1834=1.000",
+        "warnings": [],
+        "rt": "sections=330 built=740 tris=659862 tlas=yes",
+        "image": {
+          "mean_rgb": [
+            71.33,
+            57.89,
+            58.72
+          ],
+          "luma_mean": 60.74,
+          "luma_p50": 39.07,
+          "luma_p90": 135.1,
+          "luma_p99": 216.3,
+          "ge200": 2.095,
+          "ge220": 0.014,
+          "ge235": 0.008,
+          "dark_lt8": 0.3936,
+          "all_ge245": 0.0001
+        }
+      },
+      "exp08": {
+        "fps": 45.721959,
+        "gpuFrameMs": {
+          "count": 76,
+          "mean": 19.739299,
+          "p50": 20.62428,
+          "p95": 21.35108,
+          "max": 21.99216
+        },
+        "maskRaw": "1847=1.000",
+        "maskResolved": "1847=1.000",
+        "warnings": [],
+        "rt": "sections=330 built=740 tris=679716 tlas=yes",
+        "image": {
+          "mean_rgb": [
+            72.06,
+            58.01,
+            58.72
+          ],
+          "luma_mean": 61.0,
+          "luma_p50": 39.57,
+          "luma_p90": 135.03,
+          "luma_p99": 216.3,
+          "ge200": 2.134,
+          "ge220": 0.022,
+          "ge235": 0.008,
+          "dark_lt8": 0.376,
+          "all_ge245": 0.0002
+        }
+      },
+      "diff": {
+        "mae": 12.769,
+        "p99": 80.0,
+        "max": 223,
+        "gt2_pct": 75.7,
+        "gt5_pct": 65.49
+      }
+    },
+    {
+      "scene": "forge",
+      "index": 4,
+      "control": {
+        "fps": 45.627921,
+        "gpuFrameMs": {
+          "count": 77,
+          "mean": 21.60929,
+          "p50": 20.89636,
+          "p95": 27.0082,
+          "max": 30.72256
+        },
+        "maskRaw": "2124=1.000",
+        "maskResolved": "2124=1.000",
+        "warnings": [],
+        "rt": "sections=571 built=1204 tris=1532616 tlas=yes",
+        "image": {
+          "mean_rgb": [
+            85.87,
+            74.74,
+            66.46
+          ],
+          "luma_mean": 76.28,
+          "luma_p50": 63.73,
+          "luma_p90": 140.28,
+          "luma_p99": 219.52,
+          "ge200": 3.371,
+          "ge220": 0.195,
+          "ge235": 0.033,
+          "dark_lt8": 0.6735,
+          "all_ge245": 0.0088
+        }
+      },
+      "exp08": {
+        "fps": 45.432672,
+        "gpuFrameMs": {
+          "count": 75,
+          "mean": 20.854834,
+          "p50": 20.97496,
+          "p95": 21.48988,
+          "max": 22.28764
+        },
+        "maskRaw": "2135=1.000",
+        "maskResolved": "2135=1.000",
+        "warnings": [],
+        "rt": "sections=573 built=1201 tris=1545064 tlas=yes",
+        "image": {
+          "mean_rgb": [
+            85.91,
+            74.77,
+            66.8
+          ],
+          "luma_mean": 76.33,
+          "luma_p50": 63.73,
+          "luma_p90": 140.72,
+          "luma_p99": 219.52,
+          "ge200": 3.361,
+          "ge220": 0.164,
+          "ge235": 0.011,
+          "dark_lt8": 0.4858,
+          "all_ge245": 0.0
+        }
+      },
+      "diff": {
+        "mae": 1.668,
+        "p99": 44.0,
+        "max": 232,
+        "gt2_pct": 6.07,
+        "gt5_pct": 4.24
+      }
+    },
+    {
+      "scene": "horde",
+      "index": 0,
+      "control": {
+        "fps": 66.209952,
+        "gpuFrameMs": {
+          "count": 76,
+          "mean": 11.235926,
+          "p50": 10.97088,
+          "p95": 13.80552,
+          "max": 14.6244
+        },
+        "maskRaw": "761=0.926",
+        "maskResolved": "761=0.927",
+        "warnings": [],
+        "rt": "sections=335 built=682 tris=493282 tlas=yes",
+        "image": {
+          "mean_rgb": [
+            135.25,
+            139.73,
+            172.86
+          ],
+          "luma_mean": 142.84,
+          "luma_p50": 204.87,
+          "luma_p90": 205.87,
+          "luma_p99": 219.52,
+          "ge200": 54.116,
+          "ge220": 0.045,
+          "ge235": 0.0,
+          "dark_lt8": 0.0,
+          "all_ge245": 0.0
+        }
+      },
+      "exp08": {
+        "fps": 66.630061,
+        "gpuFrameMs": {
+          "count": 76,
+          "mean": 11.297851,
+          "p50": 10.89012,
+          "p95": 13.573,
+          "max": 14.63008
+        },
+        "maskRaw": "761=0.817",
+        "maskResolved": "761=0.815",
+        "warnings": [],
+        "rt": "sections=335 built=682 tris=493546 tlas=yes",
+        "image": {
+          "mean_rgb": [
+            135.35,
+            139.79,
+            172.92
+          ],
+          "luma_mean": 142.91,
+          "luma_p50": 204.87,
+          "luma_p90": 205.87,
+          "luma_p99": 219.52,
+          "ge200": 54.134,
+          "ge220": 0.047,
+          "ge235": 0.0,
+          "dark_lt8": 0.0,
+          "all_ge245": 0.0
+        }
+      },
+      "diff": {
+        "mae": 0.378,
+        "p99": 4.0,
+        "max": 213,
+        "gt2_pct": 2.91,
+        "gt5_pct": 1.26
+      }
+    },
+    {
+      "scene": "horde",
+      "index": 1,
+      "control": {
+        "fps": 63.773006,
+        "gpuFrameMs": {
+          "count": 76,
+          "mean": 12.720347,
+          "p50": 12.38868,
+          "p95": 14.53876,
+          "max": 15.71256
+        },
+        "maskRaw": "1093=0.926",
+        "maskResolved": "1093=0.927",
+        "warnings": [],
+        "rt": "sections=407 built=848 tris=598890 tlas=yes",
+        "image": {
+          "mean_rgb": [
+            132.99,
+            81.57,
+            87.59
+          ],
+          "luma_mean": 92.49,
+          "luma_p50": 64.02,
+          "luma_p90": 205.79,
+          "luma_p99": 219.73,
+          "ge200": 19.94,
+          "ge220": 0.969,
+          "ge235": 0.17,
+          "dark_lt8": 0.0255,
+          "all_ge245": 0.1005
+        }
+      },
+      "exp08": {
+        "fps": 65.300726,
+        "gpuFrameMs": {
+          "count": 78,
+          "mean": 13.117835,
+          "p50": 12.69624,
+          "p95": 15.97392,
+          "max": 18.64512
+        },
+        "maskRaw": "1132=0.817",
+        "maskResolved": "1132=0.815",
+        "warnings": [],
+        "rt": "sections=411 built=860 tris=611616 tlas=yes",
+        "image": {
+          "mean_rgb": [
+            133.17,
+            81.94,
+            87.82
+          ],
+          "luma_mean": 92.79,
+          "luma_p50": 64.18,
+          "luma_p90": 205.79,
+          "luma_p99": 219.52,
+          "ge200": 19.957,
+          "ge220": 0.812,
+          "ge235": 0.183,
+          "dark_lt8": 0.0241,
+          "all_ge245": 0.1321
+        }
+      },
+      "diff": {
+        "mae": 6.382,
+        "p99": 59.0,
+        "max": 254,
+        "gt2_pct": 53.65,
+        "gt5_pct": 40.22
+      }
+    },
+    {
+      "scene": "horde",
+      "index": 2,
+      "control": {
+        "fps": 57.338796,
+        "gpuFrameMs": {
+          "count": 78,
+          "mean": 14.998303,
+          "p50": 14.55192,
+          "p95": 19.6408,
+          "max": 21.78396
+        },
+        "maskRaw": "1511=0.926",
+        "maskResolved": "1511=0.927",
+        "warnings": [],
+        "rt": "sections=541 built=1192 tris=896602 tlas=yes",
+        "image": {
+          "mean_rgb": [
+            140.21,
+            98.48,
+            102.61
+          ],
+          "luma_mean": 107.18,
+          "luma_p50": 79.27,
+          "luma_p90": 205.87,
+          "luma_p99": 220.3,
+          "ge200": 27.982,
+          "ge220": 1.128,
+          "ge235": 0.049,
+          "dark_lt8": 0.007,
+          "all_ge245": 0.0076
+        }
+      },
+      "exp08": {
+        "fps": 55.421583,
+        "gpuFrameMs": {
+          "count": 75,
+          "mean": 15.24194,
+          "p50": 14.63448,
+          "p95": 19.59456,
+          "max": 21.73776
+        },
+        "maskRaw": "1551=0.817",
+        "maskResolved": "1551=0.815",
+        "warnings": [],
+        "rt": "sections=539 built=1195 tris=902544 tlas=yes",
+        "image": {
+          "mean_rgb": [
+            141.46,
+            99.89,
+            103.42
+          ],
+          "luma_mean": 108.39,
+          "luma_p50": 79.74,
+          "luma_p90": 205.87,
+          "luma_p99": 220.3,
+          "ge200": 27.955,
+          "ge220": 1.165,
+          "ge235": 0.057,
+          "dark_lt8": 0.0046,
+          "all_ge245": 0.0134
+        }
+      },
+      "diff": {
+        "mae": 10.101,
+        "p99": 87.0,
+        "max": 255,
+        "gt2_pct": 58.08,
+        "gt5_pct": 49.18
+      }
+    },
+    {
+      "scene": "horde",
+      "index": 3,
+      "control": {
+        "fps": 44.276919,
+        "gpuFrameMs": {
+          "count": 75,
+          "mean": 18.103109,
+          "p50": 18.34,
+          "p95": 19.99132,
+          "max": 20.45268
+        },
+        "maskRaw": "1932=0.926",
+        "maskResolved": "1932=0.927",
+        "warnings": [],
+        "rt": "sections=640 built=1367 tris=975806 tlas=yes",
+        "image": {
+          "mean_rgb": [
+            116.96,
+            120.5,
+            143.63
+          ],
+          "luma_mean": 121.78,
+          "luma_p50": 132.39,
+          "luma_p90": 191.86,
+          "luma_p99": 220.23,
+          "ge200": 2.08,
+          "ge220": 1.045,
+          "ge235": 0.0,
+          "dark_lt8": 0.0,
+          "all_ge245": 0.0
+        }
+      },
+      "exp08": {
+        "fps": 45.741411,
+        "gpuFrameMs": {
+          "count": 75,
+          "mean": 17.623043,
+          "p50": 18.5626,
+          "p95": 20.15128,
+          "max": 21.873
+        },
+        "maskRaw": "1956=0.817",
+        "maskResolved": "1956=0.815",
+        "warnings": [],
+        "rt": "sections=635 built=1357 tris=971628 tlas=yes",
+        "image": {
+          "mean_rgb": [
+            117.24,
+            120.62,
+            143.65
+          ],
+          "luma_mean": 121.89,
+          "luma_p50": 132.32,
+          "luma_p90": 191.86,
+          "luma_p99": 220.23,
+          "ge200": 2.09,
+          "ge220": 1.05,
+          "ge235": 0.0,
+          "dark_lt8": 0.0,
+          "all_ge245": 0.0
+        }
+      },
+      "diff": {
+        "mae": 2.066,
+        "p99": 18.0,
+        "max": 215,
+        "gt2_pct": 30.6,
+        "gt5_pct": 15.56
+      }
+    },
+    {
+      "scene": "horde",
+      "index": 4,
+      "control": {
+        "fps": 55.33633,
+        "gpuFrameMs": {
+          "count": 76,
+          "mean": 14.596921,
+          "p50": 14.80236,
+          "p95": 16.42692,
+          "max": 16.92808
+        },
+        "maskRaw": "2349=0.926",
+        "maskResolved": "2349=0.927",
+        "warnings": [],
+        "rt": "sections=737 built=1679 tris=1248850 tlas=yes",
+        "image": {
+          "mean_rgb": [
+            103.6,
+            48.09,
+            41.98
+          ],
+          "luma_mean": 59.37,
+          "luma_p50": 50.36,
+          "luma_p90": 115.46,
+          "luma_p99": 219.52,
+          "ge200": 2.271,
+          "ge220": 0.776,
+          "ge235": 0.053,
+          "dark_lt8": 0.0848,
+          "all_ge245": 0.0054
+        }
+      },
+      "exp08": {
+        "fps": 57.681366,
+        "gpuFrameMs": {
+          "count": 75,
+          "mean": 14.035053,
+          "p50": 13.91492,
+          "p95": 16.42272,
+          "max": 17.89776
+        },
+        "maskRaw": "2346=0.817",
+        "maskResolved": "2346=0.815",
+        "warnings": [],
+        "rt": "sections=732 built=1669 tris=1244340 tlas=yes",
+        "image": {
+          "mean_rgb": [
+            103.85,
+            48.22,
+            42.06
+          ],
+          "luma_mean": 59.52,
+          "luma_p50": 50.41,
+          "luma_p90": 117.22,
+          "luma_p99": 219.52,
+          "ge200": 2.285,
+          "ge220": 0.702,
+          "ge235": 0.056,
+          "dark_lt8": 0.0861,
+          "all_ge245": 0.0062
+        }
+      },
+      "diff": {
+        "mae": 9.778,
+        "p99": 91.0,
+        "max": 254,
+        "gt2_pct": 58.59,
+        "gt5_pct": 48.22
+      }
+    },
+    {
+      "scene": "foundry",
+      "index": 0,
+      "control": {
+        "fps": 71.045871,
+        "gpuFrameMs": {
+          "count": 75,
+          "mean": 12.261309,
+          "p50": 12.28424,
+          "p95": 13.1626,
+          "max": 13.97564
+        },
+        "maskRaw": "802=1.000",
+        "maskResolved": "802=1.000",
+        "warnings": [],
+        "rt": "sections=252 built=448 tris=358328 tlas=yes",
+        "image": {
+          "mean_rgb": [
+            140.91,
+            139.57,
+            144.5
+          ],
+          "luma_mean": 140.38,
+          "luma_p50": 159.14,
+          "luma_p90": 205.87,
+          "luma_p99": 219.73,
+          "ge200": 20.396,
+          "ge220": 0.964,
+          "ge235": 0.0,
+          "dark_lt8": 0.0146,
+          "all_ge245": 0.0
+        }
+      },
+      "exp08": {
+        "fps": 71.738598,
+        "gpuFrameMs": {
+          "count": 75,
+          "mean": 12.375959,
+          "p50": 12.3788,
+          "p95": 12.98188,
+          "max": 13.3328
+        },
+        "maskRaw": "777=1.000",
+        "maskResolved": "777=1.000",
+        "warnings": [],
+        "rt": "sections=263 built=470 tris=379630 tlas=yes",
+        "image": {
+          "mean_rgb": [
+            140.94,
+            139.66,
+            144.52
+          ],
+          "luma_mean": 140.46,
+          "luma_p50": 159.22,
+          "luma_p90": 205.65,
+          "luma_p99": 219.52,
+          "ge200": 20.405,
+          "ge220": 0.668,
+          "ge235": 0.0,
+          "dark_lt8": 0.0146,
+          "all_ge245": 0.0
+        }
+      },
+      "diff": {
+        "mae": 1.999,
+        "p99": 35.0,
+        "max": 208,
+        "gt2_pct": 15.46,
+        "gt5_pct": 8.37
+      }
+    },
+    {
+      "scene": "foundry",
+      "index": 1,
+      "control": {
+        "fps": 46.835158,
+        "gpuFrameMs": {
+          "count": 75,
+          "mean": 16.616094,
+          "p50": 15.78856,
+          "p95": 23.29532,
+          "max": 26.16124
+        },
+        "maskRaw": "1297=1.000",
+        "maskResolved": "1297=1.000",
+        "warnings": [],
+        "rt": "sections=482 built=855 tris=743502 tlas=yes",
+        "image": {
+          "mean_rgb": [
+            117.32,
+            109.71,
+            105.91
+          ],
+          "luma_mean": 111.21,
+          "luma_p50": 106.0,
+          "luma_p90": 176.07,
+          "luma_p99": 220.52,
+          "ge200": 3.452,
+          "ge220": 2.135,
+          "ge235": 0.001,
+          "dark_lt8": 0.0,
+          "all_ge245": 0.0
+        }
+      },
+      "exp08": {
+        "fps": 50.88033,
+        "gpuFrameMs": {
+          "count": 76,
+          "mean": 15.979657,
+          "p50": 15.4414,
+          "p95": 20.46776,
+          "max": 24.1368
+        },
+        "maskRaw": "1234=1.000",
+        "maskResolved": "1234=1.000",
+        "warnings": [],
+        "rt": "sections=500 built=885 tris=768258 tlas=yes",
+        "image": {
+          "mean_rgb": [
+            117.87,
+            110.2,
+            106.44
+          ],
+          "luma_mean": 111.77,
+          "luma_p50": 106.07,
+          "luma_p90": 176.07,
+          "luma_p99": 220.52,
+          "ge200": 3.6,
+          "ge220": 2.17,
+          "ge235": 0.001,
+          "dark_lt8": 0.0,
+          "all_ge245": 0.0
+        }
+      },
+      "diff": {
+        "mae": 26.02,
+        "p99": 162.0,
+        "max": 210,
+        "gt2_pct": 83.81,
+        "gt5_pct": 72.73
+      }
+    },
+    {
+      "scene": "foundry",
+      "index": 2,
+      "control": {
+        "fps": 62.769643,
+        "gpuFrameMs": {
+          "count": 75,
+          "mean": 13.326177,
+          "p50": 13.29084,
+          "p95": 14.928,
+          "max": 15.7652
+        },
+        "maskRaw": "1644=1.000",
+        "maskResolved": "1644=1.000",
+        "warnings": [],
+        "rt": "sections=624 built=1114 tris=956896 tlas=yes",
+        "image": {
+          "mean_rgb": [
+            123.35,
+            120.31,
+            123.99
+          ],
+          "luma_mean": 121.74,
+          "luma_p50": 133.79,
+          "luma_p90": 204.87,
+          "luma_p99": 220.23,
+          "ge200": 14.222,
+          "ge220": 1.006,
+          "ge235": 0.002,
+          "dark_lt8": 1.7378,
+          "all_ge245": 0.0001
+        }
+      },
+      "exp08": {
+        "fps": 66.152591,
+        "gpuFrameMs": {
+          "count": 76,
+          "mean": 12.940512,
+          "p50": 12.65824,
+          "p95": 14.55188,
+          "max": 15.25176
+        },
+        "maskRaw": "1582=1.000",
+        "maskResolved": "1582=1.000",
+        "warnings": [],
+        "rt": "sections=640 built=1140 tris=975288 tlas=yes",
+        "image": {
+          "mean_rgb": [
+            123.22,
+            120.14,
+            123.73
+          ],
+          "luma_mean": 121.57,
+          "luma_p50": 133.07,
+          "luma_p90": 204.87,
+          "luma_p99": 219.8,
+          "ge200": 14.181,
+          "ge220": 0.999,
+          "ge235": 0.002,
+          "dark_lt8": 1.7446,
+          "all_ge245": 0.0001
+        }
+      },
+      "diff": {
+        "mae": 10.314,
+        "p99": 116.0,
+        "max": 252,
+        "gt2_pct": 56.2,
+        "gt5_pct": 43.43
+      }
+    },
+    {
+      "scene": "foundry",
+      "index": 3,
+      "control": {
+        "fps": 65.229766,
+        "gpuFrameMs": {
+          "count": 78,
+          "mean": 12.566713,
+          "p50": 12.41576,
+          "p95": 13.9548,
+          "max": 15.30616
+        },
+        "maskRaw": "2014=1.000",
+        "maskResolved": "2014=1.000",
+        "warnings": [],
+        "rt": "sections=670 built=1196 tris=1083104 tlas=yes",
+        "image": {
+          "mean_rgb": [
+            131.44,
+            145.16,
+            170.96
+          ],
+          "luma_mean": 144.38,
+          "luma_p50": 162.07,
+          "luma_p90": 206.58,
+          "luma_p99": 220.3,
+          "ge200": 30.64,
+          "ge220": 1.146,
+          "ge235": 0.0,
+          "dark_lt8": 0.0,
+          "all_ge245": 0.0
+        }
+      },
+      "exp08": {
+        "fps": 62.434514,
+        "gpuFrameMs": {
+          "count": 78,
+          "mean": 13.280931,
+          "p50": 12.98076,
+          "p95": 15.91524,
+          "max": 17.07604
+        },
+        "maskRaw": "1987=1.000",
+        "maskResolved": "1987=1.000",
+        "warnings": [],
+        "rt": "sections=690 built=1227 tris=1109074 tlas=yes",
+        "image": {
+          "mean_rgb": [
+            131.47,
+            145.17,
+            170.99
+          ],
+          "luma_mean": 144.45,
+          "luma_p50": 162.07,
+          "luma_p90": 206.51,
+          "luma_p99": 220.3,
+          "ge200": 30.641,
+          "ge220": 1.159,
+          "ge235": 0.0,
+          "dark_lt8": 0.0,
+          "all_ge245": 0.0
+        }
+      },
+      "diff": {
+        "mae": 4.439,
+        "p99": 52.0,
+        "max": 255,
+        "gt2_pct": 34.45,
+        "gt5_pct": 22.75
+      }
+    },
+    {
+      "scene": "foundry",
+      "index": 4,
+      "control": {
+        "fps": 69.795436,
+        "gpuFrameMs": {
+          "count": 77,
+          "mean": 12.072997,
+          "p50": 11.76588,
+          "p95": 13.31312,
+          "max": 13.83452
+        },
+        "maskRaw": "2410=1.000",
+        "maskResolved": "2410=1.000",
+        "warnings": [],
+        "rt": "sections=650 built=1154 tris=1007758 tlas=yes",
+        "image": {
+          "mean_rgb": [
+            90.33,
+            81.57,
+            76.54
+          ],
+          "luma_mean": 83.07,
+          "luma_p50": 66.07,
+          "luma_p90": 167.0,
+          "luma_p99": 219.52,
+          "ge200": 3.679,
+          "ge220": 0.672,
+          "ge235": 0.0,
+          "dark_lt8": 0.039,
+          "all_ge245": 0.0
+        }
+      },
+      "exp08": {
+        "fps": 71.918727,
+        "gpuFrameMs": {
+          "count": 76,
+          "mean": 11.716976,
+          "p50": 11.50404,
+          "p95": 12.87008,
+          "max": 13.46016
+        },
+        "maskRaw": "2380=1.000",
+        "maskResolved": "2380=1.000",
+        "warnings": [],
+        "rt": "sections=666 built=1183 tris=1025320 tlas=yes",
+        "image": {
+          "mean_rgb": [
+            90.85,
+            81.89,
+            76.7
+          ],
+          "luma_mean": 83.44,
+          "luma_p50": 67.05,
+          "luma_p90": 167.0,
+          "luma_p99": 219.52,
+          "ge200": 3.682,
+          "ge220": 0.724,
+          "ge235": 0.0,
+          "dark_lt8": 0.0388,
+          "all_ge245": 0.0
+        }
+      },
+      "diff": {
+        "mae": 5.004,
+        "p99": 54.0,
+        "max": 193,
+        "gt2_pct": 38.88,
+        "gt5_pct": 26.89
+      }
+    },
+    {
+      "scene": "cavern",
+      "index": 0,
+      "control": {
+        "fps": 63.677099,
+        "gpuFrameMs": {
+          "count": 77,
+          "mean": 13.98496,
+          "p50": 13.93356,
+          "p95": 15.63472,
+          "max": 16.23744
+        },
+        "maskRaw": "1079=1.000",
+        "maskResolved": "1079=1.000",
+        "warnings": [],
+        "rt": "sections=21 built=35 tris=37154 tlas=yes",
+        "image": {
+          "mean_rgb": [
+            82.1,
+            99.55,
+            119.89
+          ],
+          "luma_mean": 97.41,
+          "luma_p50": 85.4,
+          "luma_p90": 160.94,
+          "luma_p99": 207.45,
+          "ge200": 2.057,
+          "ge220": 0.003,
+          "ge235": 0.002,
+          "dark_lt8": 0.0,
+          "all_ge245": 0.0
+        }
+      },
+      "exp08": {
+        "fps": 64.513637,
+        "gpuFrameMs": {
+          "count": 77,
+          "mean": 14.179566,
+          "p50": 14.24172,
+          "p95": 14.74512,
+          "max": 16.83568
+        },
+        "maskRaw": "1094=1.000",
+        "maskResolved": "1094=1.000",
+        "warnings": [],
+        "rt": "sections=21 built=47 tris=45726 tlas=yes",
+        "image": {
+          "mean_rgb": [
+            82.22,
+            99.63,
+            119.95
+          ],
+          "luma_mean": 97.52,
+          "luma_p50": 85.69,
+          "luma_p90": 160.94,
+          "luma_p99": 207.45,
+          "ge200": 2.057,
+          "ge220": 0.003,
+          "ge235": 0.002,
+          "dark_lt8": 0.0,
+          "all_ge245": 0.0
+        }
+      },
+      "diff": {
+        "mae": 1.11,
+        "p99": 12.0,
+        "max": 95,
+        "gt2_pct": 15.86,
+        "gt5_pct": 5.95
+      }
+    },
+    {
+      "scene": "cavern",
+      "index": 1,
+      "control": {
+        "fps": 59.103982,
+        "gpuFrameMs": {
+          "count": 77,
+          "mean": 15.46459,
+          "p50": 15.50024,
+          "p95": 16.68384,
+          "max": 17.67808
+        },
+        "maskRaw": "1362=1.000",
+        "maskResolved": "1362=1.000",
+        "warnings": [],
+        "rt": "sections=295 built=654 tris=900238 tlas=yes",
+        "image": {
+          "mean_rgb": [
+            65.52,
+            89.82,
+            104.34
+          ],
+          "luma_mean": 85.94,
+          "luma_p50": 76.45,
+          "luma_p90": 125.12,
+          "luma_p99": 219.52,
+          "ge200": 2.137,
+          "ge220": 0.462,
+          "ge235": 0.012,
+          "dark_lt8": 0.0,
+          "all_ge245": 0.0
+        }
+      },
+      "exp08": {
+        "fps": 54.918092,
+        "gpuFrameMs": {
+          "count": 76,
+          "mean": 16.460607,
+          "p50": 15.90364,
+          "p95": 20.0982,
+          "max": 21.86252
+        },
+        "maskRaw": "1349=1.000",
+        "maskResolved": "1349=1.000",
+        "warnings": [],
+        "rt": "sections=295 built=655 tris=892928 tlas=yes",
+        "image": {
+          "mean_rgb": [
+            65.61,
+            89.91,
+            104.42
+          ],
+          "luma_mean": 86.03,
+          "luma_p50": 76.45,
+          "luma_p90": 125.37,
+          "luma_p99": 219.52,
+          "ge200": 2.138,
+          "ge220": 0.867,
+          "ge235": 0.012,
+          "dark_lt8": 0.0,
+          "all_ge245": 0.0
+        }
+      },
+      "diff": {
+        "mae": 0.915,
+        "p99": 11.0,
+        "max": 153,
+        "gt2_pct": 12.65,
+        "gt5_pct": 5.35
+      }
+    },
+    {
+      "scene": "cavern",
+      "index": 2,
+      "control": {
+        "fps": 55.332333,
+        "gpuFrameMs": {
+          "count": 75,
+          "mean": 16.528875,
+          "p50": 16.08668,
+          "p95": 20.35512,
+          "max": 22.61756
+        },
+        "maskRaw": "1624=1.000",
+        "maskResolved": "1624=1.000",
+        "warnings": [],
+        "rt": "sections=409 built=881 tris=1229370 tlas=yes",
+        "image": {
+          "mean_rgb": [
+            64.43,
+            82.19,
+            88.74
+          ],
+          "luma_mean": 78.86,
+          "luma_p50": 70.24,
+          "luma_p90": 120.68,
+          "luma_p99": 219.52,
+          "ge200": 3.264,
+          "ge220": 0.142,
+          "ge235": 0.003,
+          "dark_lt8": 0.0,
+          "all_ge245": 0.0
+        }
+      },
+      "exp08": {
+        "fps": 54.776356,
+        "gpuFrameMs": {
+          "count": 77,
+          "mean": 16.460497,
+          "p50": 16.46996,
+          "p95": 17.52624,
+          "max": 18.08076
+        },
+        "maskRaw": "1606=1.000",
+        "maskResolved": "1606=1.000",
+        "warnings": [],
+        "rt": "sections=410 built=887 tris=1236462 tlas=yes",
+        "image": {
+          "mean_rgb": [
+            64.51,
+            82.33,
+            88.89
+          ],
+          "luma_mean": 78.97,
+          "luma_p50": 70.31,
+          "luma_p90": 121.08,
+          "luma_p99": 219.52,
+          "ge200": 3.28,
+          "ge220": 0.866,
+          "ge235": 0.003,
+          "dark_lt8": 0.0,
+          "all_ge245": 0.0
+        }
+      },
+      "diff": {
+        "mae": 0.595,
+        "p99": 9.0,
+        "max": 72,
+        "gt2_pct": 6.49,
+        "gt5_pct": 3.17
+      }
+    },
+    {
+      "scene": "cavern",
+      "index": 3,
+      "control": {
+        "fps": 55.834912,
+        "gpuFrameMs": {
+          "count": 75,
+          "mean": 14.668627,
+          "p50": 14.66748,
+          "p95": 16.37444,
+          "max": 16.58928
+        },
+        "maskRaw": "1821=1.000",
+        "maskResolved": "1821=1.000",
+        "warnings": [],
+        "rt": "sections=418 built=900 tris=1261222 tlas=yes",
+        "image": {
+          "mean_rgb": [
+            79.95,
+            99.45,
+            118.13
+          ],
+          "luma_mean": 96.48,
+          "luma_p50": 83.12,
+          "luma_p90": 163.58,
+          "luma_p99": 220.3,
+          "ge200": 2.091,
+          "ge220": 1.139,
+          "ge235": 0.001,
+          "dark_lt8": 0.0,
+          "all_ge245": 0.0
+        }
+      },
+      "exp08": {
+        "fps": 57.063193,
+        "gpuFrameMs": {
+          "count": 77,
+          "mean": 14.350535,
+          "p50": 14.24288,
+          "p95": 15.334,
+          "max": 15.62536
+        },
+        "maskRaw": "1812=1.000",
+        "maskResolved": "1812=1.000",
+        "warnings": [],
+        "rt": "sections=419 built=906 tris=1268784 tlas=yes",
+        "image": {
+          "mean_rgb": [
+            80.02,
+            99.47,
+            118.22
+          ],
+          "luma_mean": 96.56,
+          "luma_p50": 83.34,
+          "luma_p90": 163.58,
+          "luma_p99": 220.3,
+          "ge200": 2.083,
+          "ge220": 1.124,
+          "ge235": 0.002,
+          "dark_lt8": 0.0,
+          "all_ge245": 0.0
+        }
+      },
+      "diff": {
+        "mae": 10.609,
+        "p99": 61.0,
+        "max": 221,
+        "gt2_pct": 70.76,
+        "gt5_pct": 55.74
+      }
+    },
+    {
+      "scene": "cavern",
+      "index": 4,
+      "control": {
+        "fps": 53.802701,
+        "gpuFrameMs": {
+          "count": 76,
+          "mean": 15.821073,
+          "p50": 14.46584,
+          "p95": 22.0166,
+          "max": 22.99556
+        },
+        "maskRaw": "2008=1.000",
+        "maskResolved": "2008=1.000",
+        "warnings": [],
+        "rt": "sections=579 built=1218 tris=1719938 tlas=yes",
+        "image": {
+          "mean_rgb": [
+            65.94,
+            86.14,
+            116.36
+          ],
+          "luma_mean": 83.97,
+          "luma_p50": 65.23,
+          "luma_p90": 142.43,
+          "luma_p99": 219.52,
+          "ge200": 2.076,
+          "ge220": 0.618,
+          "ge235": 0.003,
+          "dark_lt8": 0.0,
+          "all_ge245": 0.0
+        }
+      },
+      "exp08": {
+        "fps": 46.72655,
+        "gpuFrameMs": {
+          "count": 77,
+          "mean": 17.710185,
+          "p50": 16.22072,
+          "p95": 23.936,
+          "max": 25.28752
+        },
+        "maskRaw": "2005=1.000",
+        "maskResolved": "2005=1.000",
+        "warnings": [],
+        "rt": "sections=576 built=1218 tris=1721582 tlas=yes",
+        "image": {
+          "mean_rgb": [
+            61.93,
+            83.47,
+            115.98
+          ],
+          "luma_mean": 81.2,
+          "luma_p50": 64.8,
+          "luma_p90": 135.85,
+          "luma_p99": 219.52,
+          "ge200": 2.101,
+          "ge220": 0.654,
+          "ge235": 0.003,
+          "dark_lt8": 0.0,
+          "all_ge245": 0.0
+        }
+      },
+      "diff": {
+        "mae": 22.963,
+        "p99": 148.0,
+        "max": 232,
+        "gt2_pct": 86.43,
+        "gt5_pct": 71.7
+      }
+    },
+    {
+      "scene": "vista",
+      "index": 0,
+      "control": {
+        "fps": 43.427514,
+        "gpuFrameMs": {
+          "count": 76,
+          "mean": 17.507157,
+          "p50": 18.44712,
+          "p95": 22.69608,
+          "max": 25.565
+        },
+        "maskRaw": "603=1.000",
+        "maskResolved": "603=1.000",
+        "warnings": [],
+        "rt": "sections=132 built=165 tris=181472 tlas=yes",
+        "image": {
+          "mean_rgb": [
+            153.66,
+            184.13,
+            204.56
+          ],
+          "luma_mean": 178.39,
+          "luma_p50": 205.58,
+          "luma_p90": 206.58,
+          "luma_p99": 220.52,
+          "ge200": 52.426,
+          "ge220": 1.595,
+          "ge235": 0.026,
+          "dark_lt8": 1.8644,
+          "all_ge245": 0.0
+        }
+      },
+      "exp08": {
+        "fps": 64.0252,
+        "gpuFrameMs": {
+          "count": 77,
+          "mean": 13.580368,
+          "p50": 12.50148,
+          "p95": 18.87784,
+          "max": 22.31356
+        },
+        "maskRaw": "1058=1.000",
+        "maskResolved": "1058=0.999",
+        "warnings": [],
+        "rt": "sections=161 built=257 tris=305560 tlas=yes",
+        "image": {
+          "mean_rgb": [
+            153.72,
+            184.41,
+            204.59
+          ],
+          "luma_mean": 178.39,
+          "luma_p50": 205.58,
+          "luma_p90": 206.58,
+          "luma_p99": 220.52,
+          "ge200": 52.399,
+          "ge220": 1.589,
+          "ge235": 0.028,
+          "dark_lt8": 1.8588,
+          "all_ge245": 0.0
+        }
+      },
+      "diff": {
+        "mae": 7.108,
+        "p99": 62.0,
+        "max": 222,
+        "gt2_pct": 40.12,
+        "gt5_pct": 34.27
+      }
+    },
+    {
+      "scene": "vista",
+      "index": 1,
+      "control": {
+        "fps": 75.776437,
+        "gpuFrameMs": {
+          "count": 76,
+          "mean": 10.515793,
+          "p50": 10.5104,
+          "p95": 11.4952,
+          "max": 12.21424
+        },
+        "maskRaw": "868=1.000",
+        "maskResolved": "868=1.000",
+        "warnings": [],
+        "rt": "sections=164 built=264 tris=315162 tlas=yes",
+        "image": {
+          "mean_rgb": [
+            163.68,
+            188.55,
+            217.54
+          ],
+          "luma_mean": 185.6,
+          "luma_p50": 205.58,
+          "luma_p90": 206.58,
+          "luma_p99": 220.52,
+          "ge200": 64.248,
+          "ge220": 1.344,
+          "ge235": 0.022,
+          "dark_lt8": 0.8963,
+          "all_ge245": 0.0
+        }
+      },
+      "exp08": {
+        "fps": 67.678808,
+        "gpuFrameMs": {
+          "count": 77,
+          "mean": 12.242041,
+          "p50": 11.08204,
+          "p95": 18.62892,
+          "max": 21.29948
+        },
+        "maskRaw": "1319=1.000",
+        "maskResolved": "1319=0.999",
+        "warnings": [],
+        "rt": "sections=165 built=265 tris=318062 tlas=yes",
+        "image": {
+          "mean_rgb": [
+            163.92,
+            191.03,
+            217.59
+          ],
+          "luma_mean": 185.81,
+          "luma_p50": 205.58,
+          "luma_p90": 206.58,
+          "luma_p99": 220.52,
+          "ge200": 64.254,
+          "ge220": 1.614,
+          "ge235": 0.015,
+          "dark_lt8": 0.8953,
+          "all_ge245": 0.0
+        }
+      },
+      "diff": {
+        "mae": 0.81,
+        "p99": 8.0,
+        "max": 117,
+        "gt2_pct": 5.42,
+        "gt5_pct": 2.09
+      }
+    },
+    {
+      "scene": "vista",
+      "index": 2,
+      "control": {
+        "fps": 40.69838,
+        "gpuFrameMs": {
+          "count": 77,
+          "mean": 19.508638,
+          "p50": 19.57684,
+          "p95": 22.10248,
+          "max": 23.7002
+        },
+        "maskRaw": "1057=1.000",
+        "maskResolved": "1057=1.000",
+        "warnings": [],
+        "rt": "sections=521 built=933 tris=1359552 tlas=yes",
+        "image": {
+          "mean_rgb": [
+            156.64,
+            174.82,
+            187.35
+          ],
+          "luma_mean": 171.87,
+          "luma_p50": 183.56,
+          "luma_p90": 206.51,
+          "luma_p99": 220.52,
+          "ge200": 34.55,
+          "ge220": 1.29,
+          "ge235": 0.024,
+          "dark_lt8": 3.0197,
+          "all_ge245": 0.0
+        }
+      },
+      "exp08": {
+        "fps": 42.047787,
+        "gpuFrameMs": {
+          "count": 76,
+          "mean": 18.597062,
+          "p50": 18.45644,
+          "p95": 21.76332,
+          "max": 22.51304
+        },
+        "maskRaw": "1516=1.000",
+        "maskResolved": "1516=0.999",
+        "warnings": [],
+        "rt": "sections=521 built=942 tris=1394388 tlas=yes",
+        "image": {
+          "mean_rgb": [
+            156.67,
+            174.88,
+            187.45
+          ],
+          "luma_mean": 171.93,
+          "luma_p50": 183.77,
+          "luma_p90": 206.51,
+          "luma_p99": 220.52,
+          "ge200": 34.501,
+          "ge220": 1.277,
+          "ge235": 0.018,
+          "dark_lt8": 3.0097,
+          "all_ge245": 0.0
+        }
+      },
+      "diff": {
+        "mae": 2.012,
+        "p99": 21.0,
+        "max": 203,
+        "gt2_pct": 24.35,
+        "gt5_pct": 12.73
+      }
+    },
+    {
+      "scene": "vista",
+      "index": 3,
+      "control": {
+        "fps": 68.245139,
+        "gpuFrameMs": {
+          "count": 79,
+          "mean": 12.7681,
+          "p50": 11.6352,
+          "p95": 19.47224,
+          "max": 20.69412
+        },
+        "maskRaw": "1318=1.000",
+        "maskResolved": "1318=1.000",
+        "warnings": [],
+        "rt": "sections=842 built=1652 tris=2195556 tlas=yes",
+        "image": {
+          "mean_rgb": [
+            142.0,
+            168.6,
+            163.06
+          ],
+          "luma_mean": 162.1,
+          "luma_p50": 181.28,
+          "luma_p90": 182.28,
+          "luma_p99": 219.52,
+          "ge200": 2.1,
+          "ge220": 0.39,
+          "ge235": 0.025,
+          "dark_lt8": 0.0,
+          "all_ge245": 0.0128
+        }
+      },
+      "exp08": {
+        "fps": 67.867045,
+        "gpuFrameMs": {
+          "count": 75,
+          "mean": 13.577436,
+          "p50": 11.93052,
+          "p95": 20.00576,
+          "max": 20.6146
+        },
+        "maskRaw": "1793=1.000",
+        "maskResolved": "1793=0.999",
+        "warnings": [],
+        "rt": "sections=850 built=1673 tris=2220466 tlas=yes",
+        "image": {
+          "mean_rgb": [
+            142.1,
+            168.67,
+            163.05
+          ],
+          "luma_mean": 162.22,
+          "luma_p50": 181.28,
+          "luma_p90": 182.28,
+          "luma_p99": 219.52,
+          "ge200": 2.078,
+          "ge220": 0.772,
+          "ge235": 0.015,
+          "dark_lt8": 0.0,
+          "all_ge245": 0.0083
+        }
+      },
+      "diff": {
+        "mae": 0.776,
+        "p99": 6.0,
+        "max": 187,
+        "gt2_pct": 6.69,
+        "gt5_pct": 1.73
+      }
+    }
+  ],
+  "scenes": {
+    "atrium": {
+      "control": {
+        "rows": 5,
+        "fps_mean": 40.47,
+        "warnings_empty": true,
+        "capture_ok": true
+      },
+      "exp08": {
+        "rows": 5,
+        "fps_mean": 45.54,
+        "warnings_empty": true,
+        "capture_ok": true
+      }
+    },
+    "forge": {
+      "control": {
+        "rows": 5,
+        "fps_mean": 42.34,
+        "warnings_empty": true,
+        "capture_ok": true
+      },
+      "exp08": {
+        "rows": 5,
+        "fps_mean": 44.14,
+        "warnings_empty": true,
+        "capture_ok": true
+      }
+    },
+    "horde": {
+      "control": {
+        "rows": 5,
+        "fps_mean": 57.39,
+        "warnings_empty": true,
+        "capture_ok": true
+      },
+      "exp08": {
+        "rows": 5,
+        "fps_mean": 58.16,
+        "warnings_empty": true,
+        "capture_ok": true
+      }
+    },
+    "foundry": {
+      "control": {
+        "rows": 5,
+        "fps_mean": 63.14,
+        "warnings_empty": true,
+        "capture_ok": true
+      },
+      "exp08": {
+        "rows": 5,
+        "fps_mean": 64.62,
+        "warnings_empty": true,
+        "capture_ok": true
+      }
+    },
+    "cavern": {
+      "control": {
+        "rows": 5,
+        "fps_mean": 57.55,
+        "warnings_empty": true,
+        "capture_ok": true
+      },
+      "exp08": {
+        "rows": 5,
+        "fps_mean": 55.6,
+        "warnings_empty": true,
+        "capture_ok": true
+      }
+    },
+    "vista": {
+      "control": {
+        "rows": 4,
+        "fps_mean": 57.04,
+        "warnings_empty": true,
+        "capture_ok": true
+      },
+      "exp08": {
+        "rows": 4,
+        "fps_mean": 60.4,
+        "warnings_empty": true,
+        "capture_ok": true
+      }
+    }
+  }
+}

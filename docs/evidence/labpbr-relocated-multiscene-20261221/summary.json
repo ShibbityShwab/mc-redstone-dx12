@@ -1,0 +1,72 @@
+{
+  "schema": "redstone.labpbr-relocated-multiscene/1",
+  "pack": "RedstonePBR-1.0.0-em1_32-relocated.zip sha2566cff2716...",
+  "control": "pinned-20261221 cloud-pinned no-pack",
+  "pack_arm": "relocatedpack-20261221 default emission1.0 relocated sidecars/new loader",
+  "shots": 29,
+  "warnings_both": 0,
+  "captures_ok_both": true,
+  "aggregate": {
+    "mae_mean": 5.39,
+    "mae_min": 0.378,
+    "mae_max": 26.02,
+    "old_mislocated_mae_mean": 8.55,
+    "old_mislocated_mae_min": 0.785,
+    "old_mislocated_mae_max": 25.444,
+    "luma_control": 109.69,
+    "luma_pack": 109.88,
+    "p99_control": 220.48,
+    "p99_pack": 220.61,
+    "ge220_control": 2.627,
+    "ge220_pack": 2.664,
+    "all_ge245_control": 0.0111,
+    "all_ge245_pack": 0.0123,
+    "all_ge245_pack_max": 0.1321,
+    "dark_control": 0.423,
+    "dark_pack": 0.364,
+    "dark_pack_max": 3.0097
+  },
+  "per_scene_mae": {
+    "atrium": [
+      1.55,
+      1.07,
+      1.36,
+      1.39,
+      3.02
+    ],
+    "forge": [
+      1.06,
+      3.21,
+      5.78,
+      12.77,
+      1.67
+    ],
+    "horde": [
+      0.38,
+      6.38,
+      10.1,
+      2.07,
+      9.78
+    ],
+    "foundry": [
+      2.0,
+      26.02,
+      10.31,
+      4.44,
+      5.0
+    ],
+    "cavern": [
+      1.11,
+      0.92,
+      0.59,
+      10.61,
+      22.96
+    ],
+    "vista": [
+      7.11,
+      0.81,
+      2.01,
+      0.78
+    ]
+  }
+}
