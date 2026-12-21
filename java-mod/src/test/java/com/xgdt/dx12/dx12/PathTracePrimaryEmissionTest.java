@@ -134,7 +134,7 @@ final class PathTracePrimaryEmissionTest {
         String full = norm(fullLiteral);
         String base = "float3 radiance = covered ? (diffuse + specular) : NonNeg(dd.rgb);";
         String emissionAdd = "radiance += NonNeg(PrimaryEmission.Load(int3(p, 0)).rgb);";
-        String fullReturn = "return float4(radiance, historyTag);";
+        String fullReturn = "return float4(radiance, 1.0);";
         assertTrue(full.contains(base));
         assertTrue(full.contains(emissionAdd), "full-primary must add emission to radiance");
         assertTrue(full.contains(fullReturn));
