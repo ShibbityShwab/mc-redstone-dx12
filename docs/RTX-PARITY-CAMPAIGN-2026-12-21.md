@@ -160,3 +160,9 @@ exit; the file has been re-aligned after this launch.
   currently safe as exact-content regression baselines; paired same-build controls were used
   for the exposure decision. FG-off pass also exposed vanilla hotbar/crosshair in
   `hud_native` captures, so not used for look evidence.
+- **Round-4 live hand-back (docs commit `9f10540`):** tracked client **PID 12516** (owned 48)
+  is live in-world at live-forest max-quality all-on on DLL `02877688…`: launch row **62.7 fps**,
+  masks raw/resolved **1.0000/1.0000**, capture yes; FG 1216 rendered / 2148 presented, uplift
+  1.77×, prepareOk 1216/1216, guard released, HUD failures 0; `resourcePacks:[]`, configs
+  realigned. Code unchanged since round-3 factory unit/smoke PASS runs; this round added only
+  docs/evidence and stop/start GPU runs.
