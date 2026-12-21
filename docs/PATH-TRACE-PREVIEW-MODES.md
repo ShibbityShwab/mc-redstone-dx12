@@ -36,6 +36,19 @@ existing Stage-C history. `DX12_PT_FULL_PRIMARY_AUTO_EXPOSURE=0` restores the ma
 compiled into full-primary pipelines only; with `DX12_PT_FULL_PRIMARY` unset the guided/default
 preview shaders and pipelines are unchanged. See §3.3, §3.4 and §8.
 
+**Round 27 / full-primary cost + stability hooks (2026-12-21):** the full-primary 8x8
+auto-exposure grid is now evaluated **once per frame** by a 1x1 gain pass (`FULL_PRIMARY_GAIN_PS`)
+into a 1x1 RGBA16F target that the tone-map reads at `t1` (r = final gain, g = raw gain,
+b = robust average luminance); the old per-pixel evaluation remains as the
+`DX12_PT_FULL_PRIMARY_GAIN_PASS=0` fallback. Optional gain EMA
+(`DX12_PT_FULL_PRIMARY_EXPOSURE_EMA`, default off) and a gain readback log
+(`DX12_PT_FULL_PRIMARY_GAIN_LOG`, default on every 30 frames) were added. The full-primary
+Stage-C history now carries an opt-in coverage/guide-tag validity gate
+(`DX12_PT_FULL_PRIMARY_HISTORY_VALIDATE`, default off) and env-gated clamp/weight sweep hooks
+(defaults unchanged: 0.75 / 1.25 / 0.02 / 0.65). Guided/default, material/emission debug and
+NRC-only paths are untouched. Details, commands and residuals:
+`FULL-PRIMARY-QUALITY-IMPROVEMENTS-2026-12-21.md`.
+
 **Round 31 / coloured-metal F0 slice (2026-12-21):** the first-bounce specular guide is now full
 RGB. The path raygen writes `rgb = sqrt(saturate(F0.rgb))` to its RR specular-albedo guide (`u9`)
 and the new additive export `dx12RtPathTraceSpecularGuideCopy` copies that same RGBA16F texture
@@ -65,6 +78,16 @@ another mode could not be reused.
 | `DX12_PT_FULL_PRIMARY_AUTO_KEY` | positive finite float | `0.10` | Scene-linear luminance target for auto exposure: `autoGain = clamp(key / max(geometricMeanLuma, 0.01), 0.05, 8.0)`. 0.10 maps to about 0.39 sRGB average after the ACES fit. Invalid/blank values fall back to `0.10`. |
 | `DX12_PT_FULL_PRIMARY_TONEMAP` | `aces` (also `0`/`filmic`/blank) or `reinhard` (`1`) | `aces` | Full-primary display transfer fit after exposure: Narkowicz ACES (default, unchanged) or classic Reinhard `x/(1+x)`. Unknown values fall back to ACES. |
 | `DX12_PT_FULL_PRIMARY_DENOISE` | off: `off`/`false`/`no`; on: `on`/`true`/`yes`; float strength clamped to `[0,1]` | `1.0` (full-primary only) | Strength of the guide-edge-aware 3x3 spatial filter applied to the re-applied full-primary radiance before emission addition and Stage-C history/tonemap. `0`/`off` disables it and restores the old reconstruction text; invalid/blank values fall back to `1.0`. Ignored by guided/debug modes. |
+| `DX12_PT_FULL_PRIMARY_GAIN_PASS` | explicit off: `0`/`off`/`false`/`no`; anything else = on | `on` (full-primary + auto exposure) | Evaluate the 8x8 auto-exposure statistic once per frame in the 1x1 gain pass and consume the gain at tone-map `t1`. `=0` restores the old per-tone-map-pixel evaluation of the same grid. Ignored when auto exposure is off or outside full-primary. |
+| `DX12_PT_FULL_PRIMARY_EXPOSURE_EMA` | off: blank/`0`/`off`/`false`/`no`; on: `on`/`true`/`yes` (= 0.25); float alpha clamped `[0,1]` | `0` (off) | Smooth the auto-exposure gain against the previous frame: `gain = lerp(prevGain, rawGain, alpha)`, seeded raw on the first frame, after a frame gap, resize, mode change or single-frame camera translation > 16 blocks. Requires the gain pass. |
+| `DX12_PT_FULL_PRIMARY_EXPOSURE_EMA_STEP` | positive finite float clamped `[1,16]`; `0`/`off`/`false`/`no` disables the clamp (sentinel 1000000) | `2.0` | Maximum per-frame gain ratio while the EMA is on (`[prev/step, prev*step]`); `1` freezes the gain, invalid values fall back to 2.0. |
+| `DX12_PT_FULL_PRIMARY_GAIN_LOG` | explicit off: `0`/`off`/`false`/`no`; anything else = on | `on` (full-primary gain pass) | Log the previous completed 1x1 gain via `dx12RtRadianceStats` (`r=finalGain, g=rawGain, b=avgLum`) on a diagnostics cadence. Blocking readback; set `=0` for clean throughput A/B runs. |
+| `DX12_PT_FULL_PRIMARY_GAIN_LOG_INTERVAL` | integer clamped `[1,600]` | `30` | Frames between gain-log readbacks. Invalid/blank values fall back to 30. |
+| `DX12_PT_FULL_PRIMARY_HISTORY_VALIDATE` | `1`/`on`/`true`/`yes`; anything else off | `off` | Reject the full-primary Stage-C history sample when the current pixel's coverage bit or guide-material tag (stored in linear-buffer alpha: 0 = sky, 0.5..1.0 = 256-level hash of quantized diffuseAlbedo + RGB F0) differs from the stored alpha, or when the history RGB is non-finite. Default off keeps the exact old clamp/mix. |
+| `DX12_PT_FULL_PRIMARY_HISTORY_CLAMP_LO` | finite float clamped `[0,1]` | `0.75` | Lower history clamp factor: `lo = max(0, current*LO - BIAS)`. 0.75 is the old `current*0.75 - 0.02`. |
+| `DX12_PT_FULL_PRIMARY_HISTORY_CLAMP_HI` | finite float clamped `[1,10]` | `1.25` | Upper history clamp factor: `hi = current*HI + BIAS`. 1.25 is the old `current*1.25 + 0.02`. |
+| `DX12_PT_FULL_PRIMARY_HISTORY_BIAS` | finite float clamped `[0,1]` | `0.02` | Additive bias on both history clamp sides. |
+| `DX12_PT_FULL_PRIMARY_HISTORY_WEIGHT` | finite float clamped `[0,1]` | `0.65` | History mix weight: `current.rgb = lerp(current.rgb, clamp(hist.rgb, lo, hi), WEIGHT)`. |
 
 With both mode variables unset the selected mode is `GUIDED`: the `COMPOSITE_PS` /
 `COMPOSITE_HISTORY_PS` / `TONEMAP_PS` bodies and the guided-raster formula are used, and no
@@ -726,6 +749,36 @@ Summary:
   preview=t8 layout=rgb:sqrt(F0_rgb),a:1; fallback=scalar u6/legacy F0 replicated` (or the
   `scalar fallback` line). No image-difference numbers are claimed by this unit; the lead's
   rebuilt-DLL A/B is the runtime gate.
+
+## 10. Round 27 verification (full-primary gain pass + history hooks, 2026-12-21)
+
+Full mechanism, formulas, commands, expected A/B and residuals:
+`FULL-PRIMARY-QUALITY-IMPROVEMENTS-2026-12-21.md`. Summary:
+
+- **E1 (cost):** `FULL_PRIMARY_GAIN_PS` evaluates the identical 8x8 highlight-robust log-average
+  once per frame into a 1x1 RGBA16F ping-pong target; the full-primary tone-map reads
+  `AutoExposure.Load(int3(0,0,0)).r` at `t1` instead of running 64 loads + 64 logs per pixel.
+  The target exposes `(finalGain, rawGain, avgLum)`. `DX12_PT_FULL_PRIMARY_GAIN_PASS=0` keeps
+  the old per-pixel helper as an opt-out/A-B fallback. No new native export, descriptor, ABI or
+  HLSL file was added.
+- **E2 (exposure stability):** optional gain EMA (`DX12_PT_FULL_PRIMARY_EXPOSURE_EMA`, default
+  0/off; `on` = 0.25) with a per-frame ratio clamp (default 2.0, env override), reseeded on the
+  first frame, frame gap, resize, mode change or a single-frame camera translation > 16 blocks.
+  `dx12RtRadianceStats` reads the previous 1x1 gain on a 30-frame diagnostics cadence and logs
+  `[rt-path-trace] full-primary auto-exposure gain=<final> raw=<raw> avgLum=<avg> ...` (set
+  `DX12_PT_FULL_PRIMARY_GAIN_LOG=0` for clean timing runs).
+- **E3 (history validity):** when `DX12_PT_FULL_PRIMARY_HISTORY_VALIDATE=1`, the linear buffer's
+  unused alpha stores a coverage bit + 256-level guide-material hash (sky 0.0, covered
+  0.5..1.0); the history shader rejects (`return current`) a sample whose tag differs or whose
+  RGB is non-finite, preventing covered/sky edge history smear and black holes. Default off.
+  Clamp factors/bias/weight are env sweep hooks with the old defaults 0.75/1.25/0.02/0.65.
+- **Verification:** full offline Java build **29 suites / 180 tests, 0 failures/errors/skips**;
+  env-override targeted run 34 tests exit 0; DXC compiled **116** extracted variants
+  (`ps_6_2 -E main -WX`) with 0 failures, covering guided (unchanged), full-primary
+  non-history/history, history validate on/off, sweep values, gain-pass/old-per-pixel tonemaps
+  and the gain shader seed/EMA. No GPU, live client, deploy or instance config was touched.
+- **Scope:** only `Dx12PathTracePass.java`, the associated Java tests and docs changed. Default
+  guided, material/emission debug, NRC-only and all non-full-primary pipelines are unchanged.
 
 ## 中文摘要
 

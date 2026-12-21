@@ -143,7 +143,10 @@ final class PathTracePreviewModesTest {
             "float3 specular = specularF0 * (NonNeg(ds.rgb) + NonNeg(is.rgb));"));
         assertTrue(full.contains(
             "float3 radiance = covered ? (diffuse + specular) : NonNeg(dd.rgb);"));
-        assertTrue(full.contains("return float4(radiance, 1.0);"));
+        // Alpha carries the opt-in history coverage/guide tag (historyTag is 1.0 when the
+        // validation compile switch is off, so the default path is unchanged).
+        assertTrue(full.contains("float historyTag = 1.0;"));
+        assertTrue(full.contains("return float4(radiance, historyTag);"));
         // No carrier, gain, tint, ambient fill or specular evidence in the full reconstruction.
         String literal = shader(source, "FULL_PRIMARY_PS");
         for (String forbidden : List.of("SceneColor", "sceneLinear", "diffuseGain", "tint",
@@ -154,11 +157,12 @@ final class PathTracePreviewModesTest {
         assertTrue(full.contains("if (payload == 0u) return false;"));
         assertTrue(full.contains("static const uint GUIDE_CODE_COUNT = 61440u;"));
         assertTrue(full.contains("specularF0 = ((payload >> 24u) & 127u) / 127.0;"));
-        // Stage-C history variant is the full-primary source plus the same clamp/mix.
+        // Stage-C history variant is the full-primary source plus the same clamp/mix, now
+        // expressed through the full-primary-only sweep defines.
         assertTrue(source.contains("FULL_PRIMARY_HISTORY_PS = FULL_PRIMARY_PS"));
         assertTrue(source.contains("Texture2D<float4> History : register(t7);"));
-        assertTrue(source.contains("current.rgb = lerp(current.rgb, ch, 0.65);"));
-        assertTrue(source.contains("return float4(radiance, 1.0);"));
+        assertTrue(source.contains("current.rgb = lerp(current.rgb, ch, PT_FULL_HISTORY_WEIGHT);"));
+        assertTrue(source.contains("return float4(radiance, historyTag);"));
     }
 
     @Test
