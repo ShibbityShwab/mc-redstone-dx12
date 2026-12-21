@@ -1344,3 +1344,19 @@ exit; the file has been re-aligned after this launch.
 - Test-only change; no runtime/default/GPU change. Live client PID17524 (owned48) remains
   running canonical jar58698790/DLL02877688; round47 factory gates remain valid. Goal
   active; parity not complete.
+
+## Round 55 addendum — invalid manual StableSettle invocation discarded; live restored
+
+- Tried invoking the saved Horde bench argv directly with `-StableSettle` outside the eval
+  runner. It exited2 before launch (deploy could not see the selected DLL/child environment;
+  no rows/captures produced). This is an **invalid harness-env invocation, not renderer or
+  StableSettle evidence**; no StableSettle conclusion is drawn. A proper future test should
+  use a suite/job through `evalctl`/`Runner` with its child environment.
+- Pack removed/options restored immediately, world reset FrozenAB2 template hash OK,
+  resourcePacks[], clouds true/128, no cloudStatus residue, configs aligned. Canonical
+  artifacts unchanged jar58698790/DLL02877688. Tracked live client **PID 9012** (owned48)
+  in-world live-forest all-on: launch row **61.5 fps**, masks **1.0000/1.0000**, capture
+  yes; steady FG t≈32.5 s: rendered1238/presented2188, uplift **1.77×**, prepareOk1238/1238,
+  guard released, HUD failures0; vanilla startup atlas sprites1332 flags0 size2048.
+- No code/docs outside this note changed; round54 tests130 OK/1 skipped and round47 gates
+  remain valid. Goal active; not complete.
