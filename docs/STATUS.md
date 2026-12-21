@@ -512,6 +512,14 @@ raster rendering of runtime-built blocks at far arena (rebuilt chunk UV/atlas/mi
 bug), distinct from user's camera-motion overlay. Next: pre-built lab world loaded from disk.
 Live restored all-on FG guard fleet-round45-live DLL04c1483e garden 29.0fps masks.920/.905 capture,
 config aligned all-on. Awaiting user guard/tint feedback. Goal active.
+**Round 46 — flatbox ghost baseline:** flatbox-loaded.json (no commands) loaded saved room from
+disk, all-on 46.3/49.0fps masks1.0 → same ghost overlay → not runtime rebuild. upscale_mode1
+sharpness0 CAS/bilinear route fleet-flatbox-cas 44.9/48.9fps masks.923/.905 → same ghost, terrain/
+tree-like patterns and concentric rings across white wall → not FSR4 NativeAA only. With earlier
+raster-only/rt-off/FG-off results, ghost is a static plain-raster bug in drawing the arena room
+(likely corrupted chunk vertex UV/atlas sampling), not the user's temporal overlay. Live restored
+all-on FG guard fleet-round46-live garden DLL04c1483e 28.8fps masks.939/.919 capture, config aligned;
+awaiting user guard/tint feedback. Goal active.
 Default-hybrid no-regression: after pinning LOD off in the bench shipped-profile, a focused
 direct smoke measured 103.9 fps (p50 9.44 ms, p99 12.64 ms, windowFocused=true, masks within ~1.5%).
 Automated factory smoke rows were marked `windowFocused=false` by the new telemetry and were

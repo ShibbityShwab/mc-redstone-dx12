@@ -1841,6 +1841,26 @@ Extended flatbox A/B (same lab, new bench command path):
   masks raw0.920/resolved0.905, capture ok; config aligned all-on; client running. User still to
   report whether FG guard stopped the real-world motion overlay and how the coloured tent tint looks.
 
+### Round 46 — saved-room revisit and upscaler-mode test
+
+- Saved the filled room persisted; added `bench/scenarios/flatbox-loaded.json` (same pose yaw0 +
+  yaw28, **no row commands/`/fill`**) and ran all-on: 46.3 / 49.0 fps, masks1.0000, capture ok.
+  Ghost overlay persists identically when the room is loaded from disk
+  ([evidence/flatbox-loaded-allon-20261221.png](evidence/flatbox-loaded-allon-20261221.png)) →
+  not a runtime `/fill`/chunk-rebuild artifact.
+- Changed upscaler path to `upscale_mode=1 upscale_sharpness=0` (CAS/bilinear route, `fleet-flatbox-cas`,
+  44.9/48.9 fps, masks raw0.923/resolved0.905): ghost still present, bottom region now clearly shows
+  coloured terrain/tree-like silhouettes and concentric rings across the white concrete wall
+  ([evidence/flatbox-loaded-cas-20261221.png](evidence/flatbox-loaded-cas-20261221.png)) → not
+  FSR4-NativeAA-only either. Combined with raster-only test, the flatbox ghost is in plain raster
+  drawing of the arena room itself (possibly corrupted reconstructed chunk vertex UV/atlas sampling
+  for that far-arena block, or another static raster bug) and is **not the user's temporal overlay**;
+  no temporal/RT/FG/NRC/upscaler layer explains it.
+- Live restored after probes: `fleet-round46-live` all-on with FG guard, garden pose, DLL
+  `04c1483e…`, 28.8 fps, masks raw0.939/resolved0.919, capture ok; config aligned all-on. Flatbox
+  lab remains useful only for static raster investigation now; user's real-world FG-guard and
+  coloured-tint feedback still pending. Goal active.
+
 ## Goal round 17 — R-002 root cause fixed with dedicated RR-independent primary guide
 
 `guide-channel-fix` diagnosed round 16's sparse material guide:
