@@ -1150,3 +1150,19 @@ exit; the file has been re-aligned after this launch.
 - Parity Materials row and owner brief section2 updated with this candid material-
   completeness status. No code, defaults, or GPU runs this round; live playable client
   from round43 remains running, world/profile unchanged, round41 gates remain valid.
+
+## Round 45 addendum — LabPBR channel distribution measured offline
+
+- Measured canonical `noenv-v3` sidecars (1323 `_n`, 1323 `_s`, 552,000 px each, 0 decode
+  failures): normal-map B material AO mean0.9594, p10.8471, p501.0; 34.08% pixels<0.99,
+  6.37%<0.80, ≤0.50 only0.01%; per-block mean0.141/0.955/1.0 (min/median/max), 76/1323
+  block sidecars mean<0.90; darkest `sga_n`0.141 (particle, must not map to terrain),
+  bee_nest_top.834, chiseled_nether_bricks.846, etc.
+- Specular B: 82.49% texels B≤64 porosity domain, **17.51% (96,661 px) B>64 SSS domain
+  currently dropped to porosity0**; B p90113. So SSS is material-completeness relevant,
+  not niche; AO diffuse multiply would be modest average attenuation but crevice-visible
+  and needs GPU A/B plus terrain-only mapping. Stats in PR evidence summary key
+  `labpbr_channel_distribution_round45`; audit doc expanded.
+- Offline analysis only; no code/default/GPU change. Live playable client PID6672 remains
+  running, world/profile unchanged, round41 gates remain valid. Goal active; material
+  shading gaps remain open.

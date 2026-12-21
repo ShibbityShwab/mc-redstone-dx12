@@ -759,5 +759,42 @@
       "vista": 62.4
     },
     "notes": "Full canonical pack arm on final hardened main:29/29 captures OK, all29 warnings empty (no Horde settle warning this run); banners colored/no pack clouds; proxies log entities0 blockEntities0 heldItems0 particles64 boxes64. Earlier pr110fix run had one transient Horde settle warning; q-settle7 confirms intermittent parallel settle only; serial pack arm this run clean."
+  },
+  "labpbr_channel_distribution_round45": {
+    "pack": "RedstonePBR-1.1.0-em1_32-relocated-noenv-v3.zip",
+    "normal_sidecars": 1323,
+    "spec_sidecars": 1323,
+    "normal_ao_decoded_px": 552000,
+    "normal_ao_mean": 0.9594,
+    "normal_ao_min": 0.0,
+    "normal_ao_p1": 0.6549,
+    "normal_ao_p10": 0.8471,
+    "normal_ao_p50": 1.0,
+    "normal_ao_frac_lt_0.99": 0.3408,
+    "normal_ao_frac_lt_0.8": 0.0637,
+    "normal_ao_frac_le_0.5": 0.0001,
+    "normal_ao_per_block_mean_min": 0.141,
+    "normal_ao_per_block_mean_median": 0.955,
+    "normal_ao_blocks_mean_lt_0.9": 76,
+    "normal_ao_blocks_mean_lt_0.75": 1,
+    "darkest_ao_sidecars": [
+      "sga_n.png(0.141)",
+      "bee_nest_top_n.png(0.834)",
+      "bee_nest_bottom_n.png(0.835)",
+      "chiseled_nether_bricks_n.png(0.846)",
+      "chiseled_stone_bricks_n.png(0.848)",
+      "resin_bricks_n.png(0.856)",
+      "red_nether_bricks_n.png(0.857)",
+      "chiseled_tuff_bricks_n.png(0.865)"
+    ],
+    "spec_b_px": 552000,
+    "spec_b_porosity_le64_frac": 0.8249,
+    "spec_b_sss_gt64_frac": 0.1751,
+    "spec_b_mean_byte": 28.65,
+    "spec_b_p50": 6.0,
+    "spec_b_p90": 113.0,
+    "spec_b_sss_pixel_count": 96661,
+    "decode_failures": 0,
+    "implication": "If material AO were applied to diffuse albedo, average attenuation modest (~4% mean AO drop; 34% texels <0.99, 6.4% <0.8) but 76/1323 block sidecars mean<0.9; sga_n particle is darkest0.141 and must not be mapped onto terrain. SSS>64 covers17.5% specular texels and is currently dropped entirely; porosity<=64 covers82.5%."
   }
 }
