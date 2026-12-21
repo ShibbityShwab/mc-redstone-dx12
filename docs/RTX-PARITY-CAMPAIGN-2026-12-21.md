@@ -363,6 +363,25 @@ exit; the file has been re-aligned after this launch.
   options restored `resourcePacks:[]`; calibrated zip remains archived as evidence only.
   Doc `docs/LABPBR-CALIBRATED-MULTISCENE-REVIEW-20261221.md` + evidence
   `docs/evidence/labpbr-calibrated-multiscene-20261221/`.
+
+## Round 13 addendum (goal round 12 continuation)
+
+- **Sidecar-only isolation narrows LabPBR atlas defect.** Built pack with `pack.mcmeta` +
+  2,644 `_s/_n` PNGs and **zero base textures**; installed alone. Cavern/Vista rendered nearly
+  identical to full calibrated pack (Cavern hero MAE vs full pack 0.94; luma93.5/p99206.4 vs
+  control97.4/207.4) — base texture overrides are NOT the cause (earlier base-file hypothesis
+  retracted). With **emission0**, sidecar-only Cavern still shows the same cyan/purple
+  pattern artifacts (luma93.4, MAE9.95 vs control, >10% channels 20.39%); with emission0 +
+  **rtx_lights=0** patterns persist (luma102.8, MAE11.64). Sidecar `_s` maps are green
+  specular (dark_prismarine mean `[71,128,9]`), `_n` maps purple/blue (`[128,128,236]`),
+  matching the rendered cyan tiles/purple glyphs shown as albedo. Mechanism log with
+  sidecar-only pack: `sprites=3976 labpbr_s=1322 labpbr_n=1322 flags=3 size=4096²`; vanilla
+  is `sprites=1332` → **2644 sidecar PNGs are enumerated as atlas sprites**. Likely native
+  base-albedo sprite/UV mapping or texture binding is contaminated by sidecar enumeration.
+  Next: inspect/fix native terrain atlas indexing with base-only sprite list and add
+  sidecar-only emission0 regression (Cavern palette must match control). Pack removed,
+  options restored resourcePacks[]; doc `docs/LABPBR-SIDECAR-ISOLATION-20261221.md` +
+  evidence `docs/evidence/labpbr-sidecar-isolation-20261221/`. No renderer/default change.
 - **Round-12 live hand-back (docs commit `dbc73da`):** tracked client **PID 11236** (owned 48)
   is live in-world at live-forest max-quality all-on on DLL `02877688…`: launch row **48.6 fps**
   (lower than earlier 60–65 fps rows after sustained pack/showcase load), masks

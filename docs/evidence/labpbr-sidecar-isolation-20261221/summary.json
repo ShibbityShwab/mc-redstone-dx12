@@ -1,0 +1,14 @@
+{
+  "schema": "redstone.labpbr-sidecar-isolation/1",
+  "sidecar_only_pack": ".eval/packs/RedstonePBR-1.0.0-sidecars.zip sha256 prefix 27af7d2c97ba63f5",
+  "contents": "pack.mcmeta + 2644 _s/_n PNGs; zero base PNG overrides",
+  "loaded": "sprites=3976 labpbr_s=1322 labpbr_n=1322 decodeFail=0 flags=3 size=4096x4096 _s.emissiveTexels=60851 _s.alpha255=0",
+  "control_sprites": "1332 (vanilla, no sidecars)",
+  "findings": {
+    "default_emission1.0": "Cavern/Vista artifacts identical in kind to full calibrated pack; Cavern hero luma93.5 p99206.4 vs control97.4/207.4; MAE sidecars-vs-full calibrated pack 0.94 (hero), i.e. base texture overrides are not the cause.",
+    "emission_zero": "Cavern sidecars0 hero luma93.4 p99206.4 vs control97.4/207.4; MAE9.95, >10% channels20.39%; artifacts persist with additive emission disabled.",
+    "rtx_lights_zero_plus_emission_zero": "artifacts persist with different lighting colors; hero luma102.8 p99207.4 MAE11.64 vs control.",
+    "sidecar_texture_colors": "dark_prismarine_s meanRGB[71.0,128.0,9.0], dark_prismarine_n[128.0,127.9,236.0], amethyst_block_s[146,175,113], amethyst_block_n[128,128,246.3]; rendered artifacts are green/cyan/purple patterned maps matching sidecar texels displayed as albedo."
+  },
+  "conclusion": "sidecar _s/_n PNGs are being sampled/displayed as base albedo; base texture overrides, additive emission, and rtx_lights are ruled out. Atlas sprites count jumps 1332->3976 because sidecar PNGs are enumerated as sprites; likely native block-texture sprite mapping/index or atlas binding contamination. Exclude sidecars from base atlas mapping and verify UV/sprite index with/without pack."
+}
