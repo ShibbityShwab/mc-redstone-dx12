@@ -125,12 +125,18 @@ exit; the file has been re-aligned after this launch.
   emission calibration vs padded-atlas alignment needs isolation. Factory `options.txt` restored
   to `resourcePacks:[]` and pack removed after test. Evidence
   `docs/LABPBR-TANGENT-AND-PACK-RUNTIME-20261221.md`.
+- **Pack emission isolation completed:** re-ran pack/default with `DX12_PT_PRIMARY_EMISSION_SCALE=0`
+  (mechanism log present). White streaks/all-white clipping vanish: p99 254→234.14, all
+  channels≥245 1.343%→0.0%, luma 130.40→126.62, packed-vs-em0 MAE 4.92, warnings empty.
+  Root cause is over-strong additive primary emission from the pack's 65,426 `_s.A` emissive
+  texels (`albedo*emissive*4`) over the already-lit carrier, not atlas alignment. Needs an
+  emission calibration/policy before promoting the pack; factory pack state restored again.
 - **Round-3 gates/live hand-back (code `eb43a03`):** factory unit
   `RUN-20261221-220744-9cb4ad` **PASS** (23 steps); factory smoke
   `RUN-20261221-220838-815d88` **PASS** (10 checks; 3-launch median **213.1 fps** +0.1%,
   spread 1.4%, masks raw 0.307 −0.1%, resolved 0.302 −0.1%; final installed DLL
-  `02877688…`). Tracked client **PID 27272** (owned 48) is live in-world at live-forest
-  max-quality all-on: launch row **62.5 fps**, capture yes, masks raw **0.9610** / resolved
-  **0.9130** (lower than prior 1.0; no warning, needs steady-state watch), FG 1274 rendered /
-  2267 presented, uplift 1.78×, prepareOk 1274/1274, guard released, HUD failures 0. Factory
-  and user configs realigned all-on; resource pack test state removed.
+  `02877688…`). Final tracked client **PID 20568** (owned 48) is live in-world at live-forest
+  max-quality all-on: launch row **62.0 fps**, capture yes, masks raw **0.9580** / resolved
+  **0.9500** (slightly below prior 1.0; no warning, watch at steady state), FG 1324 rendered /
+  2363 presented, uplift 1.78×, prepareOk 1324/1324, guard released, HUD failures 0. Factory
+  and user configs realigned all-on; `resourcePacks:[]` verified and test pack removed.

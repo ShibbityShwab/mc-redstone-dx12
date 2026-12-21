@@ -99,6 +99,26 @@ strong with many `_s.A` emissive texels) and/or atlas/UV alignment for padded si
 strips — not yet isolated. This is a real material-pipeline/ pack-compatibility finding and a
 reason not to ship the pack/default emission as-is.
 
+### Emission isolation completed
+
+Ran the same pack/default arm with the existing opt-in `DX12_PT_PRIMARY_EMISSION_SCALE=0`
+(mechanism log `primary emission scale=0.0 ...` confirmed; pack removed afterwards). Evidence:
+`docs/evidence/labpbr-production-pack-20261221/default-guided-pack-emission0.{png,jsonl}`.
+
+| Pack default arm | fps | GPU mean ms | Mean RGB | Luma mean | p99 | Luma≥220 | all channels≥245 |
+|---|---:|---:|---|---:|---:|---:|---:|
+| Pack, emission scale 1.0 | 55.52 | 16.89 | 126.55, 131.92, 126.66 | 130.40 | 254.0 | 14.23% | **1.343%** |
+| Pack, emission scale 0.0 | 54.06 | 16.63 | 123.20, 128.02, 122.79 | 126.62 | 234.14 | 11.69% | **0.0%** |
+
+Pack-on vs pack-off with emission disabled: MAE **4.92/255**, p99 134, max 245, 10.94% pixels
+>2 (geometry near-identical 202/422/323,976 vs 203/422/325,734, warnings empty). The white
+streaks and all-white clipping disappear completely in the emission-0 image and the chandelier
+keeps its texture detail. **Root cause isolated: additive primary emission from the pack's
+`_s.A` maps (`albedo * emissive * 4`, 65,426 emissive texels) over-brightens/clips over the
+already-lit raster carrier.** It is not an atlas-alignment artifact. A considered fix is an
+emission calibration/composite policy (or lower/disable additive emission when carrying an
+emissive LabPBR pack, guarded per-emitter), not shipping `emissive*4` on top of the carrier.
+
 ## 3. Verdict / next steps
 
 - Tangent fix is a correct, tested material-consumption improvement; keep integrated.
