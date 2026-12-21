@@ -265,13 +265,15 @@ public final class LodRegionCache {
      * 过期后重新入队，真没数据的区块只是多一次 {@code Files.isRegularFile}，很便宜。
      */
     private static final long MISSING_TTL_NS = 15_000_000_000L;
-    private final Map<Long, Long> missing = Collections.synchronizedMap(
-        new LinkedHashMap<Long, Long>(1024, 0.75f, true) {
-            @Override
-            protected boolean removeEldestEntry(Map.Entry<Long, Long> eldest) {
-                return size() > MAX_MISSING;
-            }
-        });
+    /** 连续无数据时的退避上限（5 分钟）：真正未生成的区块不再每 15 秒重读一次。 */
+    private static final long MISSING_MAX_TTL_NS = 300_000_000_000L;
+    /**
+     * 无数据区块 → 指数退避重试计划。旧实现是固定 15 秒 TTL：高度场每次补洞重建
+     * 都会把全部无数据区块重新入队，读完（仍然没有数据）又递增 columnVersion 触发
+     * 下一轮整张高度场重建，形成永不收敛的循环。
+     */
+    private final LodRetryTracker<Long> missing =
+        new LodRetryTracker<>(MAX_MISSING, MISSING_TTL_NS, MISSING_MAX_TTL_NS);
 
     /** 当前存档的 region 目录；{@code null} 表示不可用（多人游戏等）。 */
     private volatile Path regionDir;
@@ -817,17 +819,21 @@ public final class LodRegionCache {
         return data.heights.length == 0 ? null : data;
     }
 
-    /** 该区块是否仍在「确认无数据」的 TTL 内；过期则移除并允许重新请求。 */
+    /**
+     * 该区块是否仍在退避期内。到期 key 由 {@link #prepare} 每帧限量放回，不再在
+     * 采样线程上顺手清掉并立即重新入队。
+     */
     private boolean isKnownMissing(long key) {
-        Long stamp = this.missing.get(key);
-        if (stamp == null) {
-            return false;
-        }
-        if (System.nanoTime() - stamp >= MISSING_TTL_NS) {
-            this.missing.remove(key);
-            return false;
-        }
-        return true;
+        return this.missing.isBlocked(key);
+    }
+
+    /**
+     * 放回至多 {@code limit} 个已到退避期限的无数据列 key，返回实际放回数量。
+     * 由渲染端在「有可见洞、后台空闲、距上次重建超过重试间隔」时调用，保证一次
+     * 补洞重建只重新请求一小批 key，而不是把整份 missing 集合重新入队。
+     */
+    public int releaseMissing(int limit) {
+        return this.missing.releaseDue(System.nanoTime(), limit);
     }
 
     /** 已缓存且可读的区块数（调试用）。 */
@@ -897,16 +903,22 @@ public final class LodRegionCache {
                 } finally {
                     this.pending.remove(key);
                 }
-                // decoded == null 表示本次 IO 失败（如服务端正在写该 region），留待下次重试
-                if (decoded == null || !dir.equals(this.regionDir) || !dimension.equals(this.dimension)) {
+                if (!dir.equals(this.regionDir) || !dimension.equals(this.dimension)) {
+                    continue;
+                }
+                if (decoded == null) {
+                    // 临时 IO 失败（如服务端正在写该 region）：同样纳入退避，到期后由
+                    // prepare() 限量放回。否则旧逻辑只能靠 pending>0 / builtKnown==0
+                    // 反复触发整张高度场重建，或者干脆永远不再重试。
+                    this.missing.block(key, System.nanoTime());
                     continue;
                 }
                 if (decoded == MISSING) {
                     // 无数据只登记在 missing 里，不占用 columns 的容量
-                    this.missing.put(key, System.nanoTime());
+                    this.missing.block(key, System.nanoTime());
                 } else {
                     this.columns.put(key, decoded);
-                    this.missing.remove(key);
+                    this.missing.forget(key);
                 }
                 // 有数据或确认无数据都算一次「列数据状态变化」：渲染端据此重建高度场。
                 // 只在有数据时递增的话，最后一批全是未生成区块时会漏掉一次重建。

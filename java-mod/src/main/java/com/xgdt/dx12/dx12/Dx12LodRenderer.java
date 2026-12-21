@@ -133,6 +133,8 @@ public final class Dx12LodRenderer {
      * 现在已经写进 region」的区块，又不会把重建线程一直压在重复 IO 上。
      */
     private static final long HEIGHTFIELD_RETRY_NS = 30_000_000_000L;
+    /** 一次补洞重建最多放回多少个到期 missing 列 key（旧逻辑是整份清空重排）。 */
+    private static final int HEIGHTFIELD_RETRY_BATCH = 128;
 
     /**
      * 远景雾的完全遮挡距离（方块）。
@@ -829,13 +831,11 @@ public final class Dx12LodRenderer {
      */
     private static final int VOXEL_CENTER_SNAP_CHUNKS = 4;
     /**
-     * 后台空闲且体素覆盖不完整时，重试「读不到」区块的间隔（60 秒）。
-     *
-     * <p>体素区块只能从 region 文件读：原版视距边缘那一圈区块虽然已经生成，但还
-     * 活着、没落盘，第一次读必然 miss。等它们卸载/自动存档写进 region 后再给一次
-     * 机会；间隔太短会把建网线程一直压在重复 IO 上。
+     * 队列低于这个水位时才放回「读不到」区块的重试，避免重试把本来就很长的
+     * 建网队列继续撑大；每次最多放回 {@link #VOXEL_RETRY_BATCH} 个到期 key。
      */
-    private static final long VOXEL_RETRY_INTERVAL_NS = 60_000_000_000L;
+    private static final int VOXEL_RETRY_LOW_WATER = 256;
+    private static final int VOXEL_RETRY_BATCH = 32;
 
     /**
      * 体素顶点缓冲槽位数。
@@ -862,6 +862,12 @@ public final class Dx12LodRenderer {
     /** 上次重拼时的完成计数与半径：任一变化才需要重拼。 */
     private int voxelBuiltCompleted = -1;
     private int voxelBuiltRadius = -1;
+    /** 上次成功上传的区块网格集合（对象身份比较），用于跳过内容没变的重复上传。 */
+    private LodVoxelMesher.Mesh[] voxelBuiltMeshes = new LodVoxelMesher.Mesh[0];
+    private int voxelBuiltMeshCount;
+    /** 诊断：真正上传体素顶点缓冲的次数、因选中集合未变而跳过的次数。 */
+    private int voxelGeometryBuilds;
+    private int voxelSelectionSkips;
     private int voxelBuiltChunkX = Integer.MIN_VALUE;
     private int voxelBuiltChunkZ = Integer.MIN_VALUE;
     private int voxelFrames;
@@ -975,9 +981,6 @@ public final class Dx12LodRenderer {
 
     /** 体素诊断日志的节流时刻（与高度场重建解耦，站着不动也能看到体素状态）。 */
     private long lastVoxelDiagnosticNanos;
-
-    /** 上次定时重试 missing 区块的时刻（{@link System#nanoTime()}）。 */
-    private long lastVoxelRetryNanos;
 
     /** 体素专用管线（32B 顶点 + SRV t0）：首次调用 {@link #createVoxelPipeline} 时缓存。 */
     private final Map<Integer, Long> voxelPipelines = new HashMap<>();
@@ -1141,11 +1144,20 @@ public final class Dx12LodRenderer {
         boolean cooldownReady = now - this.lastBuildNanos
             > Math.max(REBUILD_COOLDOWN_MS * 1_000_000L, this.lastBuildCostNanos * 4L);
         // 补洞重试：仍有角点采不到（未生成区块或临时读失败）且后台已空闲时，
-        // 每 30 秒重建一次。MISSING_TTL 是 15 秒，30 秒足够让「当时读不到、
-        // 现在已经落盘」的区块重新进队列；否则高度场会永久停在第一次的 47% 覆盖率。
+        // 每 30 秒最多重建一次，并且必须先有 missing key 真正退避到期被放回。
+        // 旧逻辑只要「有洞且空闲」就每 30 秒整张重采样：采样又让 15 秒 TTL 过期的
+        // 无数据 key 全部重新入队，读完仍无数据又递增 columnVersion 触发下一轮，
+        // 即使存档完全没有变化也会永远重建。现在没有可重试的新 key 就跳过。
         boolean holesRemain = this.builtVisibleHoles > 0;
         boolean retryHoles = holesRemain && cache.pendingCount() == 0
             && now - this.lastHeightRetryNanos > HEIGHTFIELD_RETRY_NS;
+        // 只有确实有 missing key 退避到期时，重采样才可能带来不同结果；一次最多
+        // 放回一小批，读完仍无数据则按各自更长的退避时间等待下一轮。
+        // 必须等冷却就绪再放回，否则这里放回的 key 没被采样请求，下一帧重试条件
+        // 又因「没有新到期 key」变成 false，这批 key 就白白丢了。
+        if (retryHoles && cooldownReady) {
+            retryHoles = cache.releaseMissing(HEIGHTFIELD_RETRY_BATCH) > 0;
+        }
         boolean rebuild = this.geometry == null
             || base != this.builtBase
             || radiusBlocks != this.builtRadius
@@ -1159,11 +1171,6 @@ public final class Dx12LodRenderer {
             || voxelMaxZ != this.builtVoxelMaxZ
             // 列数据版本单调递增：任何一次读盘完成（含确认无数据）都会触发重建。
             || (cooldownReady && columnVersion != this.builtColumnVersion)
-            // 还有区块在排队读盘：第一次采样几乎全是 miss，pending 归零前持续重建，
-            // 让地形一圈圈长出来。
-            || (cooldownReady && cache.pendingCount() > 0)
-            // 上一次建网一个角点都没采到（刚进世界、区块还没就绪）：不重试就永远空着
-            || (cooldownReady && this.builtKnown == 0)
             || (cooldownReady && retryHoles);
         if (rebuild) {
             long buildStart = System.nanoTime();
@@ -1310,20 +1317,17 @@ public final class Dx12LodRenderer {
             this.voxelBuiltGeneration = generation;
             this.voxelBuiltCompleted = -1;
             this.voxelBuiltRadius = -1;
+            this.voxelBuiltMeshCount = 0;
             this.voxelBuiltChunkX = Integer.MIN_VALUE;
             this.voxelBuiltChunkZ = Integer.MIN_VALUE;
         }
-        // 定时重试「读不到」的区块：玩家走动时新生成的区块会陆续写进 region 文件，
-        // 只靠跨区块时清 missing，站着不动或原地挂机就永远补不上外圈。这里在后台
-        // 完全空闲（pending=0）且覆盖还不完整时每 60 秒清一次 missing，让下一轮
-        // 重建重新读盘。间隔足够长，不会把建网线程一直压在重复 IO 上。
-        long nowNanos = System.nanoTime();
-        if (voxelRadius > 0 && cache.pendingCount() == 0
-            && nowNanos - this.lastVoxelRetryNanos > VOXEL_RETRY_INTERVAL_NS
-            && (this.voxelDrawnOuterRing <= 0
-                || this.voxelCoverRadius < voxelRadius - 16.0f)) {
-            this.lastVoxelRetryNanos = nowNanos;
-            cache.retryMissing();
+        // 重试「读不到」的区块：缓存内部按 key 指数退避，每次只放回到期的一小批。
+        // 队列低于低水位时才放回，避免重试把本来就很长的建网队列继续撑大；不再
+        // 整份清空 missing（那会让几千个未生成区块同时重新入队），也不再每 60 秒
+        // 把整批 key 重新读一遍。跨 64 方块格时同样只靠这套退避，不额外清空。
+        if (voxelRadius > 0 && cache.pendingCount() < VOXEL_RETRY_LOW_WATER
+            && LodRegionCache.getInstance().isAvailable()) {
+            cache.retryMissing(VOXEL_RETRY_BATCH);
         }
         int completed = cache.completedCount();
         // 环中心吸附到 64 方块网格：相机在同一格内走动时几何不动，高度场的剔除
@@ -1348,10 +1352,6 @@ public final class Dx12LodRenderer {
         this.voxelBuiltRadius = voxelRadius;
         this.voxelBuiltChunkX = camChunkX;
         this.voxelBuiltChunkZ = camChunkZ;
-        if (moved) {
-            // 走动后新生成的区块可能刚写进 region 文件，给之前读不到的区块一次机会
-            cache.retryMissing();
-        }
 
         if (voxelRadius <= 0) {
             clearVoxelCover();
@@ -1445,6 +1445,16 @@ public final class Dx12LodRenderer {
                 }
             }
         }
+        // 选中集合与上一次真正上传的完全一致（同样的网格对象、同样的完整环、同样的
+        // 半径）就不必再复制几十 MB 顶点。后台在更外圈建好新区块时 completed 也会变，
+        // 但那些区块还没进入可绘制的连续完整环，旧逻辑会因此反复重拼完全相同的几何。
+        if (!moved
+            && outerRing == this.voxelDrawnOuterRing
+            && voxelRadius == this.voxelDrawnRadius
+            && this.voxelSelectionEquals(selected, count)) {
+            this.voxelSelectionSkips++;
+            return;
+        }
         // 覆盖只增不减：相机跨区块时，新进来的那一环往往还没建好，如果这时把
         // outerRing 缩回 0，远景就会在「有体素 / 没体素」之间反复切换。只要上一份
         // 几何还盖着相机，就先保留它，等后台补齐后再一次性换过去。
@@ -1496,6 +1506,26 @@ public final class Dx12LodRenderer {
         this.voxelMaxBlockX = (camChunkX + outerRing) * 16;
         this.voxelMinBlockZ = minChunkZ * 16;
         this.voxelMaxBlockZ = (camChunkZ + outerRing) * 16;
+        if (this.voxelBuiltMeshes.length < count) {
+            this.voxelBuiltMeshes = new LodVoxelMesher.Mesh[Math.max(count, 64)];
+        }
+        System.arraycopy(selected, 0, this.voxelBuiltMeshes, 0, count);
+        this.voxelBuiltMeshCount = count;
+        this.voxelGeometryBuilds++;
+    }
+
+    /** 当前选中的区块网格是否与上一次上传的集合逐个是同一个对象。 */
+    private boolean voxelSelectionEquals(LodVoxelMesher.Mesh[] selected, int count) {
+        if (count != this.voxelBuiltMeshCount) {
+            return false;
+        }
+        LodVoxelMesher.Mesh[] built = this.voxelBuiltMeshes;
+        for (int i = 0; i < count; i++) {
+            if (selected[i] != built[i]) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /**
@@ -1517,10 +1547,11 @@ public final class Dx12LodRenderer {
         this.lastVoxelDiagnosticNanos = now;
         LodVoxelCache cache = LodVoxelCache.getInstance();
         LodRegionCache region = LodRegionCache.getInstance();
-        LOGGER.info("[lod] 体素: 目标半径={} 覆盖半径={} 完整环={} 面={} 缓存[已建={} 缺={} 排队={} 完成={}] 高度场[重建={} 采样={}/{} 可见洞={}] UV={} 存储[{}]",
+        LOGGER.info("[lod] 体素: 目标半径={} 覆盖半径={} 完整环={} 面={} 缓存[已建={} 缺={} 排队={} 完成={} 重试={}] 体素[重建={} 选择跳过={}] 高度场[重建={} 采样={}/{} 可见洞={}] UV={} 存储[{}]",
             voxelRadius, (int) this.voxelCoverRadius, this.voxelDrawnOuterRing,
             this.voxelFaceCount, cache.readyCount(), cache.missingCount(),
-            cache.pendingCount(), cache.completedCount(),
+            cache.pendingCount(), cache.completedCount(), cache.retryCount(),
+            this.voxelGeometryBuilds, this.voxelSelectionSkips,
             this.heightfieldBuilds, this.builtKnown, this.builtTotal, this.builtVisibleHoles,
             region.isSpriteUvReady() ? "就绪" : "未就绪", region.storeStats());
     }
@@ -1545,6 +1576,7 @@ public final class Dx12LodRenderer {
         this.voxelMaxBlockX = 0;
         this.voxelMinBlockZ = 1;
         this.voxelMaxBlockZ = 0;
+        this.voxelBuiltMeshCount = 0;
     }
 
     /** 体素顶点缓冲（CPU 映射，按槽位轮换）与 4 顶点/面的共享静态索引。 */
