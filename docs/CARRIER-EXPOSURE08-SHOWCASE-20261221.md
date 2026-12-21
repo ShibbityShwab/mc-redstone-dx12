@@ -1,5 +1,11 @@
 # Carrier exposure 0.8 — full 29-shot paired showcase review (2026-12-21)
 
+> **Superseded for visual acceptance by `CARRIER-EXPOSURE08-PINNED-20261221.md`**, which repeats
+> the 29-shot paired control vs 0.8 comparison under the cloud-pinned harness (both arms
+> `warnings=[]`). The cloud anomalies described below were later root-caused to vanilla clouds
+> and fixed in `scripts/bench.ps1`; this historical clouds-on evidence is retained for the
+> investigation trail.
+
 Status: **owner-review evidence complete on the current build and factory world state.** A
 default-off `DX12_PT_GUIDED_CARRIER_EXPOSURE=0.8` run was compared against a current-build
 no-env control on all six showcase scenes / **29 shots**. Candidate consistently lowers

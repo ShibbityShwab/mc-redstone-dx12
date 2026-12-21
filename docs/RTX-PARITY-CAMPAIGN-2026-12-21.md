@@ -214,3 +214,16 @@ exit; the file has been re-aligned after this launch.
   uplift 1.79×, prepareOk 1287/1287, guard released, HUD failures 0; clouds retained
   true/128 via `-NoCloudPin`, `resourcePacks:[]`, configs aligned. Code unchanged since
   round-5 factory unit/smoke PASS runs; round 6 added showcase evidence/docs only.
+
+## Round 7 addendum (goal round 6 continuation)
+
+- **Clean cloud-pinned carrier-exposure paired review (29 shots):** control `pinned-20261221-*`
+  vs `pinned08-20261221-*` (env `DX12_PT_GUIDED_CARRIER_EXPOSURE=0.8`), same suite/build,
+  both arms **29/29 capture OK, 29/29 warnings empty**. Luma mean 109.69→99.32 (−9.45%),
+  reduced in **29/29** shots (ratios 0.888–0.933). Mean luma≥220 **2.627%→0.774%** (−70.5%),
+  all-channel≥245 **0.0111%→0.0033%** (−70%), dark<8 mean 0.423→0.417% (worst 1.848%, no
+  shadow crush); one-pass fps 52.85→50.92 (noise, no performance claim). Paired sheets reviewed
+  for Atrium/Cavern/Vista (clean, richer, textures/glass preserved) and prior Forge/Horde/
+  Foundry pattern; evidence `docs/CARRIER-EXPOSURE08-PINNED-20261221.md`. 0.8 recommended
+  candidate; shipped default remains 1.0 pending owner approval. Earlier clouds-on review is
+  marked superseded for visual acceptance.
