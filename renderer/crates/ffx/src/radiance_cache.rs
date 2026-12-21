@@ -567,6 +567,9 @@ pub struct NrcRuntime {
     /// A mode change forces a cache reset so hybrid-trained state never leaks into
     /// the bridged route (or the other way round).
     path_bridge_active: bool,
+    /// Cumulative host-side pass counters for the live frame path (the closed-gate inference
+    /// cadence and idle-skip experiments). Not part of the frozen 33-float JNI diagnostics.
+    update_counters: NrcUpdateCounters,
 }
 
 impl Default for NrcRuntime {
@@ -631,6 +634,7 @@ impl NrcRuntime {
             live_frames: 0,
             last_frame_log: None,
             path_bridge_active: false,
+            update_counters: NrcUpdateCounters::default(),
         }
     }
 
@@ -1250,6 +1254,7 @@ impl NrcRuntime {
         self.frame_state = NrcFrameState::default();
         self.last_frame_log = None;
         self.path_bridge_active = false;
+        self.update_counters = NrcUpdateCounters::default();
         evidence("[dx12-nrc-gi] context destroyed (runtime DLL intentionally stays loaded)");
     }
 
@@ -2442,10 +2447,36 @@ pub struct NrcFrameStats {
     pub frame: u64,
     pub grid: (u32, u32),
     pub grid_count: u32,
+    /// Full-grid inference records actually submitted to the provider this frame (0 when the
+    /// closed-gate inference skip or cadence omitted the INFERENCE pass).
     pub inference: u32,
     pub training: u32,
     pub reset: bool,
     pub millis: f64,
+    /// Whether the provider dispatch happened at all this frame (false on an idle closed gate).
+    pub provider_dispatched: bool,
+    /// Whether the provider INFERENCE flag was passed this frame.
+    pub inference_dispatched: bool,
+    /// Whether the provider TRAINING flag was passed this frame.
+    pub training_dispatched: bool,
+}
+
+/// Cumulative host-side counts of the live NRC frame path's provider work.
+///
+/// These are deliberately host counters, not provider timestamps: they measure how many frames
+/// asked the provider for inference/training and how many closed-gate frames skipped work, so an
+/// A/B can state exactly how much dispatch work the cadence removed before looking at GPU timing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct NrcUpdateCounters {
+    pub frames: u64,
+    pub provider_dispatches: u64,
+    pub inference_passes: u64,
+    pub training_passes: u64,
+    /// Closed-gate frames where full-grid inference was skipped (training may still have run).
+    pub inference_skipped_closed_gate: u64,
+    /// Closed-gate frames where the provider dispatch itself was skipped (no inference, no
+    /// training, no reset).
+    pub provider_skipped_idle: u64,
 }
 
 /// The measured diagnostics the frozen `dx12NrcDiag` array exposes (`jni_bridge_nrc.cpp:243-270`).
@@ -2734,6 +2765,10 @@ struct NrcLiveState {
     /// explicit transition before the first kernel — otherwise the readback's
     /// `UAV → COPY_SOURCE → UAV` barriers name a state the buffer was never in.
     working_promoted: bool,
+    /// Whether the most recent frame recorded on this size ran the provider INFERENCE pass.
+    /// Only such a frame's metric/readback may feed the gate confidence (see
+    /// [`readback_copy_due`]).
+    last_inference: bool,
 }
 
 // SAFETY: `params_ptr` is a persistent mapping owned by `params`, which the state owns; every use
@@ -3037,6 +3072,7 @@ impl NrcLiveState {
             read_pending: false,
             copied_frame: 0,
             working_promoted: false,
+            last_inference: false,
         };
         evidence(
             "[dx12-nrc-gi] live pipeline ready: rootSig=CBV(b0)/SRV(t0..t5)/UAV(u0..u16) slots=23",
@@ -3925,6 +3961,143 @@ fn bridge_stage_plan(bridge: bool, debug_view: u32, bridge_gate: f32) -> BridgeS
     }
 }
 
+/// Environment variable for the experimental closed-gate inference cadence.
+///
+/// Unset, empty or `1` keeps full-grid inference on every frame where the bridge correction gate
+/// is closed (the frozen behaviour, except for the semantics-preserving idle skip in
+/// [`provider_pass_plan`]). A value `N` in `2..=600` runs full-grid inference only when
+/// `frame % N == 0` while the normal-view bridge gate is effectively zero. Training, hold-out
+/// tracing, the coverage ramp and the gate computation continue on every frame, and the first
+/// frame with a positive gate runs full inference again. This is an experiment switch, default
+/// off, until an in-world A/B validates it.
+pub const NRC_CLOSED_GATE_INFERENCE_CADENCE_ENV: &str = "DX12_NRC_CLOSED_GATE_INFERENCE_CADENCE";
+
+/// Upper bound accepted by [`NRC_CLOSED_GATE_INFERENCE_CADENCE_ENV`]. Large enough to suppress
+/// nearly all warm-up inference, small enough that the counter and log formatting stay bounded.
+const NRC_CLOSED_GATE_INFERENCE_CADENCE_MAX: u32 = 600;
+
+/// Parsed value of [`NRC_CLOSED_GATE_INFERENCE_CADENCE_ENV`]. `Invalid` is kept distinct from
+/// `Unset` so a typo is reported once instead of silently looking like a default run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum InferenceCadenceEnv {
+    Unset,
+    Invalid,
+    Cadence(u32),
+}
+
+/// Parse the raw environment value without touching the process environment.
+///
+/// Empty/whitespace means unset. Only decimal integers in `1..=600` are accepted; every other
+/// value (including `0`, negatives, fractions and non-numeric text) is rejected.
+fn parse_inference_cadence(raw: Option<&str>) -> InferenceCadenceEnv {
+    let Some(raw) = raw else {
+        return InferenceCadenceEnv::Unset;
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return InferenceCadenceEnv::Unset;
+    }
+    match trimmed.parse::<u32>() {
+        Ok(value) if (1..=NRC_CLOSED_GATE_INFERENCE_CADENCE_MAX).contains(&value) => {
+            InferenceCadenceEnv::Cadence(value)
+        }
+        _ => InferenceCadenceEnv::Invalid,
+    }
+}
+
+/// Read [`NRC_CLOSED_GATE_INFERENCE_CADENCE_ENV`] once per process. An unparseable value is
+/// logged once and treated as `1`, so the default behaviour is preserved for any bad input.
+fn closed_gate_inference_cadence() -> u32 {
+    static PARSED: OnceLock<InferenceCadenceEnv> = OnceLock::new();
+    static INVALID_LOGGED: OnceLock<()> = OnceLock::new();
+    let parsed = *PARSED.get_or_init(|| {
+        parse_inference_cadence(
+            std::env::var(NRC_CLOSED_GATE_INFERENCE_CADENCE_ENV)
+                .ok()
+                .as_deref(),
+        )
+    });
+    match parsed {
+        InferenceCadenceEnv::Unset => 1,
+        InferenceCadenceEnv::Cadence(value) => value,
+        InferenceCadenceEnv::Invalid => {
+            if INVALID_LOGGED.set(()).is_ok() {
+                evidence(format!(
+                    "[dx12-nrc-gi] ignoring {NRC_CLOSED_GATE_INFERENCE_CADENCE_ENV}: expected an \
+                     integer in [1,{NRC_CLOSED_GATE_INFERENCE_CADENCE_MAX}]; closed-gate inference \
+                     cadence stays 1 (every frame)"
+                ));
+            }
+            1
+        }
+    }
+}
+
+/// The provider work actually dispatched for one frame.
+///
+/// `training` is independent of `inference`: the provider's TRAINING pass consumes the
+/// hold-out/training records written by `NrcTraceSamples` (`TrainIn`, `TrainTarget`,
+/// `Counters[1]`), not the full-grid `PredIn` batch that only the INFERENCE pass evaluates.
+/// `dispatch` is false only when none of inference, training or reset is requested.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ProviderPassPlan {
+    dispatch: bool,
+    inference: bool,
+    training: bool,
+}
+
+/// Decide the provider and full-grid inference work for one frame.
+///
+/// In path-trace bridge mode at the normal composite view with the correction gate closed
+/// (`!(gate > 0.0)`, matching the shader's `!(Misc5.z > 0.0)`):
+///
+/// * a reset frame still runs full inference (reset is rare and must not depend on a cadence);
+/// * with the default cadence (`1`) a training frame keeps the frozen full inference pass, while
+///   a frame with no training queued skips inference and the provider dispatch entirely — the
+///   provider output is provably unread because `NrcModulate` writes the closed-gate early-out;
+/// * with a cadence `N > 1` full inference runs only when `frame % N == 0`; every other closed
+///   gate frame still runs TRAINING if it is a training frame.
+///
+/// Hybrid NRC, debug views, any positive gate and any reset frame keep the frozen full-grid
+/// inference. NaN and negative gates count as closed exactly like the shader.
+#[allow(clippy::too_many_arguments)]
+fn provider_pass_plan(
+    bridge: bool,
+    debug_view: u32,
+    bridge_gate: f32,
+    do_train: bool,
+    reset: bool,
+    closed_gate_cadence: u32,
+    frame: u64,
+) -> ProviderPassPlan {
+    let closed_gate = bridge && debug_view == 0 && !(bridge_gate > 0.0);
+    let cadence = u64::from(closed_gate_cadence.max(1));
+    let inference = if !closed_gate || reset {
+        true
+    } else if cadence > 1 {
+        frame % cadence == 0
+    } else {
+        // Default cadence: preserve the frozen full inference on every training frame and skip
+        // only a genuinely idle closed-gate frame (no training queued, no reset).
+        do_train
+    };
+    let training = do_train;
+    ProviderPassPlan {
+        dispatch: inference || training || reset,
+        inference,
+        training,
+    }
+}
+
+/// Whether the previous frame's readback should be submitted.
+///
+/// A frame recorded without provider inference leaves `PredOut` stale; its metric must never
+/// become the diagnostic/confidence input that opens the correction gate. Only a frame that ran
+/// inference (`previous_inference`) and has not already got a copy in flight is submitted.
+fn readback_copy_due(previous_frame: u64, read_pending: bool, previous_inference: bool) -> bool {
+    previous_frame > 0 && !read_pending && previous_inference
+}
+
 /// Fill the 544-byte cbuffer exactly like `nrc_gi.cpp:1734-1791`.
 #[allow(clippy::too_many_arguments)]
 fn build_params(
@@ -4364,6 +4537,7 @@ impl NrcRuntime {
             provider,
             provider_promoted,
             path_bridge_active,
+            update_counters,
             ..
         } = self;
         let cfg = *config;
@@ -4404,7 +4578,7 @@ impl NrcRuntime {
 
         // Copy the previous frame's counters/metric/predictions into the readback buffer. The copy
         // list executes between the previous frame's submitted list and this frame's list.
-        if !state.read_pending && frame_state.frame > 0 {
+        if readback_copy_due(frame_state.frame, state.read_pending, state.last_inference) {
             state.submit_readback_copy(device, buffers, frame_state.frame)?;
         }
 
@@ -4562,6 +4736,16 @@ impl NrcRuntime {
             );
         }
         let stage_plan = bridge_stage_plan(bridge, cfg.debug_view, params.misc5[2]);
+        let closed_gate_cadence = closed_gate_inference_cadence();
+        let pass_plan = provider_pass_plan(
+            bridge,
+            cfg.debug_view,
+            params.misc5[2],
+            do_train,
+            reset,
+            closed_gate_cadence,
+            frame,
+        );
         // SAFETY: `state.params` was mapped for 544 bytes at creation and stays mapped.
         unsafe { params.write_to(state.params_ptr) };
 
@@ -4633,9 +4817,14 @@ impl NrcRuntime {
             ));
         }
 
-        // Stage A: counters + metric, then the grid emission.
+        // Stage A: counters + metric, then the grid emission. When the closed-gate plan omits
+        // provider inference, the full-grid emission has no consumer: NrcModulate takes its
+        // closed-gate early-out, the metric is skipped (its PredOut would be stale), and
+        // NrcTraceSamples samples its own hold-out/training cells directly.
         state.dispatch(&list, PSO_CLEAR, 1, 1);
-        state.dispatch(&list, PSO_EMIT, state.grid_count.div_ceil(64), 1);
+        if pass_plan.inference {
+            state.dispatch(&list, PSO_EMIT, state.grid_count.div_ceil(64), 1);
+        }
         let trace_count = state.holdout + effective_train;
         if trace_count > 0 {
             state.dispatch(&list, PSO_TRACE, trace_count.div_ceil(64), 1);
@@ -4643,8 +4832,11 @@ impl NrcRuntime {
 
         // Stage C: the provider (inference, plus training on a training frame).
         let ffx = buffers.ffx();
-        let mut flags = FFX_RADIANCE_CACHE_DISPATCH_INFERENCE;
-        if do_train {
+        let mut flags = 0u32;
+        if pass_plan.inference {
+            flags |= FFX_RADIANCE_CACHE_DISPATCH_INFERENCE;
+        }
+        if pass_plan.training {
             flags |= FFX_RADIANCE_CACHE_DISPATCH_TRAINING;
         }
         if reset {
@@ -4653,28 +4845,36 @@ impl NrcRuntime {
         if learning_rate > 0.0 {
             flags |= FFX_RADIANCE_CACHE_OVERRIDE_LEARNING_RATE;
         }
-        let desc = DispatchDescRadianceCache {
-            header: FfxApiHeader {
-                r#type: FFX_API_DISPATCH_DESC_TYPE_RADIANCECACHE,
-                next: ptr::null_mut(),
-            },
-            command_list: Interface::as_raw(&list),
-            prediction_inputs: ffx.prediction_inputs,
-            prediction_outputs: ffx.prediction_outputs,
-            train_inputs: ffx.train_inputs,
-            train_targets: ffx.train_targets,
-            sample_counters: ffx.sample_counters,
-            flags,
-            overrides: RadianceCacheOverrides {
-                learning_rate,
-                weight_smoothing: 0.0,
-            },
-        };
         // SAFETY: `library` owns the resolved `ffxDispatch`, `context` is the live NRC context, and
-        // `desc` (with the contract-bound buffer records) outlives the call. The SEH shim catches a
-        // provider fault.
-        let outcome = unsafe {
-            guarded::dispatch_guarded(library, context.raw(), &desc.header as *const FfxApiHeader)
+        // `desc` (with the contract-bound buffer records) outlives the call. The SEH shim catches
+        // a provider fault. With no inference, training or reset queued there is no dispatch.
+        let outcome = if pass_plan.dispatch {
+            let desc = DispatchDescRadianceCache {
+                header: FfxApiHeader {
+                    r#type: FFX_API_DISPATCH_DESC_TYPE_RADIANCECACHE,
+                    next: ptr::null_mut(),
+                },
+                command_list: Interface::as_raw(&list),
+                prediction_inputs: ffx.prediction_inputs,
+                prediction_outputs: ffx.prediction_outputs,
+                train_inputs: ffx.train_inputs,
+                train_targets: ffx.train_targets,
+                sample_counters: ffx.sample_counters,
+                flags,
+                overrides: RadianceCacheOverrides {
+                    learning_rate,
+                    weight_smoothing: 0.0,
+                },
+            };
+            unsafe {
+                guarded::dispatch_guarded(
+                    library,
+                    context.raw(),
+                    &desc.header as *const FfxApiHeader,
+                )
+            }
+        } else {
+            Ok(())
         };
         match outcome {
             Ok(()) => {}
@@ -4695,13 +4895,17 @@ impl NrcRuntime {
                 return Err(error);
             }
         }
-        record_global_uav_barrier(&list);
-        // ffxDispatch leaves the provider's root signature and heap bound; take ours back before
-        // the remaining kernels (the frozen `bindOurs()`).
-        state.bind(&list);
+        if pass_plan.dispatch {
+            record_global_uav_barrier(&list);
+            // ffxDispatch leaves the provider's root signature and heap bound; take ours back
+            // before the remaining kernels (the frozen `bindOurs()`).
+            state.bind(&list);
+        }
 
         // Stage B/D: measured error, predictions → reduced-res texture, calibration, composite.
-        state.dispatch(&list, PSO_METRIC, 1, 1);
+        if pass_plan.inference {
+            state.dispatch(&list, PSO_METRIC, 1, 1);
+        }
         if stage_plan.copy_predictions {
             state.dispatch(
                 &list,
@@ -4722,15 +4926,42 @@ impl NrcRuntime {
             nrc_transition(inputs.context, path_indirect, ResourceUse::Common)?;
         }
 
+        state.last_inference = pass_plan.inference;
+        update_counters.frames = update_counters.frames.saturating_add(1);
+        if pass_plan.dispatch {
+            update_counters.provider_dispatches =
+                update_counters.provider_dispatches.saturating_add(1);
+        } else {
+            update_counters.provider_skipped_idle =
+                update_counters.provider_skipped_idle.saturating_add(1);
+        }
+        if pass_plan.inference {
+            update_counters.inference_passes = update_counters.inference_passes.saturating_add(1);
+        } else {
+            update_counters.inference_skipped_closed_gate = update_counters
+                .inference_skipped_closed_gate
+                .saturating_add(1);
+        }
+        if pass_plan.training {
+            update_counters.training_passes = update_counters.training_passes.saturating_add(1);
+        }
+
         *live_frames = live_frames.saturating_add(1);
         let stats = NrcFrameStats {
             frame,
             grid: (state.grid_w, state.grid_h),
             grid_count: state.grid_count,
-            inference: state.grid_count,
+            inference: if pass_plan.inference {
+                state.grid_count
+            } else {
+                0
+            },
             training: effective_train,
             reset,
             millis: 0.0,
+            provider_dispatched: pass_plan.dispatch,
+            inference_dispatched: pass_plan.inference,
+            training_dispatched: pass_plan.training,
         };
         // Bridge work plan in the periodic evidence line: gate = Misc5.z
         // (ramp * confidence), targets = full grid in EmitGrid or only the
@@ -4741,8 +4972,29 @@ impl NrcRuntime {
             } else {
                 ""
             };
+            let provider_note = if closed_gate_cadence > 1
+                || !pass_plan.inference
+                || update_counters.inference_skipped_closed_gate > 0
+            {
+                let mode = match (pass_plan.inference, pass_plan.training) {
+                    (true, true) => "infer+train",
+                    (true, false) => "infer-only",
+                    (false, true) => "train-only",
+                    (false, false) => "skip",
+                };
+                format!(
+                    " provider={mode} cadence={closed_gate_cadence} inferPass={} trainPass={} \
+                     skippedInfer={} skippedIdle={}",
+                    update_counters.inference_passes,
+                    update_counters.training_passes,
+                    update_counters.inference_skipped_closed_gate,
+                    update_counters.provider_skipped_idle,
+                )
+            } else {
+                String::new()
+            };
             format!(
-                " bridgeGate={:.4} targets={} calib={} predCopy={} guides={}{lock_note}",
+                " bridgeGate={:.4} targets={} calib={} predCopy={} guides={}{lock_note}{provider_note}",
                 params.misc5[2],
                 if stage_plan.emit_full_grid_targets {
                     "full-grid"
@@ -4844,6 +5096,14 @@ impl NrcRuntime {
     #[must_use]
     pub fn live_frames(&self) -> u64 {
         self.live_frames
+    }
+
+    /// Cumulative provider/inference/training pass counters since construction or the last
+    /// shutdown reset. Intended for tests and the experimental closed-gate cadence A/B; the
+    /// frozen 33-float JNI diagnostics are unchanged.
+    #[must_use]
+    pub fn update_counters(&self) -> NrcUpdateCounters {
+        self.update_counters
     }
 }
 
@@ -6886,6 +7146,208 @@ mod tests {
         // added for it, and the shader still reads the same Misc5.z field.
         let setter = ["set_fixed_", "gate"].concat();
         assert!(!source.contains(&setter));
+    }
+
+    #[test]
+    fn closed_gate_inference_cadence_env_accepts_only_integers_in_range() {
+        assert_eq!(parse_inference_cadence(None), InferenceCadenceEnv::Unset);
+        assert_eq!(
+            parse_inference_cadence(Some("")),
+            InferenceCadenceEnv::Unset
+        );
+        assert_eq!(
+            parse_inference_cadence(Some(" \t\n")),
+            InferenceCadenceEnv::Unset
+        );
+        assert_eq!(
+            parse_inference_cadence(Some("1")),
+            InferenceCadenceEnv::Cadence(1)
+        );
+        assert_eq!(
+            parse_inference_cadence(Some(" 16 ")),
+            InferenceCadenceEnv::Cadence(16)
+        );
+        assert_eq!(
+            parse_inference_cadence(Some("600")),
+            InferenceCadenceEnv::Cadence(NRC_CLOSED_GATE_INFERENCE_CADENCE_MAX)
+        );
+        for bad in [
+            "0", "-1", "601", "1.0", "2x", "NaN", "inf", "true", "0x10", "1e1",
+        ] {
+            assert_eq!(
+                parse_inference_cadence(Some(bad)),
+                InferenceCadenceEnv::Invalid,
+                "{bad:?} must be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn provider_pass_plan_skips_only_closed_gate_work_and_keeps_open_gate_full_inference() {
+        let full = ProviderPassPlan {
+            dispatch: true,
+            inference: true,
+            training: true,
+        };
+        let infer_only = ProviderPassPlan {
+            dispatch: true,
+            inference: true,
+            training: false,
+        };
+        let train_only = ProviderPassPlan {
+            dispatch: true,
+            inference: false,
+            training: true,
+        };
+        let idle = ProviderPassPlan {
+            dispatch: false,
+            inference: false,
+            training: false,
+        };
+
+        // Default cadence: a training frame at a closed gate is the frozen full pass, and a
+        // genuinely idle closed-gate frame (no training queued, no reset) skips the provider.
+        assert_eq!(provider_pass_plan(true, 0, 0.0, true, false, 1, 1), full);
+        assert_eq!(provider_pass_plan(true, 0, 0.0, false, false, 1, 1), idle);
+        // Reset is never cadenced: it keeps full inference even at a closed gate.
+        assert_eq!(
+            provider_pass_plan(true, 0, 0.0, false, true, 16, 1),
+            ProviderPassPlan {
+                dispatch: true,
+                inference: true,
+                training: false
+            }
+        );
+        assert_eq!(provider_pass_plan(true, 0, 0.0, true, true, 16, 1), full);
+
+        // Experimental cadence 4: every closed-gate training frame still trains; full inference
+        // runs only on frame multiples of 4.
+        for frame in 1..=8u64 {
+            let plan = provider_pass_plan(true, 0, 0.0, true, false, 4, frame);
+            assert!(plan.training, "training must continue on frame {frame}");
+            assert!(plan.dispatch);
+            assert_eq!(plan.inference, frame % 4 == 0, "frame {frame}");
+            if frame % 4 == 0 {
+                assert_eq!(plan, full);
+            } else {
+                assert_eq!(plan, train_only);
+            }
+        }
+        // With no training queued, non-cadence frames skip even the provider dispatch.
+        for frame in 1..=8u64 {
+            let plan = provider_pass_plan(true, 0, 0.0, false, false, 4, frame);
+            assert_eq!(plan.training, false);
+            if frame % 4 == 0 {
+                assert_eq!(plan, infer_only);
+            } else {
+                assert_eq!(plan, idle);
+            }
+        }
+
+        // Any positive gate (even tiny) runs full inference on every frame.
+        assert_eq!(
+            provider_pass_plan(true, 0, 1.0e-6, true, false, 16, 1),
+            full
+        );
+        assert_eq!(
+            provider_pass_plan(true, 0, 1.0e-6, false, false, 16, 1),
+            infer_only
+        );
+        // Debug views and hybrid NRC always run full inference: their consumers read PredOut /
+        // GridTarget every frame even when the bridge correction gate is zero.
+        assert_eq!(
+            provider_pass_plan(true, 1, 0.0, false, false, 16, 1),
+            infer_only
+        );
+        assert_eq!(
+            provider_pass_plan(false, 0, 0.0, false, false, 16, 1),
+            infer_only
+        );
+        // NaN and negative gates are closed exactly like the shader's `!(gate > 0.0)` test.
+        assert_eq!(
+            provider_pass_plan(true, 0, f32::NAN, true, false, 16, 1),
+            train_only
+        );
+        assert_eq!(
+            provider_pass_plan(true, 0, -1.0, true, false, 16, 1),
+            train_only
+        );
+        assert_eq!(provider_pass_plan(true, 0, -0.0, false, false, 1, 1), idle);
+        // Cadence 1 explicitly requested is the frozen every-training-frame inference path.
+        for frame in 1..=8u64 {
+            assert_eq!(
+                provider_pass_plan(true, 0, 0.0, true, false, 1, frame),
+                full
+            );
+        }
+    }
+
+    #[test]
+    fn closed_gate_cadence_removes_inference_from_a_full_warmup_without_losing_training() {
+        const GRID_R1: u32 = 2560 * 1440;
+        const TRAIN: u32 = 2048;
+        const CADENCE: u32 = 16;
+        let full_steps = path_bridge_full_coverage_train_steps(GRID_R1, TRAIN);
+        assert_eq!(full_steps, 1800);
+        let mut inference_frames = 0u64;
+        let mut training_frames = 0u64;
+        let mut dispatch_frames = 0u64;
+        for frame in 1..=full_steps as u64 {
+            let plan = provider_pass_plan(true, 0, 0.0, true, false, CADENCE, frame);
+            if plan.inference {
+                inference_frames += 1;
+            }
+            if plan.training {
+                training_frames += 1;
+            }
+            if plan.dispatch {
+                dispatch_frames += 1;
+            }
+        }
+        assert_eq!(inference_frames, full_steps as u64 / u64::from(CADENCE));
+        assert_eq!(training_frames, full_steps as u64);
+        assert_eq!(dispatch_frames, full_steps as u64);
+        assert!(
+            inference_frames * 10 < full_steps as u64,
+            "cadence 16 must remove >90% of full-grid inference frames during a clean warm-up"
+        );
+        // The coverage ramp is a function of train_steps only; every training frame was kept.
+        assert_eq!(path_bridge_ramp(full_steps, GRID_R1, TRAIN), 1.0);
+    }
+
+    #[test]
+    fn readback_copy_is_submitted_only_for_an_inference_frame_without_one_in_flight() {
+        assert!(readback_copy_due(1, false, true));
+        assert!(!readback_copy_due(0, false, true), "no previous frame");
+        assert!(!readback_copy_due(1, true, true), "copy already pending");
+        assert!(
+            !readback_copy_due(1, false, false),
+            "a frame without inference has stale PredOut metric"
+        );
+    }
+
+    /// Pin that the new pass plan and the readback-freshness guard are actually wired into
+    /// `record_frame`, not merely present as helpers. Markers are assembled at run time so this
+    /// test's own source text cannot satisfy the checks.
+    #[test]
+    fn closed_gate_inference_plan_is_wired_into_record_frame() {
+        let source = include_str!("radiance_cache.rs");
+        for marker in [
+            ["let pass_plan = ", "provider_pass_plan("].concat(),
+            ["state.last_inference = ", "pass_plan.inference;"].concat(),
+            ["let outcome = if pass_plan.dispatch", " {"].concat(),
+            [
+                "if pass_plan.inference {",
+                "\n            state.dispatch(&list, PSO_EMIT",
+            ]
+            .concat(),
+        ] {
+            assert!(
+                source.contains(marker.as_str()),
+                "closed-gate inference plan source lost {marker:?}"
+            );
+        }
+        assert!(source.contains("readback_copy_due("));
     }
 
     /// Source contract for the path-trace bridge tuning (F-013-A, 2026-12-20). The visual
