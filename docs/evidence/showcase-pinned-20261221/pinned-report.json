@@ -1,0 +1,1859 @@
+{
+  "scenes": {
+    "atrium": {
+      "baseline": {
+        "rows": 5,
+        "fps_mean": 43.9,
+        "warnings_empty": true,
+        "capture_ok": true
+      },
+      "carrier08": {
+        "rows": 5,
+        "fps_mean": 40.47,
+        "warnings_empty": true,
+        "capture_ok": true
+      }
+    },
+    "forge": {
+      "baseline": {
+        "rows": 5,
+        "fps_mean": 42.46,
+        "warnings_empty": true,
+        "capture_ok": true
+      },
+      "carrier08": {
+        "rows": 5,
+        "fps_mean": 42.34,
+        "warnings_empty": true,
+        "capture_ok": true
+      }
+    },
+    "horde": {
+      "baseline": {
+        "rows": 5,
+        "fps_mean": 52.86,
+        "warnings_empty": true,
+        "capture_ok": true
+      },
+      "carrier08": {
+        "rows": 5,
+        "fps_mean": 57.39,
+        "warnings_empty": true,
+        "capture_ok": true
+      }
+    },
+    "foundry": {
+      "baseline": {
+        "rows": 5,
+        "fps_mean": 53.32,
+        "warnings_empty": true,
+        "capture_ok": true
+      },
+      "carrier08": {
+        "rows": 5,
+        "fps_mean": 63.14,
+        "warnings_empty": true,
+        "capture_ok": true
+      }
+    },
+    "cavern": {
+      "baseline": {
+        "rows": 5,
+        "fps_mean": 56.01,
+        "warnings_empty": true,
+        "capture_ok": true
+      },
+      "carrier08": {
+        "rows": 5,
+        "fps_mean": 57.55,
+        "warnings_empty": true,
+        "capture_ok": true
+      }
+    },
+    "vista": {
+      "baseline": {
+        "rows": 4,
+        "fps_mean": 60.67,
+        "warnings_empty": true,
+        "capture_ok": true
+      },
+      "carrier08": {
+        "rows": 4,
+        "fps_mean": 57.04,
+        "warnings_empty": true,
+        "capture_ok": true
+      }
+    }
+  },
+  "shots": [
+    {
+      "scene": "atrium",
+      "index": 0,
+      "baseline": {
+        "fps": 52.271339,
+        "maskRaw": "770=1.000",
+        "maskResolved": "770=1.000",
+        "warnings": [],
+        "rt": "sections=202 built=421 tris=321732 tlas=yes",
+        "image": {
+          "mean_rgb": [
+            136.43,
+            141.9,
+            138.34
+          ],
+          "luma_mean": 141.28,
+          "luma_p50": 154.76,
+          "luma_p90": 224.91,
+          "luma_p99": 234.14,
+          "luma_ge200": 17.918,
+          "luma_ge220": 11.222,
+          "luma_ge235": 0.145,
+          "dark_lt8": 0.0464,
+          "all_ge245": 0.0055,
+          "clip_any250": 0.963
+        }
+      },
+      "carrier08": {
+        "fps": 49.103226,
+        "maskRaw": "769=1.000",
+        "maskResolved": "769=1.000",
+        "warnings": [],
+        "rt": "sections=202 built=421 tris=324738 tlas=yes",
+        "image": {
+          "mean_rgb": [
+            118.36,
+            123.42,
+            118.73
+          ],
+          "luma_mean": 122.6,
+          "luma_p50": 118.98,
+          "luma_p90": 224.98,
+          "luma_p99": 234.14,
+          "luma_ge200": 13.898,
+          "luma_ge220": 11.953,
+          "luma_ge235": 0.174,
+          "dark_lt8": 0.0463,
+          "all_ge245": 0.0161,
+          "clip_any250": 1.003
+        }
+      },
+      "diff": {
+        "mae": 19.691,
+        "p99": 131.0,
+        "max": 226,
+        "gt2_pct": 36.43,
+        "gt5_pct": 33.84
+      },
+      "new_png": "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12\\bench\\matrix-pinned-20261221-atrium-atrium-hero-colonnade.png",
+      "base_png": "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12\\bench\\matrix-showcase-perf-atrium-atrium-hero-colonnade.png"
+    },
+    {
+      "scene": "atrium",
+      "index": 1,
+      "baseline": {
+        "fps": 40.321875,
+        "maskRaw": "1133=1.000",
+        "maskResolved": "1133=1.000",
+        "warnings": [],
+        "rt": "sections=604 built=1275 tris=934898 tlas=yes",
+        "image": {
+          "mean_rgb": [
+            125.53,
+            117.0,
+            96.88
+          ],
+          "luma_mean": 117.81,
+          "luma_p50": 81.4,
+          "luma_p90": 230.12,
+          "luma_p99": 234.56,
+          "luma_ge200": 27.306,
+          "luma_ge220": 18.528,
+          "luma_ge235": 0.824,
+          "dark_lt8": 0.1515,
+          "all_ge245": 0.0073,
+          "clip_any250": 7.611
+        }
+      },
+      "carrier08": {
+        "fps": 23.160114,
+        "maskRaw": "1146=1.000",
+        "maskResolved": "1146=1.000",
+        "warnings": [],
+        "rt": "sections=611 built=1282 tris=942090 tlas=yes",
+        "image": {
+          "mean_rgb": [
+            125.04,
+            116.66,
+            96.58
+          ],
+          "luma_mean": 117.45,
+          "luma_p50": 80.49,
+          "luma_p90": 230.12,
+          "luma_p99": 234.56,
+          "luma_ge200": 27.554,
+          "luma_ge220": 18.155,
+          "luma_ge235": 0.826,
+          "dark_lt8": 0.2991,
+          "all_ge245": 0.0001,
+          "clip_any250": 7.608
+        }
+      },
+      "diff": {
+        "mae": 0.954,
+        "p99": 5.0,
+        "max": 228,
+        "gt2_pct": 3.86,
+        "gt5_pct": 1.38
+      },
+      "new_png": "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12\\bench\\matrix-pinned-20261221-atrium-atrium-reflection-closeup.png",
+      "base_png": "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12\\bench\\matrix-showcase-perf-atrium-atrium-reflection-closeup.png"
+    },
+    {
+      "scene": "atrium",
+      "index": 2,
+      "baseline": {
+        "fps": 41.123801,
+        "maskRaw": "1474=1.000",
+        "maskResolved": "1474=1.000",
+        "warnings": [],
+        "rt": "sections=616 built=1314 tris=967004 tlas=yes",
+        "image": {
+          "mean_rgb": [
+            130.13,
+            132.34,
+            121.41
+          ],
+          "luma_mean": 131.42,
+          "luma_p50": 150.09,
+          "luma_p90": 198.23,
+          "luma_p99": 233.49,
+          "luma_ge200": 9.587,
+          "luma_ge220": 6.075,
+          "luma_ge235": 0.321,
+          "dark_lt8": 0.1813,
+          "all_ge245": 0.0335,
+          "clip_any250": 2.111
+        }
+      },
+      "carrier08": {
+        "fps": 43.485662,
+        "maskRaw": "1487=1.000",
+        "maskResolved": "1487=1.000",
+        "warnings": [],
+        "rt": "sections=667 built=1424 tris=1049130 tlas=yes",
+        "image": {
+          "mean_rgb": [
+            111.62,
+            114.62,
+            104.2
+          ],
+          "luma_mean": 113.39,
+          "luma_p50": 110.71,
+          "luma_p90": 195.8,
+          "luma_p99": 233.56,
+          "luma_ge200": 9.356,
+          "luma_ge220": 6.113,
+          "luma_ge235": 0.354,
+          "dark_lt8": 0.1754,
+          "all_ge245": 0.0331,
+          "clip_any250": 2.143
+        }
+      },
+      "diff": {
+        "mae": 19.236,
+        "p99": 130.0,
+        "max": 250,
+        "gt2_pct": 37.03,
+        "gt5_pct": 32.21
+      },
+      "new_png": "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12\\bench\\matrix-pinned-20261221-atrium-atrium-pan-flythrough.png",
+      "base_png": "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12\\bench\\matrix-showcase-perf-atrium-atrium-pan-flythrough.png"
+    },
+    {
+      "scene": "atrium",
+      "index": 3,
+      "baseline": {
+        "fps": 45.241504,
+        "maskRaw": "1760=1.000",
+        "maskResolved": "1760=1.000",
+        "warnings": [],
+        "rt": "sections=616 built=1314 tris=966994 tlas=yes",
+        "image": {
+          "mean_rgb": [
+            116.94,
+            114.71,
+            110.07
+          ],
+          "luma_mean": 114.93,
+          "luma_p50": 121.56,
+          "luma_p90": 178.37,
+          "luma_p99": 201.29,
+          "luma_ge200": 1.176,
+          "luma_ge220": 0.096,
+          "luma_ge235": 0.016,
+          "dark_lt8": 0.0892,
+          "all_ge245": 0.0024,
+          "clip_any250": 0.043
+        }
+      },
+      "carrier08": {
+        "fps": 45.60464,
+        "maskRaw": "1771=1.000",
+        "maskResolved": "1771=1.000",
+        "warnings": [],
+        "rt": "sections=667 built=1424 tris=1049116 tlas=yes",
+        "image": {
+          "mean_rgb": [
+            109.35,
+            106.91,
+            101.85
+          ],
+          "luma_mean": 107.08,
+          "luma_p50": 113.71,
+          "luma_p90": 176.03,
+          "luma_p99": 195.08,
+          "luma_ge200": 0.494,
+          "luma_ge220": 0.092,
+          "luma_ge235": 0.012,
+          "dark_lt8": 0.089,
+          "all_ge245": 0.0019,
+          "clip_any250": 0.076
+        }
+      },
+      "diff": {
+        "mae": 8.873,
+        "p99": 136.0,
+        "max": 209,
+        "gt2_pct": 12.33,
+        "gt5_pct": 10.88
+      },
+      "new_png": "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12\\bench\\matrix-pinned-20261221-atrium-atrium-glass-vault.png",
+      "base_png": "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12\\bench\\matrix-showcase-perf-atrium-atrium-glass-vault.png"
+    },
+    {
+      "scene": "atrium",
+      "index": 4,
+      "baseline": {
+        "fps": 40.542246,
+        "maskRaw": "2045=1.000",
+        "maskResolved": "2045=1.000",
+        "warnings": [],
+        "rt": "sections=638 built=1362 tris=996508 tlas=yes",
+        "image": {
+          "mean_rgb": [
+            143.56,
+            138.92,
+            127.34
+          ],
+          "luma_mean": 139.96,
+          "luma_p50": 145.67,
+          "luma_p90": 230.49,
+          "luma_p99": 234.49,
+          "luma_ge200": 24.357,
+          "luma_ge220": 20.675,
+          "luma_ge235": 0.604,
+          "dark_lt8": 0.929,
+          "all_ge245": 0.0859,
+          "clip_any250": 0.898
+        }
+      },
+      "carrier08": {
+        "fps": 41.010817,
+        "maskRaw": "2056=1.000",
+        "maskResolved": "2056=1.000",
+        "warnings": [],
+        "rt": "sections=689 built=1472 tris=1078632 tlas=yes",
+        "image": {
+          "mean_rgb": [
+            140.97,
+            135.88,
+            123.61
+          ],
+          "luma_mean": 136.96,
+          "luma_p50": 143.14,
+          "luma_p90": 230.7,
+          "luma_p99": 234.56,
+          "luma_ge200": 24.267,
+          "luma_ge220": 20.76,
+          "luma_ge235": 0.753,
+          "dark_lt8": 0.9249,
+          "all_ge245": 0.1355,
+          "clip_any250": 1.132
+        }
+      },
+      "diff": {
+        "mae": 5.7,
+        "p99": 106.0,
+        "max": 231,
+        "gt2_pct": 10.9,
+        "gt5_pct": 9.32
+      },
+      "new_png": "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12\\bench\\matrix-pinned-20261221-atrium-atrium-ember-apse.png",
+      "base_png": "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12\\bench\\matrix-showcase-perf-atrium-atrium-ember-apse.png"
+    },
+    {
+      "scene": "forge",
+      "index": 0,
+      "baseline": {
+        "fps": 46.784655,
+        "maskRaw": "861=1.000",
+        "maskResolved": "861=0.995",
+        "warnings": [],
+        "rt": "sections=138 built=306 tris=294452 tlas=yes",
+        "image": {
+          "mean_rgb": [
+            61.7,
+            54.17,
+            56.59
+          ],
+          "luma_mean": 55.64,
+          "luma_p50": 40.29,
+          "luma_p90": 120.14,
+          "luma_p99": 219.52,
+          "luma_ge200": 2.178,
+          "luma_ge220": 0.835,
+          "luma_ge235": 0.002,
+          "dark_lt8": 0.039,
+          "all_ge245": 0.0,
+          "clip_any250": 0.001
+        }
+      },
+      "carrier08": {
+        "fps": 43.76872,
+        "maskRaw": "821=1.000",
+        "maskResolved": "821=1.000",
+        "warnings": [],
+        "rt": "sections=138 built=306 tris=293632 tlas=yes",
+        "image": {
+          "mean_rgb": [
+            61.76,
+            54.31,
+            56.63
+          ],
+          "luma_mean": 55.75,
+          "luma_p50": 40.29,
+          "luma_p90": 121.93,
+          "luma_p99": 219.52,
+          "luma_ge200": 2.186,
+          "luma_ge220": 0.35,
+          "luma_ge235": 0.007,
+          "dark_lt8": 0.0396,
+          "all_ge245": 0.0001,
+          "clip_any250": 0.005
+        }
+      },
+      "diff": {
+        "mae": 0.893,
+        "p99": 13.0,
+        "max": 233,
+        "gt2_pct": 5.98,
+        "gt5_pct": 3.09
+      },
+      "new_png": "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12\\bench\\matrix-pinned-20261221-forge-forge-hero-lava.png",
+      "base_png": "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12\\bench\\matrix-showcase-perf-forge-forge-hero-lava.png"
+    },
+    {
+      "scene": "forge",
+      "index": 1,
+      "baseline": {
+        "fps": 41.058395,
+        "maskRaw": "1170=1.000",
+        "maskResolved": "1170=0.995",
+        "warnings": [],
+        "rt": "sections=271 built=596 tris=554202 tlas=yes",
+        "image": {
+          "mean_rgb": [
+            88.66,
+            56.16,
+            43.82
+          ],
+          "luma_mean": 61.84,
+          "luma_p50": 46.57,
+          "luma_p90": 116.98,
+          "luma_p99": 219.52,
+          "luma_ge200": 2.089,
+          "luma_ge220": 0.302,
+          "luma_ge235": 0.001,
+          "dark_lt8": 1.4332,
+          "all_ge245": 0.0,
+          "clip_any250": 0.001
+        }
+      },
+      "carrier08": {
+        "fps": 35.987631,
+        "maskRaw": "1122=1.000",
+        "maskResolved": "1122=1.000",
+        "warnings": [],
+        "rt": "sections=271 built=596 tris=555522 tlas=yes",
+        "image": {
+          "mean_rgb": [
+            88.64,
+            56.12,
+            43.9
+          ],
+          "luma_mean": 61.8,
+          "luma_p50": 46.57,
+          "luma_p90": 118.12,
+          "luma_p99": 219.52,
+          "luma_ge200": 2.098,
+          "luma_ge220": 0.444,
+          "luma_ge235": 0.002,
+          "dark_lt8": 1.5967,
+          "all_ge245": 0.0001,
+          "clip_any250": 0.001
+        }
+      },
+      "diff": {
+        "mae": 2.255,
+        "p99": 31.0,
+        "max": 194,
+        "gt2_pct": 21.93,
+        "gt5_pct": 16.28
+      },
+      "new_png": "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12\\bench\\matrix-pinned-20261221-forge-forge-pool-closeup.png",
+      "base_png": "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12\\bench\\matrix-showcase-perf-forge-forge-pool-closeup.png"
+    },
+    {
+      "scene": "forge",
+      "index": 2,
+      "baseline": {
+        "fps": 38.822836,
+        "maskRaw": "1516=1.000",
+        "maskResolved": "1516=0.995",
+        "warnings": [],
+        "rt": "sections=279 built=618 tris=574032 tlas=yes",
+        "image": {
+          "mean_rgb": [
+            76.8,
+            61.05,
+            59.82
+          ],
+          "luma_mean": 64.02,
+          "luma_p50": 45.86,
+          "luma_p90": 135.26,
+          "luma_p99": 220.3,
+          "luma_ge200": 2.106,
+          "luma_ge220": 1.213,
+          "luma_ge235": 0.009,
+          "dark_lt8": 0.3397,
+          "all_ge245": 0.0,
+          "clip_any250": 0.005
+        }
+      },
+      "carrier08": {
+        "fps": 44.399387,
+        "maskRaw": "1465=1.000",
+        "maskResolved": "1465=1.000",
+        "warnings": [],
+        "rt": "sections=279 built=618 tris=576226 tlas=yes",
+        "image": {
+          "mean_rgb": [
+            76.73,
+            60.94,
+            59.8
+          ],
+          "luma_mean": 63.93,
+          "luma_p50": 45.86,
+          "luma_p90": 135.24,
+          "luma_p99": 220.3,
+          "luma_ge200": 2.104,
+          "luma_ge220": 1.234,
+          "luma_ge235": 0.011,
+          "dark_lt8": 0.3462,
+          "all_ge245": 0.0,
+          "clip_any250": 0.005
+        }
+      },
+      "diff": {
+        "mae": 5.342,
+        "p99": 44.0,
+        "max": 217,
+        "gt2_pct": 51.08,
+        "gt5_pct": 35.15
+      },
+      "new_png": "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12\\bench\\matrix-pinned-20261221-forge-forge-pan-smelters.png",
+      "base_png": "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12\\bench\\matrix-showcase-perf-forge-forge-pan-smelters.png"
+    },
+    {
+      "scene": "forge",
+      "index": 3,
+      "baseline": {
+        "fps": 41.716613,
+        "maskRaw": "1865=1.000",
+        "maskResolved": "1865=0.995",
+        "warnings": [],
+        "rt": "sections=330 built=740 tris=657676 tlas=yes",
+        "image": {
+          "mean_rgb": [
+            71.44,
+            57.88,
+            58.66
+          ],
+          "luma_mean": 60.74,
+          "luma_p50": 39.15,
+          "luma_p90": 134.79,
+          "luma_p99": 216.3,
+          "luma_ge200": 2.099,
+          "luma_ge220": 0.023,
+          "luma_ge235": 0.008,
+          "dark_lt8": 0.4051,
+          "all_ge245": 0.0002,
+          "clip_any250": 0.005
+        }
+      },
+      "carrier08": {
+        "fps": 41.899577,
+        "maskRaw": "1834=1.000",
+        "maskResolved": "1834=1.000",
+        "warnings": [],
+        "rt": "sections=330 built=740 tris=659862 tlas=yes",
+        "image": {
+          "mean_rgb": [
+            71.33,
+            57.89,
+            58.72
+          ],
+          "luma_mean": 60.74,
+          "luma_p50": 39.07,
+          "luma_p90": 135.1,
+          "luma_p99": 216.3,
+          "luma_ge200": 2.095,
+          "luma_ge220": 0.014,
+          "luma_ge235": 0.008,
+          "dark_lt8": 0.3936,
+          "all_ge245": 0.0001,
+          "clip_any250": 0.005
+        }
+      },
+      "diff": {
+        "mae": 12.949,
+        "p99": 82.0,
+        "max": 226,
+        "gt2_pct": 75.32,
+        "gt5_pct": 65.28
+      },
+      "new_png": "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12\\bench\\matrix-pinned-20261221-forge-forge-crane-soulrise.png",
+      "base_png": "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12\\bench\\matrix-showcase-perf-forge-forge-crane-soulrise.png"
+    },
+    {
+      "scene": "forge",
+      "index": 4,
+      "baseline": {
+        "fps": 43.893864,
+        "maskRaw": "2151=1.000",
+        "maskResolved": "2151=0.995",
+        "warnings": [],
+        "rt": "sections=577 built=1213 tris=1517416 tlas=yes",
+        "image": {
+          "mean_rgb": [
+            85.42,
+            74.48,
+            66.54
+          ],
+          "luma_mean": 75.99,
+          "luma_p50": 63.14,
+          "luma_p90": 140.07,
+          "luma_p99": 219.52,
+          "luma_ge200": 3.346,
+          "luma_ge220": 0.244,
+          "luma_ge235": 0.005,
+          "dark_lt8": 0.6768,
+          "all_ge245": 0.0,
+          "clip_any250": 0.004
+        }
+      },
+      "carrier08": {
+        "fps": 45.627921,
+        "maskRaw": "2124=1.000",
+        "maskResolved": "2124=1.000",
+        "warnings": [],
+        "rt": "sections=571 built=1204 tris=1532616 tlas=yes",
+        "image": {
+          "mean_rgb": [
+            85.87,
+            74.74,
+            66.46
+          ],
+          "luma_mean": 76.28,
+          "luma_p50": 63.73,
+          "luma_p90": 140.28,
+          "luma_p99": 219.52,
+          "luma_ge200": 3.371,
+          "luma_ge220": 0.195,
+          "luma_ge235": 0.033,
+          "dark_lt8": 0.6735,
+          "all_ge245": 0.0088,
+          "clip_any250": 0.008
+        }
+      },
+      "diff": {
+        "mae": 1.164,
+        "p99": 17.0,
+        "max": 234,
+        "gt2_pct": 3.23,
+        "gt5_pct": 2.36
+      },
+      "new_png": "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12\\bench\\matrix-pinned-20261221-forge-forge-soul-anvil-closeup.png",
+      "base_png": "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12\\bench\\matrix-showcase-perf-forge-forge-soul-anvil-closeup.png"
+    },
+    {
+      "scene": "horde",
+      "index": 0,
+      "baseline": {
+        "fps": 64.171084,
+        "maskRaw": "966=0.836",
+        "maskResolved": "966=0.835",
+        "warnings": [],
+        "rt": "sections=338 built=687 tris=496360 tlas=yes",
+        "image": {
+          "mean_rgb": [
+            135.97,
+            139.98,
+            172.27
+          ],
+          "luma_mean": 143.08,
+          "luma_p50": 204.87,
+          "luma_p90": 205.87,
+          "luma_p99": 220.52,
+          "luma_ge200": 54.126,
+          "luma_ge220": 2.145,
+          "luma_ge235": 0.13,
+          "dark_lt8": 0.0,
+          "all_ge245": 0.0,
+          "clip_any250": 49.128
+        }
+      },
+      "carrier08": {
+        "fps": 66.209952,
+        "maskRaw": "761=0.926",
+        "maskResolved": "761=0.927",
+        "warnings": [],
+        "rt": "sections=335 built=682 tris=493282 tlas=yes",
+        "image": {
+          "mean_rgb": [
+            135.25,
+            139.73,
+            172.86
+          ],
+          "luma_mean": 142.84,
+          "luma_p50": 204.87,
+          "luma_p90": 205.87,
+          "luma_p99": 219.52,
+          "luma_ge200": 54.116,
+          "luma_ge220": 0.045,
+          "luma_ge235": 0.0,
+          "dark_lt8": 0.0,
+          "all_ge245": 0.0,
+          "clip_any250": 51.86
+        }
+      },
+      "diff": {
+        "mae": 1.2,
+        "p99": 26.0,
+        "max": 201,
+        "gt2_pct": 9.58,
+        "gt5_pct": 5.38
+      },
+      "new_png": "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12\\bench\\matrix-pinned-20261221-horde-crimson-hero.png",
+      "base_png": "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12\\bench\\matrix-showcase-perf-horde-crimson-hero.png"
+    },
+    {
+      "scene": "horde",
+      "index": 1,
+      "baseline": {
+        "fps": 52.058952,
+        "maskRaw": "1361=0.836",
+        "maskResolved": "1361=0.835",
+        "warnings": [],
+        "rt": "sections=409 built=850 tris=599404 tlas=yes",
+        "image": {
+          "mean_rgb": [
+            133.14,
+            81.61,
+            86.94
+          ],
+          "luma_mean": 92.45,
+          "luma_p50": 64.07,
+          "luma_p90": 204.87,
+          "luma_p99": 219.52,
+          "luma_ge200": 19.658,
+          "luma_ge220": 0.892,
+          "luma_ge235": 0.166,
+          "dark_lt8": 0.0257,
+          "all_ge245": 0.1165,
+          "clip_any250": 16.275
+        }
+      },
+      "carrier08": {
+        "fps": 63.773006,
+        "maskRaw": "1093=0.926",
+        "maskResolved": "1093=0.927",
+        "warnings": [],
+        "rt": "sections=407 built=848 tris=598890 tlas=yes",
+        "image": {
+          "mean_rgb": [
+            132.99,
+            81.57,
+            87.59
+          ],
+          "luma_mean": 92.49,
+          "luma_p50": 64.02,
+          "luma_p90": 205.79,
+          "luma_p99": 219.73,
+          "luma_ge200": 19.94,
+          "luma_ge220": 0.969,
+          "luma_ge235": 0.17,
+          "dark_lt8": 0.0255,
+          "all_ge245": 0.1005,
+          "clip_any250": 17.866
+        }
+      },
+      "diff": {
+        "mae": 10.197,
+        "p99": 80.0,
+        "max": 255,
+        "gt2_pct": 62.73,
+        "gt5_pct": 52.13
+      },
+      "new_png": "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12\\bench\\matrix-pinned-20261221-horde-crimson-herd-pan.png",
+      "base_png": "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12\\bench\\matrix-showcase-perf-horde-crimson-herd-pan.png"
+    },
+    {
+      "scene": "horde",
+      "index": 2,
+      "baseline": {
+        "fps": 49.452464,
+        "maskRaw": "2253=0.836",
+        "maskResolved": "2253=0.835",
+        "warnings": [],
+        "rt": "sections=536 built=1185 tris=892640 tlas=yes",
+        "image": {
+          "mean_rgb": [
+            140.7,
+            98.51,
+            101.89
+          ],
+          "luma_mean": 107.19,
+          "luma_p50": 79.78,
+          "luma_p90": 205.79,
+          "luma_p99": 220.3,
+          "luma_ge200": 27.715,
+          "luma_ge220": 1.134,
+          "luma_ge235": 0.054,
+          "dark_lt8": 0.0052,
+          "all_ge245": 0.0098,
+          "clip_any250": 24.308
+        }
+      },
+      "carrier08": {
+        "fps": 57.338796,
+        "maskRaw": "1511=0.926",
+        "maskResolved": "1511=0.927",
+        "warnings": [],
+        "rt": "sections=541 built=1192 tris=896602 tlas=yes",
+        "image": {
+          "mean_rgb": [
+            140.21,
+            98.48,
+            102.61
+          ],
+          "luma_mean": 107.18,
+          "luma_p50": 79.27,
+          "luma_p90": 205.87,
+          "luma_p99": 220.3,
+          "luma_ge200": 27.982,
+          "luma_ge220": 1.128,
+          "luma_ge235": 0.049,
+          "dark_lt8": 0.007,
+          "all_ge245": 0.0076,
+          "clip_any250": 26.08
+        }
+      },
+      "diff": {
+        "mae": 13.721,
+        "p99": 111.0,
+        "max": 255,
+        "gt2_pct": 64.47,
+        "gt5_pct": 57.57
+      },
+      "new_png": "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12\\bench\\matrix-pinned-20261221-horde-crimson-crowd-sweep.png",
+      "base_png": "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12\\bench\\matrix-showcase-perf-horde-crimson-crowd-sweep.png"
+    },
+    {
+      "scene": "horde",
+      "index": 3,
+      "baseline": {
+        "fps": 50.516492,
+        "maskRaw": "2662=0.836",
+        "maskResolved": "2662=0.835",
+        "warnings": [],
+        "rt": "sections=644 built=1377 tris=980192 tlas=yes",
+        "image": {
+          "mean_rgb": [
+            116.44,
+            120.32,
+            142.56
+          ],
+          "luma_mean": 121.4,
+          "luma_p50": 129.75,
+          "luma_p90": 190.86,
+          "luma_p99": 219.52,
+          "luma_ge200": 2.966,
+          "luma_ge220": 0.522,
+          "luma_ge235": 0.0,
+          "dark_lt8": 0.0,
+          "all_ge245": 0.0,
+          "clip_any250": 0.0
+        }
+      },
+      "carrier08": {
+        "fps": 44.276919,
+        "maskRaw": "1932=0.926",
+        "maskResolved": "1932=0.927",
+        "warnings": [],
+        "rt": "sections=640 built=1367 tris=975806 tlas=yes",
+        "image": {
+          "mean_rgb": [
+            116.96,
+            120.5,
+            143.63
+          ],
+          "luma_mean": 121.78,
+          "luma_p50": 132.39,
+          "luma_p90": 191.86,
+          "luma_p99": 220.23,
+          "luma_ge200": 2.08,
+          "luma_ge220": 1.045,
+          "luma_ge235": 0.0,
+          "dark_lt8": 0.0,
+          "all_ge245": 0.0,
+          "clip_any250": 0.001
+        }
+      },
+      "diff": {
+        "mae": 6.605,
+        "p99": 46.0,
+        "max": 239,
+        "gt2_pct": 45.47,
+        "gt5_pct": 37.22
+      },
+      "new_png": "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12\\bench\\matrix-pinned-20261221-horde-crimson-balcony-dolly.png",
+      "base_png": "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12\\bench\\matrix-showcase-perf-horde-crimson-balcony-dolly.png"
+    },
+    {
+      "scene": "horde",
+      "index": 4,
+      "baseline": {
+        "fps": 48.090834,
+        "maskRaw": "3047=0.836",
+        "maskResolved": "3047=0.835",
+        "warnings": [],
+        "rt": "sections=727 built=1656 tris=1232238 tlas=yes",
+        "image": {
+          "mean_rgb": [
+            103.83,
+            48.3,
+            42.19
+          ],
+          "luma_mean": 59.58,
+          "luma_p50": 50.41,
+          "luma_p90": 116.55,
+          "luma_p99": 219.52,
+          "luma_ge200": 2.291,
+          "luma_ge220": 0.749,
+          "luma_ge235": 0.053,
+          "dark_lt8": 0.0833,
+          "all_ge245": 0.0058,
+          "clip_any250": 0.059
+        }
+      },
+      "carrier08": {
+        "fps": 55.33633,
+        "maskRaw": "2349=0.926",
+        "maskResolved": "2349=0.927",
+        "warnings": [],
+        "rt": "sections=737 built=1679 tris=1248850 tlas=yes",
+        "image": {
+          "mean_rgb": [
+            103.6,
+            48.09,
+            41.98
+          ],
+          "luma_mean": 59.37,
+          "luma_p50": 50.36,
+          "luma_p90": 115.46,
+          "luma_p99": 219.52,
+          "luma_ge200": 2.271,
+          "luma_ge220": 0.776,
+          "luma_ge235": 0.053,
+          "dark_lt8": 0.0848,
+          "all_ge245": 0.0054,
+          "clip_any250": 0.048
+        }
+      },
+      "diff": {
+        "mae": 10.762,
+        "p99": 95.0,
+        "max": 254,
+        "gt2_pct": 61.69,
+        "gt5_pct": 51.93
+      },
+      "new_png": "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12\\bench\\matrix-pinned-20261221-horde-crimson-lava-night.png",
+      "base_png": "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12\\bench\\matrix-showcase-perf-horde-crimson-lava-night.png"
+    },
+    {
+      "scene": "foundry",
+      "index": 0,
+      "baseline": {
+        "fps": 73.67912,
+        "maskRaw": "759=1.000",
+        "maskResolved": "759=0.997",
+        "warnings": [],
+        "rt": "sections=503 built=979 tris=710674 tlas=yes",
+        "image": {
+          "mean_rgb": [
+            163.47,
+            174.96,
+            196.29
+          ],
+          "luma_mean": 175.28,
+          "luma_p50": 204.87,
+          "luma_p90": 232.39,
+          "luma_p99": 244.45,
+          "luma_ge200": 65.026,
+          "luma_ge220": 14.695,
+          "luma_ge235": 9.709,
+          "dark_lt8": 0.0,
+          "all_ge245": 0.0005,
+          "clip_any250": 51.317
+        }
+      },
+      "carrier08": {
+        "fps": 71.045871,
+        "maskRaw": "802=1.000",
+        "maskResolved": "802=1.000",
+        "warnings": [],
+        "rt": "sections=252 built=448 tris=358328 tlas=yes",
+        "image": {
+          "mean_rgb": [
+            140.91,
+            139.57,
+            144.5
+          ],
+          "luma_mean": 140.38,
+          "luma_p50": 159.14,
+          "luma_p90": 205.87,
+          "luma_p99": 219.73,
+          "luma_ge200": 20.396,
+          "luma_ge220": 0.964,
+          "luma_ge235": 0.0,
+          "dark_lt8": 0.0146,
+          "all_ge245": 0.0,
+          "clip_any250": 18.483
+        }
+      },
+      "diff": {
+        "mae": 68.389,
+        "p99": 216.0,
+        "max": 249,
+        "gt2_pct": 80.17,
+        "gt5_pct": 79.98
+      },
+      "new_png": "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12\\bench\\matrix-pinned-20261221-foundry-foundry-hero.png",
+      "base_png": "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12\\bench\\matrix-showcase-perf-foundry-foundry-hero.png"
+    },
+    {
+      "scene": "foundry",
+      "index": 1,
+      "baseline": {
+        "fps": 38.909693,
+        "maskRaw": "1187=1.000",
+        "maskResolved": "1187=0.997",
+        "warnings": [],
+        "rt": "sections=681 built=1314 tris=1040460 tlas=yes",
+        "image": {
+          "mean_rgb": [
+            117.4,
+            109.77,
+            105.97
+          ],
+          "luma_mean": 111.29,
+          "luma_p50": 106.0,
+          "luma_p90": 176.0,
+          "luma_p99": 220.52,
+          "luma_ge200": 3.436,
+          "luma_ge220": 2.13,
+          "luma_ge235": 0.001,
+          "dark_lt8": 0.0,
+          "all_ge245": 0.0,
+          "clip_any250": 2.833
+        }
+      },
+      "carrier08": {
+        "fps": 46.835158,
+        "maskRaw": "1297=1.000",
+        "maskResolved": "1297=1.000",
+        "warnings": [],
+        "rt": "sections=482 built=855 tris=743502 tlas=yes",
+        "image": {
+          "mean_rgb": [
+            117.32,
+            109.71,
+            105.91
+          ],
+          "luma_mean": 111.21,
+          "luma_p50": 106.0,
+          "luma_p90": 176.07,
+          "luma_p99": 220.52,
+          "luma_ge200": 3.452,
+          "luma_ge220": 2.135,
+          "luma_ge235": 0.001,
+          "dark_lt8": 0.0,
+          "all_ge245": 0.0,
+          "clip_any250": 2.812
+        }
+      },
+      "diff": {
+        "mae": 2.068,
+        "p99": 19.0,
+        "max": 182,
+        "gt2_pct": 29.24,
+        "gt5_pct": 13.47
+      },
+      "new_png": "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12\\bench\\matrix-pinned-20261221-foundry-foundry-lamp-flyover.png",
+      "base_png": "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12\\bench\\matrix-showcase-perf-foundry-foundry-lamp-flyover.png"
+    },
+    {
+      "scene": "foundry",
+      "index": 2,
+      "baseline": {
+        "fps": 40.764235,
+        "maskRaw": "1537=1.000",
+        "maskResolved": "1537=0.997",
+        "warnings": [],
+        "rt": "sections=852 built=1640 tris=1272616 tlas=yes",
+        "image": {
+          "mean_rgb": [
+            124.19,
+            119.75,
+            120.78
+          ],
+          "luma_mean": 121.33,
+          "luma_p50": 133.79,
+          "luma_p90": 203.52,
+          "luma_p99": 220.52,
+          "luma_ge200": 11.914,
+          "luma_ge220": 1.906,
+          "luma_ge235": 0.002,
+          "dark_lt8": 1.7399,
+          "all_ge245": 0.0002,
+          "clip_any250": 4.903
+        }
+      },
+      "carrier08": {
+        "fps": 62.769643,
+        "maskRaw": "1644=1.000",
+        "maskResolved": "1644=1.000",
+        "warnings": [],
+        "rt": "sections=624 built=1114 tris=956896 tlas=yes",
+        "image": {
+          "mean_rgb": [
+            123.35,
+            120.31,
+            123.99
+          ],
+          "luma_mean": 121.74,
+          "luma_p50": 133.79,
+          "luma_p90": 204.87,
+          "luma_p99": 220.23,
+          "luma_ge200": 14.222,
+          "luma_ge220": 1.006,
+          "luma_ge235": 0.002,
+          "dark_lt8": 1.7378,
+          "all_ge245": 0.0001,
+          "clip_any250": 12.124
+        }
+      },
+      "diff": {
+        "mae": 3.055,
+        "p99": 40.0,
+        "max": 183,
+        "gt2_pct": 24.36,
+        "gt5_pct": 13.49
+      },
+      "new_png": "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12\\bench\\matrix-pinned-20261221-foundry-foundry-be-pan.png",
+      "base_png": "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12\\bench\\matrix-showcase-perf-foundry-foundry-be-pan.png"
+    },
+    {
+      "scene": "foundry",
+      "index": 3,
+      "baseline": {
+        "fps": 57.418658,
+        "maskRaw": "1905=1.000",
+        "maskResolved": "1905=0.997",
+        "warnings": [],
+        "rt": "sections=937 built=1798 tris=1446030 tlas=yes",
+        "image": {
+          "mean_rgb": [
+            131.9,
+            144.1,
+            166.72
+          ],
+          "luma_mean": 143.4,
+          "luma_p50": 162.14,
+          "luma_p90": 206.51,
+          "luma_p99": 220.52,
+          "luma_ge200": 25.021,
+          "luma_ge220": 1.759,
+          "luma_ge235": 0.0,
+          "dark_lt8": 0.0,
+          "all_ge245": 0.0,
+          "clip_any250": 26.89
+        }
+      },
+      "carrier08": {
+        "fps": 65.229766,
+        "maskRaw": "2014=1.000",
+        "maskResolved": "2014=1.000",
+        "warnings": [],
+        "rt": "sections=670 built=1196 tris=1083104 tlas=yes",
+        "image": {
+          "mean_rgb": [
+            131.44,
+            145.16,
+            170.96
+          ],
+          "luma_mean": 144.38,
+          "luma_p50": 162.07,
+          "luma_p90": 206.58,
+          "luma_p99": 220.3,
+          "luma_ge200": 30.64,
+          "luma_ge220": 1.146,
+          "luma_ge235": 0.0,
+          "dark_lt8": 0.0,
+          "all_ge245": 0.0,
+          "clip_any250": 34.602
+        }
+      },
+      "diff": {
+        "mae": 11.667,
+        "p99": 84.0,
+        "max": 255,
+        "gt2_pct": 59.62,
+        "gt5_pct": 49.2
+      },
+      "new_png": "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12\\bench\\matrix-pinned-20261221-foundry-foundry-coolant-pan.png",
+      "base_png": "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12\\bench\\matrix-showcase-perf-foundry-foundry-coolant-pan.png"
+    },
+    {
+      "scene": "foundry",
+      "index": 4,
+      "baseline": {
+        "fps": 55.850716,
+        "maskRaw": "2294=1.000",
+        "maskResolved": "2294=0.997",
+        "warnings": [],
+        "rt": "sections=927 built=1784 tris=1375498 tlas=yes",
+        "image": {
+          "mean_rgb": [
+            90.84,
+            82.0,
+            77.1
+          ],
+          "luma_mean": 83.54,
+          "luma_p50": 66.14,
+          "luma_p90": 167.0,
+          "luma_p99": 219.52,
+          "luma_ge200": 3.674,
+          "luma_ge220": 0.669,
+          "luma_ge235": 0.0,
+          "dark_lt8": 0.0364,
+          "all_ge245": 0.0,
+          "clip_any250": 0.0
+        }
+      },
+      "carrier08": {
+        "fps": 69.795436,
+        "maskRaw": "2410=1.000",
+        "maskResolved": "2410=1.000",
+        "warnings": [],
+        "rt": "sections=650 built=1154 tris=1007758 tlas=yes",
+        "image": {
+          "mean_rgb": [
+            90.33,
+            81.57,
+            76.54
+          ],
+          "luma_mean": 83.07,
+          "luma_p50": 66.07,
+          "luma_p90": 167.0,
+          "luma_p99": 219.52,
+          "luma_ge200": 3.679,
+          "luma_ge220": 0.672,
+          "luma_ge235": 0.0,
+          "dark_lt8": 0.039,
+          "all_ge245": 0.0,
+          "clip_any250": 0.0
+        }
+      },
+      "diff": {
+        "mae": 10.379,
+        "p99": 96.0,
+        "max": 222,
+        "gt2_pct": 57.37,
+        "gt5_pct": 46.58
+      },
+      "new_png": "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12\\bench\\matrix-pinned-20261221-foundry-foundry-night-glow.png",
+      "base_png": "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12\\bench\\matrix-showcase-perf-foundry-foundry-night-glow.png"
+    },
+    {
+      "scene": "cavern",
+      "index": 0,
+      "baseline": {
+        "fps": 61.278352,
+        "maskRaw": "1075=1.000",
+        "maskResolved": "1075=0.992",
+        "warnings": [],
+        "rt": "sections=21 built=47 tris=45726 tlas=yes",
+        "image": {
+          "mean_rgb": [
+            82.08,
+            99.53,
+            119.84
+          ],
+          "luma_mean": 97.38,
+          "luma_p50": 85.37,
+          "luma_p90": 160.94,
+          "luma_p99": 207.45,
+          "luma_ge200": 2.056,
+          "luma_ge220": 0.003,
+          "luma_ge235": 0.002,
+          "dark_lt8": 0.0,
+          "all_ge245": 0.0,
+          "clip_any250": 0.212
+        }
+      },
+      "carrier08": {
+        "fps": 63.677099,
+        "maskRaw": "1079=1.000",
+        "maskResolved": "1079=1.000",
+        "warnings": [],
+        "rt": "sections=21 built=35 tris=37154 tlas=yes",
+        "image": {
+          "mean_rgb": [
+            82.1,
+            99.55,
+            119.89
+          ],
+          "luma_mean": 97.41,
+          "luma_p50": 85.4,
+          "luma_p90": 160.94,
+          "luma_p99": 207.45,
+          "luma_ge200": 2.057,
+          "luma_ge220": 0.003,
+          "luma_ge235": 0.002,
+          "dark_lt8": 0.0,
+          "all_ge245": 0.0,
+          "clip_any250": 0.216
+        }
+      },
+      "diff": {
+        "mae": 0.429,
+        "p99": 3.0,
+        "max": 80,
+        "gt2_pct": 2.4,
+        "gt5_pct": 0.31
+      },
+      "new_png": "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12\\bench\\matrix-pinned-20261221-cavern-cavern-hero-bridge.png",
+      "base_png": "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12\\bench\\matrix-showcase-perf-cavern-cavern-hero-bridge.png"
+    },
+    {
+      "scene": "cavern",
+      "index": 1,
+      "baseline": {
+        "fps": 55.953109,
+        "maskRaw": "1381=1.000",
+        "maskResolved": "1381=0.992",
+        "warnings": [],
+        "rt": "sections=298 built=655 tris=899364 tlas=yes",
+        "image": {
+          "mean_rgb": [
+            65.51,
+            89.81,
+            104.31
+          ],
+          "luma_mean": 85.92,
+          "luma_p50": 76.32,
+          "luma_p90": 125.07,
+          "luma_p99": 219.52,
+          "luma_ge200": 2.137,
+          "luma_ge220": 0.523,
+          "luma_ge235": 0.012,
+          "dark_lt8": 0.0,
+          "all_ge245": 0.0,
+          "clip_any250": 0.223
+        }
+      },
+      "carrier08": {
+        "fps": 59.103982,
+        "maskRaw": "1362=1.000",
+        "maskResolved": "1362=1.000",
+        "warnings": [],
+        "rt": "sections=295 built=654 tris=900238 tlas=yes",
+        "image": {
+          "mean_rgb": [
+            65.52,
+            89.82,
+            104.34
+          ],
+          "luma_mean": 85.94,
+          "luma_p50": 76.45,
+          "luma_p90": 125.12,
+          "luma_p99": 219.52,
+          "luma_ge200": 2.137,
+          "luma_ge220": 0.462,
+          "luma_ge235": 0.012,
+          "dark_lt8": 0.0,
+          "all_ge245": 0.0,
+          "clip_any250": 0.222
+        }
+      },
+      "diff": {
+        "mae": 0.862,
+        "p99": 10.0,
+        "max": 152,
+        "gt2_pct": 12.51,
+        "gt5_pct": 4.93
+      },
+      "new_png": "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12\\bench\\matrix-pinned-20261221-cavern-cavern-reflection-low.png",
+      "base_png": "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12\\bench\\matrix-showcase-perf-cavern-cavern-reflection-low.png"
+    },
+    {
+      "scene": "cavern",
+      "index": 2,
+      "baseline": {
+        "fps": 57.25492,
+        "maskRaw": "1642=1.000",
+        "maskResolved": "1642=0.992",
+        "warnings": [],
+        "rt": "sections=413 built=885 tris=1247748 tlas=yes",
+        "image": {
+          "mean_rgb": [
+            64.46,
+            82.23,
+            88.83
+          ],
+          "luma_mean": 78.9,
+          "luma_p50": 70.58,
+          "luma_p90": 120.86,
+          "luma_p99": 219.52,
+          "luma_ge200": 3.265,
+          "luma_ge220": 0.093,
+          "luma_ge235": 0.003,
+          "dark_lt8": 0.0,
+          "all_ge245": 0.0,
+          "clip_any250": 0.021
+        }
+      },
+      "carrier08": {
+        "fps": 55.332333,
+        "maskRaw": "1624=1.000",
+        "maskResolved": "1624=1.000",
+        "warnings": [],
+        "rt": "sections=409 built=881 tris=1229370 tlas=yes",
+        "image": {
+          "mean_rgb": [
+            64.43,
+            82.19,
+            88.74
+          ],
+          "luma_mean": 78.86,
+          "luma_p50": 70.24,
+          "luma_p90": 120.68,
+          "luma_p99": 219.52,
+          "luma_ge200": 3.264,
+          "luma_ge220": 0.142,
+          "luma_ge235": 0.003,
+          "dark_lt8": 0.0,
+          "all_ge245": 0.0,
+          "clip_any250": 0.021
+        }
+      },
+      "diff": {
+        "mae": 0.536,
+        "p99": 6.0,
+        "max": 76,
+        "gt2_pct": 7.35,
+        "gt5_pct": 2.63
+      },
+      "new_png": "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12\\bench\\matrix-pinned-20261221-cavern-cavern-tunnel-exposure.png",
+      "base_png": "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12\\bench\\matrix-showcase-perf-cavern-cavern-tunnel-exposure.png"
+    },
+    {
+      "scene": "cavern",
+      "index": 3,
+      "baseline": {
+        "fps": 52.135074,
+        "maskRaw": "1842=1.000",
+        "maskResolved": "1842=0.992",
+        "warnings": [],
+        "rt": "sections=422 built=904 tris=1279606 tlas=yes",
+        "image": {
+          "mean_rgb": [
+            79.96,
+            99.44,
+            118.18
+          ],
+          "luma_mean": 96.5,
+          "luma_p50": 83.19,
+          "luma_p90": 163.58,
+          "luma_p99": 220.3,
+          "luma_ge200": 2.088,
+          "luma_ge220": 1.132,
+          "luma_ge235": 0.001,
+          "dark_lt8": 0.0,
+          "all_ge245": 0.0,
+          "clip_any250": 0.629
+        }
+      },
+      "carrier08": {
+        "fps": 55.834912,
+        "maskRaw": "1821=1.000",
+        "maskResolved": "1821=1.000",
+        "warnings": [],
+        "rt": "sections=418 built=900 tris=1261222 tlas=yes",
+        "image": {
+          "mean_rgb": [
+            79.95,
+            99.45,
+            118.13
+          ],
+          "luma_mean": 96.48,
+          "luma_p50": 83.12,
+          "luma_p90": 163.58,
+          "luma_p99": 220.3,
+          "luma_ge200": 2.091,
+          "luma_ge220": 1.139,
+          "luma_ge235": 0.001,
+          "dark_lt8": 0.0,
+          "all_ge245": 0.0,
+          "clip_any250": 0.632
+        }
+      },
+      "diff": {
+        "mae": 2.029,
+        "p99": 15.0,
+        "max": 107,
+        "gt2_pct": 33.33,
+        "gt5_pct": 13.95
+      },
+      "new_png": "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12\\bench\\matrix-pinned-20261221-cavern-cavern-prism-glide.png",
+      "base_png": "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12\\bench\\matrix-showcase-perf-cavern-cavern-prism-glide.png"
+    },
+    {
+      "scene": "cavern",
+      "index": 4,
+      "baseline": {
+        "fps": 53.424184,
+        "maskRaw": "2032=1.000",
+        "maskResolved": "2032=0.992",
+        "warnings": [],
+        "rt": "sections=578 built=1217 tris=1735470 tlas=yes",
+        "image": {
+          "mean_rgb": [
+            63.66,
+            84.42,
+            115.38
+          ],
+          "luma_mean": 82.16,
+          "luma_p50": 65.16,
+          "luma_p90": 138.42,
+          "luma_p99": 219.52,
+          "luma_ge200": 2.078,
+          "luma_ge220": 0.665,
+          "luma_ge235": 0.003,
+          "dark_lt8": 0.0,
+          "all_ge245": 0.0,
+          "clip_any250": 0.011
+        }
+      },
+      "carrier08": {
+        "fps": 53.802701,
+        "maskRaw": "2008=1.000",
+        "maskResolved": "2008=1.000",
+        "warnings": [],
+        "rt": "sections=579 built=1218 tris=1719938 tlas=yes",
+        "image": {
+          "mean_rgb": [
+            65.94,
+            86.14,
+            116.36
+          ],
+          "luma_mean": 83.97,
+          "luma_p50": 65.23,
+          "luma_p90": 142.43,
+          "luma_p99": 219.52,
+          "luma_ge200": 2.076,
+          "luma_ge220": 0.618,
+          "luma_ge235": 0.003,
+          "dark_lt8": 0.0,
+          "all_ge245": 0.0,
+          "clip_any250": 0.013
+        }
+      },
+      "diff": {
+        "mae": 14.634,
+        "p99": 128.0,
+        "max": 231,
+        "gt2_pct": 80.04,
+        "gt5_pct": 61.53
+      },
+      "new_png": "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12\\bench\\matrix-pinned-20261221-cavern-cavern-pan-moving-capture.png",
+      "base_png": "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12\\bench\\matrix-showcase-perf-cavern-cavern-pan-moving-capture.png"
+    },
+    {
+      "scene": "vista",
+      "index": 0,
+      "baseline": {
+        "fps": 64.051726,
+        "maskRaw": "763=1.000",
+        "maskResolved": "763=1.000",
+        "warnings": [],
+        "rt": "sections=164 built=260 tris=299244 tlas=yes",
+        "image": {
+          "mean_rgb": [
+            153.75,
+            183.82,
+            203.96
+          ],
+          "luma_mean": 178.36,
+          "luma_p50": 205.58,
+          "luma_p90": 206.58,
+          "luma_p99": 220.52,
+          "luma_ge200": 52.155,
+          "luma_ge220": 1.748,
+          "luma_ge235": 0.027,
+          "dark_lt8": 1.8548,
+          "all_ge245": 0.0,
+          "clip_any250": 48.038
+        }
+      },
+      "carrier08": {
+        "fps": 43.427514,
+        "maskRaw": "603=1.000",
+        "maskResolved": "603=1.000",
+        "warnings": [],
+        "rt": "sections=132 built=165 tris=181472 tlas=yes",
+        "image": {
+          "mean_rgb": [
+            153.66,
+            184.13,
+            204.56
+          ],
+          "luma_mean": 178.39,
+          "luma_p50": 205.58,
+          "luma_p90": 206.58,
+          "luma_p99": 220.52,
+          "luma_ge200": 52.426,
+          "luma_ge220": 1.595,
+          "luma_ge235": 0.026,
+          "dark_lt8": 1.8644,
+          "all_ge245": 0.0,
+          "clip_any250": 49.731
+        }
+      },
+      "diff": {
+        "mae": 7.32,
+        "p99": 62.0,
+        "max": 218,
+        "gt2_pct": 41.86,
+        "gt5_pct": 35.9
+      },
+      "new_png": "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12\\bench\\matrix-pinned-20261221-vista-vista-avenue-glide.png",
+      "base_png": "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12\\bench\\matrix-showcase-perf-vista-vista-avenue-glide.png"
+    },
+    {
+      "scene": "vista",
+      "index": 1,
+      "baseline": {
+        "fps": 73.862215,
+        "maskRaw": "1023=1.000",
+        "maskResolved": "1023=1.000",
+        "warnings": [],
+        "rt": "sections=167 built=266 tris=311166 tlas=yes",
+        "image": {
+          "mean_rgb": [
+            163.75,
+            188.37,
+            217.19
+          ],
+          "luma_mean": 185.63,
+          "luma_p50": 205.58,
+          "luma_p90": 206.58,
+          "luma_p99": 220.52,
+          "luma_ge200": 64.258,
+          "luma_ge220": 1.501,
+          "luma_ge235": 0.06,
+          "dark_lt8": 0.8969,
+          "all_ge245": 0.0092,
+          "clip_any250": 60.47
+        }
+      },
+      "carrier08": {
+        "fps": 75.776437,
+        "maskRaw": "868=1.000",
+        "maskResolved": "868=1.000",
+        "warnings": [],
+        "rt": "sections=164 built=264 tris=315162 tlas=yes",
+        "image": {
+          "mean_rgb": [
+            163.68,
+            188.55,
+            217.54
+          ],
+          "luma_mean": 185.6,
+          "luma_p50": 205.58,
+          "luma_p90": 206.58,
+          "luma_p99": 220.52,
+          "luma_ge200": 64.248,
+          "luma_ge220": 1.344,
+          "luma_ge235": 0.022,
+          "dark_lt8": 0.8963,
+          "all_ge245": 0.0,
+          "clip_any250": 61.612
+        }
+      },
+      "diff": {
+        "mae": 0.81,
+        "p99": 11.0,
+        "max": 176,
+        "gt2_pct": 6.02,
+        "gt5_pct": 2.43
+      },
+      "new_png": "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12\\bench\\matrix-pinned-20261221-vista-vista-colossal-rings-static.png",
+      "base_png": "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12\\bench\\matrix-showcase-perf-vista-vista-colossal-rings-static.png"
+    },
+    {
+      "scene": "vista",
+      "index": 2,
+      "baseline": {
+        "fps": 43.062524,
+        "maskRaw": "1252=1.000",
+        "maskResolved": "1252=1.000",
+        "warnings": [],
+        "rt": "sections=526 built=943 tris=1440770 tlas=yes",
+        "image": {
+          "mean_rgb": [
+            156.65,
+            174.92,
+            187.06
+          ],
+          "luma_mean": 171.89,
+          "luma_p50": 182.92,
+          "luma_p90": 206.58,
+          "luma_p99": 220.52,
+          "luma_ge200": 34.544,
+          "luma_ge220": 1.416,
+          "luma_ge235": 0.022,
+          "dark_lt8": 3.025,
+          "all_ge245": 0.0,
+          "clip_any250": 31.195
+        }
+      },
+      "carrier08": {
+        "fps": 40.69838,
+        "maskRaw": "1057=1.000",
+        "maskResolved": "1057=1.000",
+        "warnings": [],
+        "rt": "sections=521 built=933 tris=1359552 tlas=yes",
+        "image": {
+          "mean_rgb": [
+            156.64,
+            174.82,
+            187.35
+          ],
+          "luma_mean": 171.87,
+          "luma_p50": 183.56,
+          "luma_p90": 206.51,
+          "luma_p99": 220.52,
+          "luma_ge200": 34.55,
+          "luma_ge220": 1.29,
+          "luma_ge235": 0.024,
+          "dark_lt8": 3.0197,
+          "all_ge245": 0.0,
+          "clip_any250": 31.856
+        }
+      },
+      "diff": {
+        "mae": 1.928,
+        "p99": 20.0,
+        "max": 212,
+        "gt2_pct": 21.1,
+        "gt5_pct": 10.33
+      },
+      "new_png": "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12\\bench\\matrix-pinned-20261221-vista-vista-moving-pan-fg.png",
+      "base_png": "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12\\bench\\matrix-showcase-perf-vista-vista-moving-pan-fg.png"
+    },
+    {
+      "scene": "vista",
+      "index": 3,
+      "baseline": {
+        "fps": 61.706179,
+        "maskRaw": "1510=1.000",
+        "maskResolved": "1510=1.000",
+        "warnings": [],
+        "rt": "sections=842 built=1653 tris=2250440 tlas=yes",
+        "image": {
+          "mean_rgb": [
+            141.97,
+            168.87,
+            163.27
+          ],
+          "luma_mean": 162.26,
+          "luma_p50": 181.28,
+          "luma_p90": 183.02,
+          "luma_p99": 219.52,
+          "luma_ge200": 2.669,
+          "luma_ge220": 0.751,
+          "luma_ge235": 0.033,
+          "dark_lt8": 0.0,
+          "all_ge245": 0.0212,
+          "clip_any250": 0.031
+        }
+      },
+      "carrier08": {
+        "fps": 68.245139,
+        "maskRaw": "1318=1.000",
+        "maskResolved": "1318=1.000",
+        "warnings": [],
+        "rt": "sections=842 built=1652 tris=2195556 tlas=yes",
+        "image": {
+          "mean_rgb": [
+            142.0,
+            168.6,
+            163.06
+          ],
+          "luma_mean": 162.1,
+          "luma_p50": 181.28,
+          "luma_p90": 182.28,
+          "luma_p99": 219.52,
+          "luma_ge200": 2.1,
+          "luma_ge220": 0.39,
+          "luma_ge235": 0.025,
+          "dark_lt8": 0.0,
+          "all_ge245": 0.0128,
+          "clip_any250": 0.023
+        }
+      },
+      "diff": {
+        "mae": 1.164,
+        "p99": 14.0,
+        "max": 178,
+        "gt2_pct": 11.6,
+        "gt5_pct": 5.3
+      },
+      "new_png": "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12\\bench\\matrix-pinned-20261221-vista-vista-wing-waterfall.png",
+      "base_png": "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12\\bench\\matrix-showcase-perf-vista-vista-wing-waterfall.png"
+    }
+  ]
+}

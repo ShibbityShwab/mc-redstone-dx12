@@ -192,3 +192,19 @@ exit; the file has been re-aligned after this launch.
   masks **1.0000/1.0000**, capture yes; FG 1244 rendered / 2200 presented, uplift 1.77×,
   prepareOk 1244/1244, guard released, HUD failures 0; clouds retained true/128,
   `resourcePacks:[]`, configs aligned.
+
+## Round 6 addendum (goal round 5 continuation)
+
+- **Full 29-shot cloud-pinned showcase pass completed** (`pinned-20261221-*`, six serial
+  matrix jobs, 2560×1440, current build): **29/29 capture OK, 29/29 warnings empty**. Luma/p99
+  match v1 baseline closely on Forge (all 5), Horde (all 5), Cavern (all 5), Vista (all 4);
+  Foundry non-hero shots match within 1.0 luma (hero differs intentionally, v2 framing).
+  Atrium shot1 matches (117.5 vs 117.8); shots0/2/3/4 remain systematically darker than the
+  v1 PNGs.
+- **Atrium fresh-launch repeat under pinned harness:** static shots luma identical within 0.6
+  (hero 122.6→122.6, reflection 117.4→117.4, glass vault 107.1→107.1), MAE 0.57–1.90 on
+  static shots (hero geometry counts identical); moving pan/ember MAE 5.65/1.90 from pose
+  timing/streaming. Conclusion: cloud pin removed option-dependent run-to-run spikes; static
+  captures are deterministic, moving shots are not pixel-exact. Atrium v1 mismatch is a stale
+  v1 reference/content-state difference, not per-run cloud drift. Evidence
+  `docs/SHOWCASE-PINNED-PASS-20261221.md` + `docs/evidence/showcase-pinned-20261221/`.
