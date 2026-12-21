@@ -29,7 +29,7 @@ def scale_alpha_map(factor: float) -> list[int]:
     return lut
 
 
-def calibrate_pack(src: Path, dst: Path, factor: float) -> dict:
+def calibrate_pack(src: Path, dst: Path, factor: float, relocate: bool = False) -> dict:
     if src.resolve() == dst.resolve():
         raise ValueError("refusing to overwrite the input pack; choose a new output path")
     lut = scale_alpha_map(factor)
@@ -43,12 +43,18 @@ def calibrate_pack(src: Path, dst: Path, factor: float) -> dict:
         "nonSentinelAlphaChanged": 0,
         "sentinel255Preserved": 0,
         "alphaZeroPreserved": 0,
+        "relocatedSidecars": 0,
     }
     with zipfile.ZipFile(src, "r") as zin, zipfile.ZipFile(dst, "w") as zout:
         for info in zin.infolist():
             stats["entries"] += 1
             data = zin.read(info)
             name = info.filename
+            out_name = name
+            if relocate and name.lower().endswith(("_s.png", "_n.png")) and "/textures/block/" in name:
+                # Keep sidecars out of the block atlas: they are data, not block textures.
+                out_name = name.replace("/textures/block/", "/textures/labpbr/block/")
+                stats["relocatedSidecars"] += 1
             if name.lower().endswith("_s.png"):
                 im = Image.open(io.BytesIO(data))
                 if im.mode != "RGBA":
@@ -69,7 +75,15 @@ def calibrate_pack(src: Path, dst: Path, factor: float) -> dict:
                 out.save(buf, format="PNG")
                 data = buf.getvalue()
                 stats["specularPngs"] += 1
-            zout.writestr(info, data)
+            if out_name == name:
+                zout.writestr(info, data)
+            else:
+                zi = zipfile.ZipInfo(out_name, date_time=info.date_time)
+                zi.compress_type = info.compress_type
+                zi.external_attr = info.external_attr
+                zi.internal_attr = info.internal_attr
+                zi.create_system = info.create_system
+                zout.writestr(zi, data)
     return stats
 
 
@@ -78,9 +92,11 @@ def main() -> int:
     ap.add_argument("src", type=Path)
     ap.add_argument("dst", type=Path)
     ap.add_argument("--factor", type=float, default=1.0 / 32.0)
+    ap.add_argument("--relocate-sidecars", action="store_true",
+                    help="move _s/_n PNGs out of textures/block into textures/labpbr/block")
     ap.add_argument("--json", action="store_true")
     args = ap.parse_args()
-    report = calibrate_pack(args.src, args.dst, args.factor)
+    report = calibrate_pack(args.src, args.dst, args.factor, relocate=args.relocate_sidecars)
     print(json.dumps(report, indent=2) if args.json else report)
     return 0
 

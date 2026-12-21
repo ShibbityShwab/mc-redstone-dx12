@@ -1,0 +1,56 @@
+{
+  "schema": "redstone.labpbr-relocated-pack-fix/1",
+  "java_change": "LabPbrAtlasLoader.sidecarResource prefers textures/labpbr/<sprite>_s.png|_n.png and falls back legacy textures/block/...; reloaded pack moves 2644 sidecar PNGs to assets/minecraft/textures/labpbr/block/ so they are not stitched into minecraft:blocks.",
+  "relocated_full_pack": "RedstonePBR-1.0.0-em1_32-relocated.zip",
+  "relocated_pack_bytes": 8200262,
+  "relocated_pack_sha256": "6cff27163e6e35155f3a32da4c2bd94fb59e74cd30de3e2f76d4a6e192bbbc9f",
+  "mechanism_log": "sprites=1332 labpbr_s=1322 labpbr_n=1322 decodeFail=0 flags=3 size=2048x2048 _s.emissiveTexels=60851 _s.alpha255=0 uvOriginPadded=1332 uvOriginPadMax=16px uvPadExtruded=5517312",
+  "sidecar_only_relocated_cavern_hero": {
+    "luma": 97.4,
+    "p99": 207.4,
+    "mae_vs_control": 0.86,
+    "warnings": []
+  },
+  "full_relocated_calibrated_pack": {
+    "cavern_luma_ctrl_vs_fix": [
+      97.4,
+      97.4,
+      85.9,
+      86.0,
+      78.9,
+      79.0,
+      96.5,
+      96.5,
+      84.0,
+      84.4
+    ],
+    "cavern_mae_ctrl_vs_fix": [
+      1.06,
+      0.7,
+      0.77,
+      7.95,
+      3.1
+    ],
+    "vista_mae_ctrl_vs_fix": [
+      5.66,
+      1.06,
+      26.17,
+      0.65
+    ],
+    "old_bad_cavern_mae": [
+      10.06,
+      15.58,
+      15.19,
+      9.57,
+      16.17
+    ],
+    "old_bad_vista_mae": [
+      8.98,
+      2.26,
+      25.44,
+      0.78
+    ],
+    "caps_ok": true,
+    "warnings": []
+  }
+}

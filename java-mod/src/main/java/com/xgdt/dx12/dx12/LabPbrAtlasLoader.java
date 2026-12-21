@@ -37,6 +37,12 @@ import net.minecraft.server.packs.resources.ResourceManager;
  */
 public final class LabPbrAtlasLoader {
     private static final String TEXTURE_PREFIX = "textures/";
+    /**
+     * Sidecars in the relocated tree are not block textures, so they are not stitched into the
+     * vanilla block atlas. Keeping them under textures/block made every _s/_n PNG a block
+     * sprite (1332 -> 3976 sprites) and contaminated the base raster texture mapping.
+     */
+    private static final String RELOCATED_SIDECAR_PREFIX = "textures/labpbr/";
     private static final Field SPRITES_FIELD = resolveSpritesField();
 
     private LabPbrAtlasLoader() {
@@ -191,9 +197,7 @@ public final class LabPbrAtlasLoader {
                 }
                 final String namespace = name.getNamespace();
                 final String path = name.getPath();
-                final Identifier specularId = Identifier.fromNamespaceAndPath(namespace,
-                    TEXTURE_PREFIX + path + "_s.png");
-                final Resource specular = sidecars.get(specularId);
+                final Resource specular = sidecarResource(sidecars, namespace, path, "_s.png");
                 if (specular != null) {
                     final DecodedImage image = readArgb(specular);
                     if (image != null) {
@@ -204,9 +208,7 @@ public final class LabPbrAtlasLoader {
                         failures++;
                     }
                 }
-                final Identifier normalId = Identifier.fromNamespaceAndPath(namespace,
-                    TEXTURE_PREFIX + path + "_n.png");
-                final Resource normal = sidecars.get(normalId);
+                final Resource normal = sidecarResource(sidecars, namespace, path, "_n.png");
                 if (normal != null) {
                     final DecodedImage image = readArgb(normal);
                     if (image != null) {
@@ -314,6 +316,24 @@ public final class LabPbrAtlasLoader {
     }
 
     @SuppressWarnings("unchecked")
+    /**
+     * Resolve a LabPBR sidecar for a block sprite. The relocated tree
+     * ({@code textures/labpbr/<sprite-path>_s.png|_n.png}) is preferred because its files never
+     * enter the block atlas sprite list. The legacy co-located path under {@code textures/block}
+     * is kept as a fallback for existing packs; those packs still suffer the base-atlas
+     * contamination until they are relocated.
+     */
+    static <T> T sidecarResource(Map<Identifier, T> sidecars, String namespace,
+                                 String spritePath, String suffix) {
+        T relocated = sidecars.get(Identifier.fromNamespaceAndPath(namespace,
+            RELOCATED_SIDECAR_PREFIX + spritePath + suffix));
+        if (relocated != null) {
+            return relocated;
+        }
+        return sidecars.get(Identifier.fromNamespaceAndPath(namespace,
+            TEXTURE_PREFIX + spritePath + suffix));
+    }
+
     private static List<TextureAtlasSprite> atlasSprites(TextureAtlas atlas) {
         if (SPRITES_FIELD == null) {
             return List.of();

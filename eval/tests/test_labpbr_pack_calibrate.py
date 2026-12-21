@@ -60,6 +60,27 @@ class LabPbrPackCalibrateTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 scale_alpha_map(1.5)
 
+    def test_relocate_moves_only_sidecars_to_safe_tree(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / "in.zip"
+            dst = Path(tmp) / "out.zip"
+            with zipfile.ZipFile(src, "w") as z:
+                z.writestr("assets/minecraft/textures/block/stone.png", b"base")
+                sidecar = io.BytesIO()
+                Image.new("RGBA", (2, 2), (128, 128, 255, 16)).save(sidecar, format="PNG")
+                z.writestr("assets/minecraft/textures/block/stone_s.png", sidecar.getvalue())
+                z.writestr("assets/minecraft/textures/block/stone_n.png", sidecar.getvalue())
+                z.writestr("pack.mcmeta", b"{}")
+            report = calibrate_pack(src, dst, 1.0, relocate=True)
+            self.assertEqual(report["relocatedSidecars"], 2)
+            with zipfile.ZipFile(dst) as z:
+                names = set(z.namelist())
+                self.assertIn("assets/minecraft/textures/block/stone.png", names)
+                self.assertIn("assets/minecraft/textures/labpbr/block/stone_s.png", names)
+                self.assertIn("assets/minecraft/textures/labpbr/block/stone_n.png", names)
+                self.assertNotIn("assets/minecraft/textures/block/stone_s.png", names)
+                self.assertNotIn("assets/minecraft/textures/block/stone_n.png", names)
+
 
 if __name__ == "__main__":
     unittest.main()

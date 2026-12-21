@@ -411,6 +411,27 @@ exit; the file has been re-aligned after this launch.
   removed, `resourcePacks:[]`, clouds true/128, configs aligned; startup log vanilla atlas
   `sprites=1332 labpbr_s=0 labpbr_n=0 flags=0 size=2048x2048`. Code unchanged since round-11
   unit / round-9 smoke; round 14 added diagnostic evidence/docs and GPU runs only.
+
+## Round 15 addendum (goal round 14 continuation)
+
+- **LabPBR sidecar contamination FIXED and runtime-verified.** Moved 2,644 `_s/_n` PNGs out
+  of `textures/block/` into `textures/labpbr/block/`; Java `LabPbrAtlasLoader.sidecarResource`
+  now prefers the relocated tree and falls back to legacy co-located sidecars. Added
+  `--relocate-sidecars` to `eval/labpbr_pack_calibrate.py`; new Java test + Python test.
+  Java build with isolated worker `lead-r15` **PASS**; eval suite **124 tests, 1 skipped, PASS**.
+- Relocated full calibrated pack `RedstonePBR-1.0.0-em1_32-relocated.zip` (`6cff2716…`,
+  8,200,262 B) with rebuilt jar: mechanism log **`sprites=1332 labpbr_s=1322 labpbr_n=1322
+  decodeFail=0 flags=3 size=2048x2048 _s.emissiveTexels=60851`** (atlas size back to 2048,
+  sprites back to vanilla1332 while all sidecars load). Cavern/Vista cloud-pinned all-on
+  default emission1.0: all captures OK/warnings[]; Cavern luma matches control within0.4 on
+  all5 shots, static MAE **0.70–1.06** (old mislocated pack10–16); Vista static MAE
+  **0.65–1.06**, moving pan high/timing-confounded; sidecar-only relocated emission0 Cavern
+  MAE **0.86**. Visual review Cavern hero: correct dark green/blue/dark palette with packed
+  normal relief, no cyan tiles/purple glyphs. Evidence
+  `docs/evidence/labpbr-relocated-pack-fix-20261221/`, doc
+  `docs/LABPBR-RELOCATED-SIDECARS-FIX-20261221.md`. Test packs removed, options restored
+  resourcePacks[]. Pack remains candidate pending full six-scene relocated review; defaults
+  unchanged; factory gates/live hand-back next.
 - **Round-12 live hand-back (docs commit `dbc73da`):** tracked client **PID 11236** (owned 48)
   is live in-world at live-forest max-quality all-on on DLL `02877688…`: launch row **48.6 fps**
   (lower than earlier 60–65 fps rows after sustained pack/showcase load), masks

@@ -2,10 +2,15 @@ package com.xgdt.dx12.dx12;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.HashMap;
+import java.util.Map;
+import net.minecraft.resources.Identifier;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -174,5 +179,23 @@ final class LabPbrAtlasLoaderTest {
         assertTrue(extrudeSpecularAt < loader.indexOf(result)
             && extrudeNormalAt < loader.indexOf(result),
             "extrusion counts must be computed before the BuildResult is returned");
+    }
+
+    @Test
+    void relocatedSidecarTreeIsPreferredAndLegacyPathStillFallsBack() {
+        final Map<Identifier, String> sidecars = new HashMap<>();
+        final Identifier legacyId = Identifier.fromNamespaceAndPath(
+            "minecraft", "textures/block/dark_prismarine_s.png");
+        final Identifier relocatedId = Identifier.fromNamespaceAndPath(
+            "minecraft", "textures/labpbr/block/dark_prismarine_s.png");
+        sidecars.put(legacyId, "legacy");
+        assertSame("legacy", LabPbrAtlasLoader.sidecarResource(
+            sidecars, "minecraft", "block/dark_prismarine", "_s.png"));
+        sidecars.put(relocatedId, "relocated");
+        assertSame("relocated", LabPbrAtlasLoader.sidecarResource(
+            sidecars, "minecraft", "block/dark_prismarine", "_s.png"),
+            "relocated sidecars must win so packs can keep them out of the block atlas");
+        assertNull(LabPbrAtlasLoader.sidecarResource(
+            sidecars, "minecraft", "block/dark_prismarine", "_n.png"));
     }
 }
