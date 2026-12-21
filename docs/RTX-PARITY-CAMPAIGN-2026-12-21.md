@@ -509,6 +509,52 @@ exit; the file has been re-aligned after this launch.
   **1.75×**, prepareOk1090/1090, guard released, HUD failures0. `resourcePacks:[]`, clouds
   true/128, configs aligned; vanilla startup atlas sprites1332 flags0 size2048.
 
+## Round 20 addendum (goal round 19 continuation)
+
+- **RedstonePBR 1.1.0 PR pack tested as canonical non-vanilla vector.** Branch
+  `feat/redstone-pbr-1.1` (`57cdb7c`) `dist/RedstonePBR-1.1.0.zip` (8,165,862 B, sha
+  `6af42862…`) has 1,322 base block PNGs + 2,644 `_s/_n` sidecars all co-located under
+  `textures/block` (zero labpbr), plus full vanilla assets tree and a custom
+  `atlases/blocks.json` filter. Raw emission full-strength (non-sentinel alpha max235 /
+  mean124.84 vs calibrated1/32 max7/mean4.16). Applied existing helper offline only.
+- **Relocated-only, default emission1.0 Atrium hero:** luma126.67, p99 253.8, all≥245
+  **1.156%**, dark<8.002%, fps54.2; overexposed chandelier/glow. **Relocated +1/32 alpha
+  calibration:** luma123.22, p99234.1, all≥245 **0.0001%**, dark<8.001%; MAE0.97 vs
+  same-session no-pack hero; log sprites1332 labpbr flags3 size2048, emissiveTexels64075.
+  Full 29-shot cloud-pinned vs same-session control `r20ctrl-20261222-*`: both arms29/29
+  capture OK/warnings[]. MAE mean**5.91** min0.71/max26.48; static blocks ~0.7–2.0 (Atrium
+  1.25/1.03/1.32/3.0, Forge hero0.78, Horde hero0.96, Foundry hero0.99, Cavern
+  1.35/1.05/0.72, Vista0.85/0.71); moving/animated higher. Mean luma109.61→109.85, p99
+  220.50→220.49, all≥245 .0114→.0102%, dark<8 .2689→.3769%. Normal relief/subtle emission
+  visible, block palette faithful.
+- **New finding — full bundled PR zip renders colored standing banners black** in Foundry
+  and Vista (v1 relocated full pack did too); full PR log reports labpbr_s1332 vs1322.
+  **Minimal pack** (only `textures/block`, relocated `textures/block`→`labpbr`, `redstone_pbr`,
+  `pack.png`, clean pack.mcmeta; 4,075 entries) re-run Foundry: banners colored correctly
+  like control, hero MAE**0.73**, per-shot luma `[140.1,111.7,122.4,144.5,83.4]` vs control
+  `[139.8,111.5,122.4,144.6,83.1]`, log sprites1332 labpbr_s1322/n1322 flags3. So banner
+  regression is in the bundled vanilla asset tree/custom atlas/filter path under our loader,
+  not PBR sidecar data. Minimal pack archived at
+  `docs/evidence/pr110-pack-test-20261222/RedstonePBR-1.1.0-em1_32-relocated-minimal.zip`;
+  use it as the canonical relocated+calibrated non-vanilla test vector until full-pack
+  atlas/banner handling is fixed. PR1.1.0 also declares porosity/SSS/height/AO fields not
+  yet decoded/validated on main; helper has `particle/sga_s.png` suffix false positive.
+- **World drift discovered:** old pinned-20261221 vs new same-session no-pack control
+  `r20ctrl-20261222` differ mean MAE**6.84**, max31.73 (Horde hero3.55, Foundry hero2.42,
+  Vista pan31.7) with no pack either; current world shows shared beige cloud/terrain shapes
+  in Horde and horizon hills in Foundry in both pack and no-pack current runs. Use
+  same-session controls; baseline refresh candidate must be recaptured from clean/reset
+  world before promotion (round18 candidate remains unpromoted, original v1 untouched).
+  Evidence `docs/evidence/pr110-pack-test-20261222/` (summary, minimal zip, JSONLs, key PNGs,
+  six same-session paired sheets); doc `docs/PR110-RESOURCEPACK-TEST-20261222.md`. No code,
+  default, or PR branch change; GPU runs/docs only.
+- **Round-20 live hand-back:** PR test packs removed from instance (`resourcepacks/` empty),
+  options restored `resourcePacks:[]`, clouds true/128. Tracked live client **PID 22224**
+  (owned48) is in-world at live-forest max-quality all-on on DLL `02877688…`: launch row
+  **53.3 fps**, masks **1.0000/1.0000**, capture yes; steady FG at t≈31.5 s:
+  rendered1084/presented1898, uplift **1.75×**, prepareOk1084/1084, guard released, HUD
+  failures0; configs aligned, vanilla startup atlas sprites1332 flags0 size2048.
+
 ## Round 16 addendum (goal round 15 continuation)
 
 - **Full 29-shot relocated calibrated-pack showcase completed → viable owner-review

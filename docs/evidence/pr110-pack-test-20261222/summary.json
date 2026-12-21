@@ -1,0 +1,173 @@
+{
+  "schema": "redstone.pr110-pack-test/1",
+  "date": "2026-12-22",
+  "pr": "feat/redstone-pbr-1.1 commit 57cdb7c dist/RedstonePBR-1.1.0.zip 8165862B sha256 6af4286209acabe639a67d27e2806afa2b4691555fe1490111cc46e95bfdbbed",
+  "pack_layout": "1322 base block PNGs + 2644 _s/_n sidecars all under textures/block, zero under textures/labpbr; full vanilla assets/models/items/shaders/environment included; custom atlases/blocks.json adds minecraft:filter; _s.A full-strength max235 mean124.84",
+  "helper_copies": {
+    "relocated_only": "factor1.0 moved2644 sidecars, nonSentinelAlphaChanged0",
+    "relocated_calibrated": "factor0.03125 moved2644 sidecars, nonSentinelAlphaChanged58118, max helper-labpbr_s count includes particle/sga_s false positive",
+    "minimal_relocated_calibrated": "kept only assets/minecraft/textures/block, textures/labpbr, redstone_pbr, pack.png; pack.mcmeta without atlas filter; 4075 entries"
+  },
+  "atrium_hero": {
+    "uncalibrated_relocated_default_emission1": {
+      "luma_mean": 126.67,
+      "luma_p99": 253.8,
+      "all_ge245_pct": 1.1555,
+      "dark_lt8_pct": 0.002
+    },
+    "calibrated_relocated_default_emission1": {
+      "luma_mean": 123.22,
+      "luma_p99": 234.1,
+      "all_ge245_pct": 0.0001,
+      "dark_lt8_pct": 0.001
+    },
+    "same_session_no_pack_control": {
+      "luma_mean": 122.57,
+      "luma_p99": 234.1,
+      "all_ge245_pct": 0.0025,
+      "dark_lt8_pct": 0.002
+    },
+    "mae_calibrated_vs_control": 0.97,
+    "mae_uncalibrated_vs_calibrated": 4.03,
+    "uncalibrated_visual": "chandelier/glow overexposed; p99 253.8 and all>=245 1.156% vs same-session control 0.0025%; calibration1/32 restores p99 234.1/all>=245 0.0001%."
+  },
+  "full_pr_calibrated_relocated_vs_same_session_control": {
+    "shots": 29,
+    "captures_ok": "all source JSONL rows capture.ok=true (verified separately)",
+    "warnings": 0,
+    "mae_mean": 5.91,
+    "mae_min": 0.709,
+    "mae_max": 26.48,
+    "per_scene_mae": {
+      "atrium": [
+        1.25,
+        1.03,
+        12.35,
+        1.32,
+        3.0
+      ],
+      "forge": [
+        0.78,
+        2.05,
+        2.24,
+        9.96,
+        1.5
+      ],
+      "horde": [
+        0.96,
+        6.33,
+        10.01,
+        1.77,
+        10.88
+      ],
+      "foundry": [
+        0.99,
+        16.4,
+        2.29,
+        6.65,
+        9.78
+      ],
+      "cavern": [
+        1.35,
+        1.05,
+        0.72,
+        5.65,
+        24.88
+      ],
+      "vista": [
+        8.2,
+        0.85,
+        26.48,
+        0.71
+      ]
+    },
+    "control_mean_luma_mean": 109.6079,
+    "pack_mean_luma_mean": 109.8497,
+    "control_mean_luma_p99": 220.4993,
+    "pack_mean_luma_p99": 220.4876,
+    "control_mean_all_ge245": 0.0114,
+    "pack_mean_all_ge245": 0.0102,
+    "control_mean_dark_lt8": 0.2689,
+    "pack_mean_dark_lt8": 0.3769
+  },
+  "old_pinned_control_vs_same_session_control_drift": {
+    "shots": 29,
+    "captures_ok": "all source JSONL rows capture.ok=true (verified separately)",
+    "warnings": 0,
+    "mae_mean": 6.84,
+    "mae_min": 0.595,
+    "mae_max": 31.735,
+    "per_scene_mae": {
+      "atrium": [
+        0.72,
+        0.96,
+        1.99,
+        0.67,
+        3.03
+      ],
+      "forge": [
+        0.82,
+        1.54,
+        8.4,
+        9.79,
+        1.63
+      ],
+      "horde": [
+        3.55,
+        9.78,
+        10.61,
+        5.54,
+        12.18
+      ],
+      "foundry": [
+        2.42,
+        29.84,
+        10.94,
+        8.26,
+        4.72
+      ],
+      "cavern": [
+        0.96,
+        1.29,
+        0.59,
+        8.0,
+        19.24
+      ],
+      "vista": [
+        7.36,
+        1.07,
+        31.73,
+        0.74
+      ]
+    },
+    "control_mean_luma_mean": 109.691,
+    "pack_mean_luma_mean": 109.6079,
+    "control_mean_luma_p99": 220.4845,
+    "pack_mean_luma_p99": 220.4993,
+    "control_mean_all_ge245": 0.0111,
+    "pack_mean_all_ge245": 0.0114,
+    "control_mean_dark_lt8": 0.4232,
+    "pack_mean_dark_lt8": 0.2689
+  },
+  "full_pack_banner_regression": {
+    "finding": "The full PR zip (bundled vanilla models/items/shaders/environment + custom atlases/blocks.json) renders colored standing banners black in Foundry and Vista under current main; v1 relocated pack had the same black-banner behavior. Mechanism log for full PR pack reported labpbr_s=1332 vs expected1322.",
+    "minimal_pack_result": "Minimal relocated+calibrated pack renders Foundry banners in correct colors like no-pack control; log sprites=1332 labpbr_s=1322 labpbr_n=1322 decodeFail=0 flags=3 size=2048x2048 _s.emissiveTexels=64075 _s.alpha255=0.",
+    "minimal_foundry_luma_per_shot": [
+      140.05,
+      111.72,
+      122.37,
+      144.5,
+      83.44
+    ],
+    "control_foundry_luma_per_shot": [
+      139.81,
+      111.48,
+      122.38,
+      144.56,
+      83.14
+    ],
+    "minimal_foundry_hero_mae_vs_control": 0.73
+  },
+  "world_state_note": "Same-session no-pack control r20ctrl-20261222 is authoritative for pack comparison. Old pinned-20261221 vs new control drift mean6.84 (max31.73) because current factory world has drifted (e.g., shared beige cloud/terrain shapes in Horde hero and horizon hills in Foundry hero appear in both pack and no-pack current runs). Baseline refresh candidate should be re-captured from clean world template before promotion.",
+  "conclusion": "RedstonePBR 1.1.0 is the right canonical pack to test, but for current main use the minimal relocated+alpha1/32-calibrated copy; full bundled-assets pack needs atlas/banner regression investigation, and raw pack needs relocation+emission calibration."
+}
