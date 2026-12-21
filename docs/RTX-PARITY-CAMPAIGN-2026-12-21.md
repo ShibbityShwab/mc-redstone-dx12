@@ -107,3 +107,21 @@ exit; the file has been re-aligned after this launch.
   all-on pose on DLL `8522e537…` + main jar; launch row **57.4 fps**, masks **1.0000/1.0000**,
   capture yes; FG rendered 1231 / presented 2186, uplift 1.78×, prepareOk 1231/1231,
   guard released, HUD failures 0. Factory and user configs realigned to playable all-on.
+
+## Round 3 addendum (goal round 2 continuation)
+
+- **LabPBR default-cube tangent-frame fix integrated** at main `3fdc0d3` (from
+  `swarm/labpbr-tangent` `7659a60`): replaces the `abs(N)` frame (matched only UP) with
+  sign-correct six-face T/B axes (`T x B = -N`, DirectX Y-down) and Gram-Schmidt projection for
+  tilted normals. Isolated CPU verification: redstone-rt **227 passed / 1 ignored**, shader
+  suite 27+12+8+1 passed, cargo fmt clean; rebuilt release DLL `6f4adbd2…` (3,868,160 B).
+- **Production RedstonePBR-1.0.0 pack runtime-tested on main** (extracted from branch
+  `dsh-95668fda-c3de`; 8,165,166 B, 14,433 entries). Logs confirm `labpbr_s=1322 labpbr_n=1322`,
+  4096×4096, `decodeFail=0`, `pbrSmooth=728 pbrMetal=36 pbrEmissive=27`, 65,426 `_s` emissive
+  texels. Full-primary with pack vs empty pack (same geometry): MAE **45.24/255**, 94.8% pixels
+  >2, luma 70.44→90.63, warnings empty. Default guided with pack: 55.52 fps, masks 1.0/1.0,
+  warnings empty, but **new bright white streaks/chandelier clipping** (p99 254 vs 234, luma
+  130.4 vs 126.2 on near-matched control). Pack is consumed but **not promoted as default**;
+  emission calibration vs padded-atlas alignment needs isolation. Factory `options.txt` restored
+  to `resourcePacks:[]` and pack removed after test. Evidence
+  `docs/LABPBR-TANGENT-AND-PACK-RUNTIME-20261221.md`.
