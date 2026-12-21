@@ -305,3 +305,11 @@ exit; the file has been re-aligned after this launch.
   pack removed, factory options restored `resourcePacks:[]`, clouds true/128.
   Evidence `docs/LABPBR-EMISSION-CALIBRATION-20261221.md` +
   `docs/evidence/labpbr-emission-calibration-20261221/`.
+- **Round-10 live hand-back (docs commit `e81b70e`):** tracked client **PID 15504** (owned 48)
+  is live in-world at live-forest max-quality all-on on DLL `02877688…`: launch row **65.4 fps**
+  (recovered from round-9's transient 40.8 fps), masks **1.0000/1.0000**, capture yes;
+  FG 1231 rendered / 2180 presented, uplift **1.77×**, prepareOk 1231/1231, guard released,
+  HUD failures 0. Pack removed, `resourcePacks:[]`, clouds true/128, configs aligned; startup
+  log confirms vanilla atlas `sprites=1332 labpbr_s=0 labpbr_n=0 flags=0 size=2048x2048`.
+  Code unchanged since round-9 factory unit/smoke PASS runs; round 10 added material
+  calibration evidence/docs and GPU runs only.
