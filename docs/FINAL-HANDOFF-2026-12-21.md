@@ -1,5 +1,31 @@
 # Redstone renderer — verified state and handoff (2026-12-21, round 90)
 
+## Later performance update (rounds 108–107; `main` = `9babd82` + this note)
+
+- **World subpass GPU labels** (`c97d3e0`): seven appended labels ordinals16–22 (`world_sky`,
+  `world_clouds`, `world_water_mask`, `world_outline`, `world_see_through`,
+  `world_always_on_top`, `world_always_on_top_depth`). `world_sky` observed0.033–0.036ms,
+  anomalies0/drops0; other six absent at the forest pose.
+- **Default path-RR skip** (`7a0e6c4`): guided passthrough has no consumer of RR-denoised four
+  buckets, so the 4-signal RR dispatch is skipped unless `DX12_PT_FULL_PRIMARY=1` or
+  `DX12_PT_RR_ALLOW=1`. Forest profile GPU frame **25.12→18.56ms (−26%)**, fps **36.64→41.84**.
+- **NRC training cadence and grid A/Bs** (`3bc96cf`, `9cc5789`): no fps gain adopted; training
+  cadence changes saved only ~0.47ms; lower NRC grid cut nrc_update but rendered fps stayed ~40.
+  Max-quality `nrc_train_every=1`, `nrc_res_div=1` kept. Remaining measured cost is NRC full-grid
+  inference + path trace; possible next engineering is NRC-only path-signal mode.
+- **LOD is the hidden live fps bottleneck** (`9babd82`): forest profile LOD on41.84 vs LOD off
+  **51.37fps (+22.8%)** with app GPU frame unchanged18.56→18.18ms; live long-session rendered fps
+  was ~18 with LOD on (continuous LOD rebuild queues hundreds, 400k+ samples, 5.7GB working set)
+  and became **~55–57 rendered fps / ~110–114 presented fps** with FG uplift1.85–1.91 on the
+  **LOD-off live trial**. Current live `fleet-round57-live-perf-nolod`: DLL `ea778169…` + jar,
+  max-quality all-on incl. rt_path_trace=1/FG guard/path-RR skip/NRC full grid/HDR/100%, **LOD off**;
+  garden launch39.2fps, masks1.0/1.0, config aligned. LOD off is the factory shipped default;
+  no product default changed by the trial. New leaf `lod-rebuild-overhead` tracks fixing LOD
+  worker cost so distant LOD can return.
+- Evidence: `docs/evidence/fleet-forest-perf-profile-before-after-20261221.json`,
+  `fleet-forest-nrc-cadence-20261221.json`, `fleet-forest-nrc-resdiv-valid-20261221.json`,
+  `fleet-forest-lod-ab-20261221.json`.
+
 **Final delivery status:** the verified branch was fast-forward merged to `main` and pushed to
 `origin/main` at **`b2e1a6f`** (code/factory tree `683642a` plus docs record). Both owner-approved
 factory gates now pass:
