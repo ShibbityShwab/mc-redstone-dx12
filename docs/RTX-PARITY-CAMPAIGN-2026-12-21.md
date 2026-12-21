@@ -1,0 +1,81 @@
+# RTX parity campaign — round 1 closeout (2026-12-21 evening)
+
+Status: **paused at a verified checkpoint, goal remains active/open**. This campaign advanced
+the visual/performance/evaluation loop with measured findings and new opt-in infrastructure,
+but it did **not** reach RTX Remix parity. Defaults and ABI pins are unchanged.
+
+## Integrated on main (pushed to origin/main)
+
+| Commit | Change |
+|---|---|
+| `a758c8b` | Publish `docs/PARITY-GAP-MATRIX-2026-12-21.md`; fix eval suite validation (parallel vs pidScoped), Windows PowerShell `PSModulePath` sanitisation for eval children, factory targeting; initial selftests. |
+| `8d78d70` | Keep showcase-quality parallel capture on the supported 640×360 small window; reject high-res parallel path after invalid slot-1 frames. |
+| `023f543` | Add deterministic 29-shot showcase regression gate (`eval/showcase_gate.py`, 32 tests, suite job, image-health envelope). |
+| `48c00d3` | Integrate Java-only opt-in look-dev knobs: `DX12_PT_PRIMARY_EMISSION_SCALE` (default 1.0), full-primary history validation tag + clamp/weight/mismatch-weight envs (defaults unchanged). 187 Java tests / 31 suites pass. |
+| `e227d86` | Add NRC deadband long-warmup A/B protocol, offline analyzer and dry-run-safe driver (38 tests). Defaults remain exact-zero; `-Execute` not run. |
+| `440619c` | Reframe Foundry hero via deterministic generator + framing gate; runtime v2 verified. |
+| `cf1b3b0` | Record five-arm geometry-settled Atrium A/B evidence; pin showcase-performance/nightly suites to factory instance. |
+| `4b81be4` | Record two-client quality-pass capture defect, Foundry v2 runtime evidence, update parity matrix/benchmark notes/exposure root-cause addendum. |
+
+## Measured results
+
+- **Candid parity gap matrix:** default all-on image is still a raster carrier (path-trace
+  passthrough, guided modulation off); full-primary is experimental; proxies, LabPBR absence
+  and RR ghost remain. See `docs/PARITY-GAP-MATRIX-2026-12-21.md`.
+- **Atrium root cause:** path-trace passthrough of the raw bright raster carrier, not additive
+  primary emission (scale 0 luma 140.06 vs 140.11), not NRC (140.02), not rtx_lights (140.08).
+  `rt_path_trace=0` enters the darker legacy hybrid chain (luma 114.16, MAE 27.53).
+  **No-NRC arm:** GPU frame mean 16.51→9.68 ms, fps 59.68→75.35, global luma unchanged on
+  this hero — a large candidate performance win, but not promoted to default without
+  multi-scene/long-run validation. Evidence `docs/ATRIUM-EXPOSURE-AB-20261221.md`.
+- **Foundry hero v2:** 68.18 fps, luma 139.6, p99 220.5, warnings empty, captureDelta zero;
+  570/570 lamp top centres unobstructed in offline projection, real image shows the full
+  matrix. Original v1 baseline/evidence preserved.
+- **Two-client quality pass:** 6/6 jobs exit 0, 58 PNGs, all warnings empty, masks clean;
+  however 2/58 slot-2 PNGs are visibly invalid (blurred cyan/grey) and FG-off probe showed
+  texture mismatch. Marked diagnostic only; serial matrix remains trusted.
+- **Full-primary history knobs:** implemented and DXC-validated offline; runtime validation
+  pending. Defaults byte-for-byte unchanged; tests pin default source.
+- **NRC protocol:** analyzer/driver ready; long warmup 4000 frames requires a future exclusive
+  GPU window and flicker burst; no runtime claim.
+
+## Gates on the final code tree
+
+- Java: 31 suites / **187 tests, 0 failures/errors/skipped** (isolated `fp-history` worker
+  build/test; main integrated tree).
+- Eval: **118 tests OK (1 skipped)**; showcase gate baseline self-check and current 29-shot
+  matrix PASS (216 checks, 0 failures).
+- Factory unit `RUN-20261221-212934-a26665`: **PASS**, 23 steps, 49.28 s; ABI 210 exports
+  (199 frozen + 11 v2), 208 Java natives, 11 additions; no gate failures.
+- Factory smoke `RUN-20261221-213030-16da9c`: **PASS**, 158.26 s, 10 checks, no gate
+  failures; robust 3-launch FPS median **226.1** (209.4/226.1/226.9, spread 7.8%, +6.2% vs
+  baseline 213.0 within 15%); masks raw 0.311 (+1.1%), resolved 0.304 (+0.6%), hand skipped
+  intentionally; watcher/save guard/DRED/no-regression checks pass.
+- Showcase regression gate on current matrix rows: PASS 29/29, 216 checks, 0 failures.
+
+## Live hand-back
+
+Tracked factory client pid **21404** (owned state, `owned=48`) is running in-world at the
+live-forest all-on pose on DLL `8522e537…` + main jar. Launch row: 60.2 fps, masks
+raw/resolved **1.0000/1.0000**, capture ok. Factory and user instance
+`redstonerender.properties` were realigned to the playable max-quality all-on profile:
+`render_scale=100`, `rt_samples=8`, `rt_path_trace=1`, `rt_nrc=1` (`nrc_res_div=1`,
+`nrc_gain=100`), `rt_denoise=1`, `rt_hand_denoise=1` at 100%, `amd_fg=1` + guard 32,
+`rtx_lights/sky/reflections=1`, `rt_lighting=0`, `hdr=1`, `upscale_mode=0`,
+`upscale_sharpness=100`, LOD `1024/quality2`. The harness restores config to shipped on
+exit; the file has been re-aligned after this launch.
+
+## Open items (ranked)
+
+1. **Parallel capture concurrency defect** — two-client run produces occasional invalid frames
+   with valid metadata. Needs single-client A/A control and per-process D3D12/DRED/validation
+   isolation; until fixed use serial matrix captures for acceptance.
+2. **Default look/exposure** — Atrium needs a real carrier exposure/look stage or genuine
+   path-traced primary radiance; default change is an owner decision.
+3. **NRC cost vs quality** — Atrium no-NRC win is large and clean globally; run showcase-wide
+   and long-warmup NRC analyzer before considering any default cadence/mode change.
+4. **Full-primary runtime** — validate history validity tag/clamp/weight knobs on a moving
+   and static pose; then tackle coverage-aware silhouette/denoise, clouds and dynamic meshes.
+5. **Geometry/materials** — rigid block-entity branch remains opt-in/unmerged (no ABI pin
+   approval); real skinned mobs/items/particles and object textures/cutout absent; production
+   LabPBR pack absent (`labpbr_s=0/n=0`).

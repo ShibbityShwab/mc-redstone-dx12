@@ -2585,3 +2585,15 @@ Cleanup: synthetic pack removed; options restored to `resourcePacks:[]`.
 timing off, **30.0 fps**, masks raw/resolved 1.0000, clean live
 [evidence/fleet-round20-live-20261221.webp](evidence/fleet-round20-live-20261221.webp); client left
 running max-quality all-on with config aligned.
+## RTX-parity campaign checkpoint — 2026-12-21 evening
+
+Round-1 campaign status: `docs/RTX-PARITY-CAMPAIGN-2026-12-21.md`; parity matrix:
+`docs/PARITY-GAP-MATRIX-2026-12-21.md`. Integrated: eval suite/PSModulePath/factory fixes,
+29-shot showcase regression gate, Java-only opt-in emission-scale + full-primary history
+validity knobs, NRC deadband long-warmup protocol/analyzer, Foundry hero v2, Atrium five-arm
+exposure A/B evidence, and two-client quality-pass defect report. Final code tree factory
+unit `RUN-20261221-212934-a26665` and smoke `RUN-20261221-213030-16da9c` both PASS; Java 187
+tests, eval 118 tests. Defaults/ABI pins unchanged. Tracked playable client pid 21404 left
+in-world at playable max-quality all-on. Open: parallel capture concurrency corruption,
+carrier look/exposure default, NRC-off multi-scene confirmation, full-primary runtime,
+geometry/materials gaps.

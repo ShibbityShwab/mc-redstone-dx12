@@ -1,5 +1,13 @@
 # Redstone renderer — verified state and handoff (2026-12-21, round 90)
 
+> **Later campaign checkpoint (2026-12-21 evening):** see
+> [`docs/RTX-PARITY-CAMPAIGN-2026-12-21.md`](RTX-PARITY-CAMPAIGN-2026-12-21.md) for the
+> RTX-parity round-1 closeout: integrated opt-in look-dev knobs, 29-shot regression gate,
+> NRC deadband protocol, Foundry hero v2, measured Atrium exposure root cause/A-B, the
+> two-client quality-pass capture defect report, final factory unit/smoke PASS runs, and live
+> all-on tracked client hand-back. Defaults and ABI pins remain unchanged (208 natives / 11
+> additions). 
+
 ## Later performance update (rounds 108–107; `main` = `9babd82` + this note)
 
 - **World subpass GPU labels** (`c97d3e0`): seven appended labels ordinals16–22 (`world_sky`,
