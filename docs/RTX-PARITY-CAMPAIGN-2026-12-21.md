@@ -313,3 +313,22 @@ exit; the file has been re-aligned after this launch.
   log confirms vanilla atlas `sprites=1332 labpbr_s=0 labpbr_n=0 flags=0 size=2048x2048`.
   Code unchanged since round-9 factory unit/smoke PASS runs; round 10 added material
   calibration evidence/docs and GPU runs only.
+
+## Round 11 addendum (goal round 10 continuation)
+
+- **Pack-side LabPBR emission calibration implemented and runtime-proven.** New offline
+  `eval/labpbr_pack_calibrate.py` scales `_s.png` non-sentinel emission alpha in a copy
+  (factor 1/32; alpha0 and sentinel255 preserved); 3 new tests in
+  `eval/tests/test_labpbr_pack_calibrate.py`; full eval suite **123 tests, 1 skipped, PASS**.
+  Calibrated RedstonePBR copy (`fb20e6c4…`, 8,163,246 B, 14,433 entries, 57,970 non-sentinel
+  alpha texels changed, 494,022 zero +8 sentinel preserved) installed alone and run with
+  **default emission scale 1.0** (no env): capture OK, warnings[], geometry 202/421/324,738;
+  log `sprites=3976 labpbr_s=1322/n=1322 flags=3 size=4096² _s.emissiveTexels=60851`.
+  Results: **luma 123.23, p99 234.21, luma≥220 10.88%, all≥245 0.0002%, dark<8 0%** vs
+  original pack 130.40/254.00/14.23%/1.343% and no-pack control 122.60/234.14/11.95%/0.0161%.
+  Visual: normal-map relief preserved, chandelier detail intact, no white streaks/smears,
+  subtle glow; MAE vs emission-zero 1.21/255. Calibrated zip archived under
+  `docs/evidence/labpbr-pack-calibration-20261221/`, doc
+  `docs/LABPBR-PACK-CALIBRATION-20261221.md`. Pack removed from factory instance; options
+  restored resourcePacks[]. Candidate only, not promoted; arbitrary-pack fix still preferred
+  renderer-side.

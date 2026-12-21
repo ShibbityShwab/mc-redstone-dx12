@@ -1,0 +1,11 @@
+{
+  "schema": "redstone.labpbr-pack-calibration/1",
+  "input": ".eval\\packs\\RedstonePBR-1.0.0.zip",
+  "output": ".eval\\packs\\RedstonePBR-1.0.0-em1_32.zip",
+  "factor": 0.03125,
+  "entries": 14433,
+  "specularPngs": 1323,
+  "nonSentinelAlphaChanged": 57970,
+  "sentinel255Preserved": 8,
+  "alphaZeroPreserved": 494022
+}

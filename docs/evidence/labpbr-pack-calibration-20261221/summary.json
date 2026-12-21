@@ -1,0 +1,55 @@
+{
+  "schema": "redstone.labpbr-pack-calibration-evidence/1",
+  "calibrated_pack": "RedstonePBR-1.0.0-em1_32.zip",
+  "calibrated_pack_sha256": "fb20e6c49164a45dd9d4b1c5fb4dae95bcaa8b38e7f6c7af48afe6b3af5eda00",
+  "calibrated_pack_bytes": 8163246,
+  "original_pack_sha256": "7d3f56e2dc5a4b68461af368cda296bea3ed270a534c990070209143baac7b26",
+  "factor": 0.03125,
+  "calibration": {
+    "schema": "redstone.labpbr-pack-calibration/1",
+    "input": ".eval\\packs\\RedstonePBR-1.0.0.zip",
+    "output": ".eval\\packs\\RedstonePBR-1.0.0-em1_32.zip",
+    "factor": 0.03125,
+    "entries": 14433,
+    "specularPngs": 1323,
+    "nonSentinelAlphaChanged": 57970,
+    "sentinel255Preserved": 8,
+    "alphaZeroPreserved": 494022
+  },
+  "runtime": "all-on 2560x1440 cloud-pinned, no DX12_PT_PRIMARY_EMISSION_SCALE env (default1.0), pack loaded, warnings[] capture OK geometry202/421/324738",
+  "mechanism_log": "sprites=3976 labpbr_s=1322 labpbr_n=1322 decodeFail=0 flags=3 size=4096x4096 _s.emissiveTexels=60851 _s.alpha255=0",
+  "arms": {
+    "calibrated_pack_default_emission1.0": {
+      "luma_mean": 123.23,
+      "luma_p99": 234.21,
+      "luma_ge220_pct": 10.88,
+      "all_ge245_pct": 0.0002,
+      "dark_lt8_pct": 0.0,
+      "max_rgb_float": 255.0
+    },
+    "global_emission_scale_0.03125": {
+      "luma_mean": 122.82,
+      "luma_p99": 234.14,
+      "luma_ge220_pct": 11.97,
+      "all_ge245_pct": 0.0001,
+      "dark_lt8_pct": 0.015,
+      "max_rgb_float": 255.0
+    },
+    "pack_emission_zero": {
+      "luma_mean": 122.56,
+      "luma_p99": 234.14,
+      "luma_ge220_pct": 11.88,
+      "all_ge245_pct": 0.0,
+      "dark_lt8_pct": 0.0,
+      "max_rgb_float": 255.0
+    },
+    "no_pack_control": {
+      "luma_mean": 122.6,
+      "luma_p99": 234.14,
+      "luma_ge220_pct": 11.95,
+      "all_ge245_pct": 0.0161,
+      "dark_lt8_pct": 0.046,
+      "max_rgb_float": 255.0
+    }
+  }
+}
