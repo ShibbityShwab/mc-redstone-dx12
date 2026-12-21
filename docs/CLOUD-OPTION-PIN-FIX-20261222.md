@@ -55,3 +55,14 @@ Horde/Foundry, previously worked around by stripping environment textures from t
   in play is a separate visual/product choice.
 - Evidence: `docs/evidence/pr110-pack-test-20261222/cloudfix-v2full-horde.jsonl`,
   `cloudfix-v2full-horde-hero-pure-sky.png`, summary key `cloud_status_pin_fix_round47`.
+
+## Round 51 retry — full v2full Horde5: pure sky, 4/5 warnings empty
+
+Same full calibrated pack retaining environment textures, corrected pin, fresh reset,
+tag `cloudfix2-20261223-horde`: all5 captures OK; luma142.9/92.5/107.4/121.5/59.9; hero/image
+clean pure sky. Warnings: **only crimson-crowd-sweep** `settle timeout (TLAS never stopped
+growing)`; the other four rows (hero, herd-pan, balcony-dolly, lava-night) warnings empty,
+versus first run's hero/herd-pan/crowd-sweep warnings. The full-payload settle warning is
+therefore **intermittent and scene/timing-dependent**, separate from cloud rendering.
+Canonical `noenv-v3` (all29 warnings[] on final main `pr110final`) remains the recommended
+clean capture vector. Evidence `cloudfix2-v2full-horde-retry.jsonl`, updated summary.

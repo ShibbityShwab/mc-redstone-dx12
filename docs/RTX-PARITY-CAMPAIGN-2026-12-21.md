@@ -1282,3 +1282,22 @@ exit; the file has been re-aligned after this launch.
 - Documentation only; no code/default/GPU change. Live playable client PID11172 (owned48)
   remains running, canonical jar58698790/DLL02877688, world/profile unchanged, gates from
   round47 remain valid. Goal active; not complete.
+
+## Round 51 addendum — full v2full Horde retry: pure sky, 4/5 warnings empty
+
+- Retried full calibrated `em1_32-relocated-v2full.zip` (environment textures retained) on
+  Horde5 fresh reset under corrected cloudStatus pin, tag `cloudfix2-20261223-horde`:
+  all5 captures OK; luma142.9/92.5/107.4/121.5/59.9, hero pure sky/no clouds/slabs.
+  **Only crimson-crowd-sweep** warned `settle timeout (TLAS never stopped growing)`; hero,
+  herd-pan, balcony-dolly, lava-night warnings[]. First cloudfix run had warnings on
+  hero/herd-pan/crowd-sweep, so full-payload settle warning is intermittent/scene-timing,
+  separate from cloud rendering. Canonical noenv-v3 (`pr110final`, all29 warnings[])
+  remains recommended clean capture vector. Evidence
+  `cloudfix2-v2full-horde-retry.jsonl`, updated summary, cloud doc note.
+- **Round-51 live hand-back:** pack removed/options restored, world reset template hash OK,
+  resourcePacks[], clouds true/128, no cloudStatus residue, configs aligned. Tracked live
+  client **PID 17524** (owned48) in-world live-forest all-on with canonical jar58698790/DLL
+  02877688: launch row **61.5 fps**, masks **1.0000/1.0000**, capture yes; steady FG
+  t≈31.8 s: rendered1262/presented2243, uplift **1.78×**, prepareOk1262/1262, guard
+  released, HUD failures0; vanilla startup atlas sprites1332 flags0 size2048. No code
+  change; round47 gates remain valid.
