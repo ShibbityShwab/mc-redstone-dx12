@@ -1331,3 +1331,16 @@ exit; the file has been re-aligned after this launch.
 - Owner brief bottom refreshed to current main `a0e4942` and these rechecks. No code/default/
   GPU change; live client PID17524 (owned48) unchanged, canonical jar58698790/DLL02877688,
   round47 factory gates remain valid. Goal active; not complete.
+
+## Round 54 addendum — regression tests lock the real cloudStatus pin
+
+- Added `eval/tests/test_bench_cloud_pin.py` (3 tests) guarding the round47 fix:
+  save/write list includes `cloudStatus` alongside legacy `renderClouds`/`cloudRange`,
+  `cloudStatus:'false'` is pinned, null-saved keys are removed via `Remove-KeyFile` while
+  existing values are restored, and the live `.eval/launch_playable.py` helper uses
+  `-NoCloudPin` so play never inherits the benchmark pin.
+- Targeted run: **3 tests OK**; full offline suite:
+  **Ran130 tests in40.9s, OK (skipped1)**, exit0.
+- Test-only change; no runtime/default/GPU change. Live client PID17524 (owned48) remains
+  running canonical jar58698790/DLL02877688; round47 factory gates remain valid. Goal
+  active; parity not complete.
