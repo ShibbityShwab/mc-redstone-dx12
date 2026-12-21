@@ -150,7 +150,14 @@
     "pack_mean_dark_lt8": 0.2689
   },
   "full_pack_banner_regression": {
-    "finding": "The full PR zip (bundled vanilla models/items/shaders/environment + custom atlases/blocks.json) renders colored standing banners black in Foundry and Vista under current main; v1 relocated pack had the same black-banner behavior. Mechanism log for full PR pack reported labpbr_s=1332 vs expected1322.",
+    "finding": "The full PR zip (bundled vanilla assets) renders colored standing banners black in Foundry and Vista under current main; v1 relocated pack had the same black-banner behavior. Full-minus-atlas variant (custom atlases/blocks.json deleted, pack.mcmeta filter removed, 14432 entries) still renders banners black, while its labpbr log normalizes to s=1322; so the custom atlas/filter is not the banner cause. Banner textures inside the pack are byte-identical to vanilla (base.png sha prefix ee3c0b5e...). Likely our loader mishandles pack-provided non-atlas/entity textures; the packed vanilla entity assets are redundant for block PBR. Mechanism log for full PR pack reported labpbr_s=1332 vs expected1322.",
+    "noatlas_full_foundry_luma_per_shot": [
+      140.0,
+      112.0,
+      121.6,
+      144.5,
+      83.5
+    ],
     "minimal_pack_result": "Minimal relocated+calibrated pack renders Foundry banners in correct colors like no-pack control; log sprites=1332 labpbr_s=1322 labpbr_n=1322 decodeFail=0 flags=3 size=2048x2048 _s.emissiveTexels=64075 _s.alpha255=0.",
     "minimal_foundry_luma_per_shot": [
       140.05,

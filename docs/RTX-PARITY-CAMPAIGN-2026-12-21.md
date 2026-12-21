@@ -555,6 +555,28 @@ exit; the file has been re-aligned after this launch.
   rendered1084/presented1898, uplift **1.75×**, prepareOk1084/1084, guard released, HUD
   failures0; configs aligned, vanilla startup atlas sprites1332 flags0 size2048.
 
+## Round 21 addendum (goal round 20 continuation)
+
+- **Full-pack black-banner cause narrowed:** built full-minus-atlas variant from calibrated
+  relocated PR1.1.0 zip by deleting only `assets/minecraft/atlases/blocks.json` and removing
+  pack.mcmeta filter (14,432 entries kept). Foundry re-run: banners **still black**; log
+  normalizes to `sprites=1332 labpbr_s=1322 labpbr_n=1322 flags=3 size=2048x2048` (so custom
+  atlas/filter only confused the sidecar count, not the banner defect); luma
+  `[140.0,112.0,121.6,144.5,83.5]`, capture OK/warnings[]. Pack banner textures are
+  byte-identical to vanilla (`entity/banner/base.png` sha prefix `ee3c0b5e…`). Therefore the
+  regression is tied to the bundled vanilla asset tree / pack-provided non-atlas/entity
+  textures under our loader, not PBR sidecars; minimal block+labpbr-only pack (tested round20)
+  renders banners colored correctly and remains canonical current-main test vector. Evidence
+  added to `docs/evidence/pr110-pack-test-20261222/` (`noatlas-full-foundry*.jsonl/png`,
+  updated summary); doc `docs/PR110-RESOURCEPACK-TEST-20261222.md` corrected. No code/default
+  change; GPU run/docs only.
+- **Round-21 live hand-back:** noatlas test pack removed, `resourcePacks:[]`, clouds true/128,
+  configs aligned. Tracked live client **PID 3896** (owned48) is in-world at live-forest
+  max-quality all-on on DLL `02877688…`: launch row **59.5 fps**, masks **1.0000/1.0000**,
+  capture yes; steady FG at t≈31.7 s: rendered1138/presented2002, uplift **1.76×**,
+  prepareOk1138/1138, guard released, HUD failures0; vanilla startup atlas sprites1332 flags0
+  size2048.
+
 ## Round 16 addendum (goal round 15 continuation)
 
 - **Full 29-shot relocated calibrated-pack showcase completed → viable owner-review

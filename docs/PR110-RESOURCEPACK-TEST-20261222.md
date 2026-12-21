@@ -56,6 +56,11 @@ matches control on block surfaces.
   (`foundry-be-pan`) and Vista render **black** vs colored no-pack control. The v1 relocated
   pack showed the same black-banner behavior. Full PR log also reported `labpbr_s=1332`
   instead of 1322.
+- **Full-minus-atlas variant** (deleted only `assets/minecraft/atlases/blocks.json`, removed
+  pack.mcmeta filter, kept 14,432 entries): banners **still black**; log normalizes to
+  `labpbr_s=1322`; Foundry luma `[140.0,112.0,121.6,144.5,83.5]`. So the custom atlas/filter
+  is not the cause of the black banners (it only confused the sidecar count). Banner textures
+  inside the pack are byte-identical to vanilla (`base.png` sha prefix `ee3c0b5e…`).
 - **Minimal pack:** created from the calibrated relocated PR zip keeping only
   `assets/minecraft/textures/block/`, `textures/labpbr/`, `redstone_pbr/`, `pack.png`, and a
   pack.mcmeta without the atlas filter (4,075 entries). Foundry re-run: banners colored
@@ -65,10 +70,11 @@ matches control on block surfaces.
   size=2048x2048`.
 - Minimal pack artifact:
   `docs/evidence/pr110-pack-test-20261222/RedstonePBR-1.1.0-em1_32-relocated-minimal.zip`.
-- The black-banner regression is therefore tied to the bundled vanilla asset tree/custom
-  atlas/atlas-filter path under our resource-pack loader, not the PBR sidecar data. Likely
-  our loader/renderer does not honor the pack's `minecraft:filter`/full asset overrides
-  correctly; needs a renderer/pack-contract fix (or ship minimal pack).
+- The black-banner regression is tied to the bundled vanilla asset tree, not the PBR sidecar
+  data or sidecar relocation. Likely our loader/renderer mishandles pack-provided non-atlas/
+  entity textures even when byte-identical to vanilla; those bundled entity assets are
+  redundant for block PBR. Ship/use the minimal pack until the renderer's pack-texture path
+  is fixed.
 
 ### 4. World-state drift affected cross-round comparison
 
@@ -85,7 +91,8 @@ clean/reset world before promotion.**
    relocated + alpha1/32-calibrated** copy until the full-pack banner regression is fixed.
 2. Treat relocation + emission calibration as required current-main preprocessing; push the
    relocation/minimal-emission contract into the PR pipeline so raw PR zip works natively.
-3. Renderer follow-ups: honor full-pack `minecraft:filter`/atlas sources (fix black banners),
-   decode new PR 1.1.0 `_s.B` porosity/SSS and `_n.A/B` height/AO fields (main shaders are
+3. Renderer follow-ups: investigate black banners from pack-provided non-atlas/entity
+   textures (atlas removal did not fix it), decode new PR 1.1.0 `_s.B` porosity/SSS and
+   `_n.A/B` height/AO fields (main shaders are
    still v1 contract; not yet validated), and avoid treating `particle/sga_s.png` as a
    specular sidecar in the calibration helper (suffix false positive).
