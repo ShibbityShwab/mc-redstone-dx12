@@ -1991,6 +1991,14 @@ Live is `fleet-round50-live` (new jar, DLL `47cb41a3…`, all-on incl. `rt_path_
 strafe/stop/loaded captures on the relocated quartz room and the user's visual confirmation are
 still the acceptance gate.
 
+### Round 56 — offline DXC check of guided composite switch
+
+Extracted the edited `COMPOSITE_PS` template and compiled four variants with DXC
+`-T ps_6_2 -E main -WX` (dedicated guide, emission on, RGB-F0 guide on): `PT_GUIDED_MODULATION=0`
+and `=1` crossed with `PT_SPECULAR_SCALE=0.0f` and `0.2f` — **all four exit 0**, no warnings under
+-WX. Probe under ignored `renderer/target/tmp-test/pt-guided-mod-probe/`. Live left untouched
+(user active on window; background still at round55 clean). Goal active.
+
 ## Goal round 17 — R-002 root cause fixed with dedicated RR-independent primary guide
 
 `guide-channel-fix` diagnosed round 16's sparse material guide:
