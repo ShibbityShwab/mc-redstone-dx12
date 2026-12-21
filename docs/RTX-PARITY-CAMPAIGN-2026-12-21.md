@@ -99,3 +99,11 @@ exit; the file has been re-aligned after this launch.
   runtime; LabPBR normal tangent-frame bug found in branch `dsh-95668fda-c3de` review (5/6
   default cube faces have inverted tangent/bitangent axes; fix not yet applied to main) plus
   installing the production RedstonePBR pack for runtime validation; rigid mesh/owner ABI gate.
+- **Round-2 gates/live hand-back (code at `16f70f1`, pushed):** factory unit
+  `RUN-20261221-215528-d70962` **PASS** (23 steps); factory smoke
+  `RUN-20261221-215616-b98368` **PASS** (10 checks; 3-launch median **209.7 fps** −1.5% vs
+  baseline, masks raw 0.303 −1.6%, resolved 0.301 −0.6%, spread 4.5%, no gate failures).
+  Tracked client **PID 11156** (owned 48) is live in-world at the live-forest max-quality
+  all-on pose on DLL `8522e537…` + main jar; launch row **57.4 fps**, masks **1.0000/1.0000**,
+  capture yes; FG rendered 1231 / presented 2186, uplift 1.78×, prepareOk 1231/1231,
+  guard released, HUD failures 0. Factory and user configs realigned to playable all-on.
