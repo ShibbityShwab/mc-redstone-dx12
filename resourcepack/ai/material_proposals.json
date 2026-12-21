@@ -1,0 +1,6630 @@
+{
+  "generated_at": "2026-12-21T09:56:38Z",
+  "model": "gemini-3.1-flash-lite",
+  "prompt_version": "material-taxonomy-v1",
+  "schema": 1,
+  "source": {
+    "block_png_count": 1322,
+    "jar_sha256": "289f65f595dfa278e514d9fdba8425d3f47f98149f2d5a4005aec469c06470df",
+    "minecraft_version": "26.4",
+    "texture_names_sha256": "4e65712673c94749daad828bf414b4a893243c13cd070912c5d350b9b269abf8"
+  },
+  "textures": {
+    "acacia_door_bottom": {
+      "confidence": 1.0,
+      "profile": "wood_planks",
+      "reason": "Worked wood door surface."
+    },
+    "acacia_door_top": {
+      "confidence": 1.0,
+      "profile": "wood_planks",
+      "reason": "Worked wood door surface."
+    },
+    "acacia_hanging_sign": {
+      "confidence": 1.0,
+      "profile": "wood_planks",
+      "reason": "Worked wood sign surface."
+    },
+    "acacia_leaves": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Thin plant surface with transparency."
+    },
+    "acacia_log": {
+      "confidence": 1.0,
+      "profile": "wood_bark",
+      "reason": "Rough outer tree bark."
+    },
+    "acacia_log_top": {
+      "confidence": 1.0,
+      "profile": "wood_bark",
+      "reason": "Tree log cross-section."
+    },
+    "acacia_planks": {
+      "confidence": 1.0,
+      "profile": "wood_planks",
+      "reason": "Worked wood planks."
+    },
+    "acacia_sapling": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Thin plant surface with transparency."
+    },
+    "acacia_shelf": {
+      "confidence": 1.0,
+      "profile": "wood_planks",
+      "reason": "Worked wood shelf surface."
+    },
+    "acacia_sign": {
+      "confidence": 1.0,
+      "profile": "wood_planks",
+      "reason": "Worked wood sign surface."
+    },
+    "acacia_trapdoor": {
+      "confidence": 1.0,
+      "profile": "wood_planks",
+      "reason": "Worked wood trapdoor surface."
+    },
+    "activator_rail": {
+      "confidence": 1.0,
+      "profile": "rail",
+      "reason": "Rail track on transparent background."
+    },
+    "activator_rail_on": {
+      "confidence": 1.0,
+      "profile": "rail",
+      "reason": "Rail track on transparent background."
+    },
+    "allium": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Thin plant surface with transparency."
+    },
+    "amethyst_block": {
+      "confidence": 1.0,
+      "profile": "crystal",
+      "reason": "Crystalline decorative solid."
+    },
+    "amethyst_cluster": {
+      "confidence": 1.0,
+      "profile": "crystal_lit",
+      "reason": "Lead review override: Amethyst cluster is a luminous crystal growth (light level 5); glossy crystal facets with localized bright purple emission."
+    },
+    "ancient_debris_side": {
+      "confidence": 1.0,
+      "profile": "deepslate",
+      "reason": "Dark layered rock host."
+    },
+    "ancient_debris_top": {
+      "confidence": 1.0,
+      "profile": "deepslate",
+      "reason": "Dark layered rock host."
+    },
+    "andesite": {
+      "confidence": 1.0,
+      "profile": "stone_rough",
+      "reason": "Rough natural rock."
+    },
+    "anvil": {
+      "confidence": 1.0,
+      "profile": "metal_iron",
+      "reason": "Clean iron metal surface."
+    },
+    "anvil_top": {
+      "confidence": 1.0,
+      "profile": "metal_iron",
+      "reason": "Clean iron metal surface."
+    },
+    "attached_melon_stem": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Thin plant surface."
+    },
+    "attached_pumpkin_stem": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Thin plant surface."
+    },
+    "azalea_leaves": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Thin plant surface with transparency."
+    },
+    "azalea_plant": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Thin plant surface."
+    },
+    "azalea_side": {
+      "confidence": 1.0,
+      "profile": "soil",
+      "reason": "Soil surface with plant growth."
+    },
+    "azalea_top": {
+      "confidence": 1.0,
+      "profile": "grass",
+      "reason": "Living grassy ground cover."
+    },
+    "azure_bluet": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Thin plant surface with transparency."
+    },
+    "bamboo_block": {
+      "confidence": 1.0,
+      "profile": "plant_flesh",
+      "reason": "Dense plant tissue."
+    },
+    "bamboo_block_top": {
+      "confidence": 1.0,
+      "profile": "plant_flesh",
+      "reason": "Dense plant tissue."
+    },
+    "bamboo_door_bottom": {
+      "confidence": 1.0,
+      "profile": "wood_planks",
+      "reason": "Worked wood door surface."
+    },
+    "bamboo_door_top": {
+      "confidence": 1.0,
+      "profile": "wood_planks",
+      "reason": "Worked wood door surface."
+    },
+    "bamboo_fence": {
+      "confidence": 1.0,
+      "profile": "wood_bark",
+      "reason": "Fibrous bamboo stalk surface."
+    },
+    "bamboo_fence_gate": {
+      "confidence": 1.0,
+      "profile": "wood_planks",
+      "reason": "Worked wood surface."
+    },
+    "bamboo_fence_gate_particle": {
+      "confidence": 1.0,
+      "profile": "wood_planks",
+      "reason": "Worked wood surface."
+    },
+    "bamboo_fence_particle": {
+      "confidence": 1.0,
+      "profile": "wood_bark",
+      "reason": "Fibrous bamboo stalk surface."
+    },
+    "bamboo_hanging_sign": {
+      "confidence": 1.0,
+      "profile": "wood_planks",
+      "reason": "Worked wood sign surface."
+    },
+    "bamboo_large_leaves": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Thin plant surface with transparency."
+    },
+    "bamboo_mosaic": {
+      "confidence": 1.0,
+      "profile": "wood_smooth",
+      "reason": "Smooth worked wood surface."
+    },
+    "bamboo_planks": {
+      "confidence": 1.0,
+      "profile": "wood_planks",
+      "reason": "Worked wood planks."
+    },
+    "bamboo_shelf": {
+      "confidence": 1.0,
+      "profile": "wood_planks",
+      "reason": "Worked wood shelf surface."
+    },
+    "bamboo_sign": {
+      "confidence": 1.0,
+      "profile": "wood_planks",
+      "reason": "Worked wood sign surface."
+    },
+    "bamboo_singleleaf": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Thin plant surface with transparency."
+    },
+    "bamboo_small_leaves": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Thin plant surface with transparency."
+    },
+    "bamboo_stage0": {
+      "confidence": 1.0,
+      "profile": "plant_flesh",
+      "reason": "Dense plant tissue."
+    },
+    "bamboo_stalk": {
+      "confidence": 1.0,
+      "profile": "wood_bark",
+      "reason": "Fibrous bamboo stalk surface."
+    },
+    "bamboo_trapdoor": {
+      "confidence": 1.0,
+      "profile": "wood_planks",
+      "reason": "Worked wood trapdoor surface."
+    },
+    "barrel_bottom": {
+      "confidence": 1.0,
+      "profile": "wood_planks",
+      "reason": "Worked wood surface."
+    },
+    "barrel_side": {
+      "confidence": 1.0,
+      "profile": "wood_planks",
+      "reason": "Worked wood surface."
+    },
+    "barrel_top": {
+      "confidence": 1.0,
+      "profile": "wood_planks",
+      "reason": "Worked wood surface."
+    },
+    "barrel_top_open": {
+      "confidence": 1.0,
+      "profile": "wood_planks",
+      "reason": "Worked wood surface."
+    },
+    "basalt_side": {
+      "confidence": 1.0,
+      "profile": "stone_rough",
+      "reason": "Rough natural rock."
+    },
+    "basalt_top": {
+      "confidence": 1.0,
+      "profile": "stone_smooth",
+      "reason": "Smooth basalt surface."
+    },
+    "beacon": {
+      "confidence": 1.0,
+      "profile": "emitter_bright",
+      "reason": "Lead review override: Beacon core texture is a bright luminous cyan/white cube; it should be an intrinsic emitter."
+    },
+    "bed_down": {
+      "confidence": 1.0,
+      "profile": "fabric",
+      "reason": "Woven cloth surface."
+    },
+    "bed_head_north": {
+      "confidence": 1.0,
+      "profile": "fabric",
+      "reason": "Woven cloth surface."
+    },
+    "bedrock": {
+      "confidence": 1.0,
+      "profile": "stone_rough",
+      "reason": "Rough natural rock."
+    },
+    "bee_nest_bottom": {
+      "confidence": 1.0,
+      "profile": "wood_bark",
+      "reason": "Rough tree bark surface."
+    },
+    "bee_nest_front": {
+      "confidence": 1.0,
+      "profile": "wood_bark",
+      "reason": "Rough tree bark surface."
+    },
+    "bee_nest_front_honey": {
+      "confidence": 1.0,
+      "profile": "wax_slime",
+      "reason": "Glossy organic honey surface."
+    },
+    "bee_nest_side": {
+      "confidence": 1.0,
+      "profile": "wood_bark",
+      "reason": "Rough tree bark surface."
+    },
+    "bee_nest_top": {
+      "confidence": 1.0,
+      "profile": "wood_bark",
+      "reason": "Rough tree bark surface."
+    },
+    "beehive_end": {
+      "confidence": 1.0,
+      "profile": "wood_planks",
+      "reason": "Worked wood surface."
+    },
+    "beehive_front": {
+      "confidence": 1.0,
+      "profile": "wood_planks",
+      "reason": "Worked wood surface."
+    },
+    "beehive_front_honey": {
+      "confidence": 1.0,
+      "profile": "wax_slime",
+      "reason": "Glossy organic honey surface."
+    },
+    "beehive_side": {
+      "confidence": 1.0,
+      "profile": "wood_planks",
+      "reason": "Worked wood surface."
+    },
+    "beetroots_stage0": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Thin plant surface."
+    },
+    "beetroots_stage1": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Thin plant surface."
+    },
+    "beetroots_stage2": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Thin plant surface."
+    },
+    "beetroots_stage3": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Thin plant surface."
+    },
+    "bell_bottom": {
+      "confidence": 1.0,
+      "profile": "metal_gold",
+      "reason": "Clean gold-toned metal surface."
+    },
+    "bell_side": {
+      "confidence": 1.0,
+      "profile": "metal_gold",
+      "reason": "Clean gold-toned metal surface."
+    },
+    "bell_top": {
+      "confidence": 1.0,
+      "profile": "metal_gold",
+      "reason": "Clean gold-toned metal surface."
+    },
+    "big_dripleaf_side": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Thin plant surface."
+    },
+    "big_dripleaf_stem": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Thin plant surface."
+    },
+    "big_dripleaf_tip": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Thin plant surface."
+    },
+    "big_dripleaf_top": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Thin plant surface."
+    },
+    "birch_door_bottom": {
+      "confidence": 1.0,
+      "profile": "wood_planks",
+      "reason": "Worked wood door surface."
+    },
+    "birch_door_top": {
+      "confidence": 1.0,
+      "profile": "wood_planks",
+      "reason": "Worked wood door surface."
+    },
+    "birch_hanging_sign": {
+      "confidence": 1.0,
+      "profile": "wood_planks",
+      "reason": "Worked wood sign surface."
+    },
+    "birch_leaves": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Thin plant surface with transparency."
+    },
+    "birch_log": {
+      "confidence": 1.0,
+      "profile": "wood_bark",
+      "reason": "Rough outer tree bark."
+    },
+    "birch_log_top": {
+      "confidence": 1.0,
+      "profile": "wood_bark",
+      "reason": "Tree log cross-section."
+    },
+    "birch_planks": {
+      "confidence": 1.0,
+      "profile": "wood_planks",
+      "reason": "Worked wood planks."
+    },
+    "birch_sapling": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Thin plant surface with transparency."
+    },
+    "birch_shelf": {
+      "confidence": 1.0,
+      "profile": "wood_planks",
+      "reason": "Worked wood shelf surface."
+    },
+    "birch_sign": {
+      "confidence": 1.0,
+      "profile": "wood_planks",
+      "reason": "Worked wood sign surface."
+    },
+    "birch_trapdoor": {
+      "confidence": 1.0,
+      "profile": "wood_planks",
+      "reason": "Worked wood trapdoor surface."
+    },
+    "black_bed_foot_east": {
+      "confidence": 1.0,
+      "profile": "fabric",
+      "reason": "Woven cloth surface."
+    },
+    "black_bed_foot_south": {
+      "confidence": 1.0,
+      "profile": "fabric",
+      "reason": "Woven cloth surface."
+    },
+    "black_bed_foot_up": {
+      "confidence": 1.0,
+      "profile": "fabric",
+      "reason": "Woven cloth surface."
+    },
+    "black_bed_foot_west": {
+      "confidence": 1.0,
+      "profile": "fabric",
+      "reason": "Woven cloth surface."
+    },
+    "black_bed_head_east": {
+      "confidence": 1.0,
+      "profile": "fabric",
+      "reason": "Woven cloth surface."
+    },
+    "black_bed_head_up": {
+      "confidence": 1.0,
+      "profile": "fabric",
+      "reason": "Woven cloth surface."
+    },
+    "black_bed_head_west": {
+      "confidence": 1.0,
+      "profile": "fabric",
+      "reason": "Woven cloth surface."
+    },
+    "black_candle": {
+      "confidence": 1.0,
+      "profile": "wax_slime",
+      "reason": "Glossy organic wax surface."
+    },
+    "black_candle_lit": {
+      "confidence": 1.0,
+      "profile": "emitter_warm",
+      "reason": "Lead review override: Lit candle: the whole small wax body glows softly and uniformly; emitter_warm avoids bright-mask overcoverage of pale wax while unlit candles stay wax_slime."
+    },
+    "black_concrete": {
+      "confidence": 1.0,
+      "profile": "concrete",
+      "reason": "Smooth matte concrete."
+    },
+    "black_concrete_powder": {
+      "confidence": 1.0,
+      "profile": "stone_granular",
+      "reason": "Granular mineral powder."
+    },
+    "black_glazed_terracotta": {
+      "confidence": 1.0,
+      "profile": "terracotta",
+      "reason": "Glazed ceramic surface."
+    },
+    "black_shulker_box": {
+      "confidence": 1.0,
+      "profile": "generic_decor",
+      "reason": "Manufactured decorative block."
+    },
+    "black_stained_glass": {
+      "confidence": 1.0,
+      "profile": "glass",
+      "reason": "Stained glass surface."
+    },
+    "black_stained_glass_pane_top": {
+      "confidence": 1.0,
+      "profile": "glass",
+      "reason": "Glass pane surface."
+    },
+    "black_terracotta": {
+      "confidence": 1.0,
+      "profile": "terracotta",
+      "reason": "Ceramic clay surface."
+    },
+    "black_wool": {
+      "confidence": 1.0,
+      "profile": "fabric",
+      "reason": "Woven cloth surface."
+    },
+    "blackstone": {
+      "confidence": 1.0,
+      "profile": "stone_rough",
+      "reason": "Rough natural rock."
+    },
+    "blackstone_top": {
+      "confidence": 1.0,
+      "profile": "stone_rough",
+      "reason": "Rough natural rock."
+    },
+    "blast_furnace_front": {
+      "confidence": 1.0,
+      "profile": "metal_iron",
+      "reason": "Clean iron metal surface."
+    },
+    "blast_furnace_front_on": {
+      "confidence": 1.0,
+      "profile": "emitter_glow",
+      "reason": "Active furnace with glowing core."
+    },
+    "blast_furnace_side": {
+      "confidence": 1.0,
+      "profile": "metal_iron",
+      "reason": "Clean iron metal surface."
+    },
+    "blast_furnace_top": {
+      "confidence": 1.0,
+      "profile": "metal_iron",
+      "reason": "Clean iron metal surface."
+    },
+    "blue_bed_foot_east": {
+      "confidence": 1.0,
+      "profile": "fabric",
+      "reason": "Woven cloth surface."
+    },
+    "blue_bed_foot_south": {
+      "confidence": 1.0,
+      "profile": "fabric",
+      "reason": "Woven cloth surface."
+    },
+    "blue_bed_foot_up": {
+      "confidence": 1.0,
+      "profile": "fabric",
+      "reason": "Woven cloth surface."
+    },
+    "blue_bed_foot_west": {
+      "confidence": 1.0,
+      "profile": "fabric",
+      "reason": "Woven cloth surface."
+    },
+    "blue_bed_head_east": {
+      "confidence": 1.0,
+      "profile": "fabric",
+      "reason": "Woven cloth surface."
+    },
+    "blue_bed_head_up": {
+      "confidence": 1.0,
+      "profile": "fabric",
+      "reason": "Woven cloth surface."
+    },
+    "blue_bed_head_west": {
+      "confidence": 1.0,
+      "profile": "fabric",
+      "reason": "Woven cloth surface."
+    },
+    "blue_candle": {
+      "confidence": 1.0,
+      "profile": "wax_slime",
+      "reason": "Glossy organic wax surface."
+    },
+    "blue_candle_lit": {
+      "confidence": 1.0,
+      "profile": "emitter_warm",
+      "reason": "Lead review override: Lit candle: the whole small wax body glows softly and uniformly; emitter_warm avoids bright-mask overcoverage of pale wax while unlit candles stay wax_slime."
+    },
+    "blue_concrete": {
+      "confidence": 1.0,
+      "profile": "concrete",
+      "reason": "Smooth matte manufactured concrete block."
+    },
+    "blue_concrete_powder": {
+      "confidence": 1.0,
+      "profile": "stone_granular",
+      "reason": "Granular, sandy mineral powder."
+    },
+    "blue_glazed_terracotta": {
+      "confidence": 1.0,
+      "profile": "terracotta",
+      "reason": "Glazed ceramic terracotta surface."
+    },
+    "blue_ice": {
+      "confidence": 1.0,
+      "profile": "ice",
+      "reason": "Frozen water block."
+    },
+    "blue_orchid": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Thin plant surface with transparent cutout."
+    },
+    "blue_shulker_box": {
+      "confidence": 0.9,
+      "profile": "generic_decor",
+      "reason": "Manufactured decorative container surface."
+    },
+    "blue_stained_glass": {
+      "confidence": 1.0,
+      "profile": "glass",
+      "reason": "Transparent stained glass."
+    },
+    "blue_stained_glass_pane_top": {
+      "confidence": 1.0,
+      "profile": "glass",
+      "reason": "Top edge of stained glass pane."
+    },
+    "blue_terracotta": {
+      "confidence": 1.0,
+      "profile": "terracotta",
+      "reason": "Hardened ceramic clay block."
+    },
+    "blue_wool": {
+      "confidence": 1.0,
+      "profile": "fabric",
+      "reason": "Woven fibrous wool block."
+    },
+    "bone_block_side": {
+      "confidence": 0.9,
+      "profile": "stone_smooth",
+      "reason": "Lead review override: Bone block side is white mineral (mean RGB 0.900/0.886/0.815), not dense plant tissue; polished stone suits bone."
+    },
+    "bone_block_top": {
+      "confidence": 0.9,
+      "profile": "stone_smooth",
+      "reason": "Lead review override: Bone block top is white mineral, not dense plant tissue; polished stone suits bone."
+    },
+    "bookshelf": {
+      "confidence": 1.0,
+      "profile": "wood_planks",
+      "reason": "Wooden frame with books."
+    },
+    "brain_coral": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Thin coral structure with transparency."
+    },
+    "brain_coral_block": {
+      "confidence": 1.0,
+      "profile": "plant_flesh",
+      "reason": "Dense coral tissue block."
+    },
+    "brain_coral_fan": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Thin coral fan with transparency."
+    },
+    "brewing_stand": {
+      "confidence": 0.9,
+      "profile": "generic_decor",
+      "reason": "Lead review override: Brewing stand is a cobblestone base with blaze rod and bottles (130/256 opaque), not a solid iron housing."
+    },
+    "brewing_stand_base": {
+      "confidence": 0.9,
+      "profile": "stone_rough",
+      "reason": "Lead review override: Brewing stand base is rough cobblestone/stone, not iron metal."
+    },
+    "bricks": {
+      "confidence": 1.0,
+      "profile": "masonry",
+      "reason": "Patterned brick masonry."
+    },
+    "brittle_ice_0": {
+      "confidence": 1.0,
+      "profile": "ice",
+      "reason": "Frozen ice surface."
+    },
+    "brittle_ice_1": {
+      "confidence": 1.0,
+      "profile": "ice",
+      "reason": "Frozen ice surface."
+    },
+    "brittle_ice_2": {
+      "confidence": 1.0,
+      "profile": "ice",
+      "reason": "Frozen ice surface."
+    },
+    "brittle_ice_3": {
+      "confidence": 1.0,
+      "profile": "ice",
+      "reason": "Frozen ice surface."
+    },
+    "brown_bed_foot_east": {
+      "confidence": 1.0,
+      "profile": "fabric",
+      "reason": "Woven fabric bed surface."
+    },
+    "brown_bed_foot_south": {
+      "confidence": 1.0,
+      "profile": "fabric",
+      "reason": "Woven fabric bed surface."
+    },
+    "brown_bed_foot_up": {
+      "confidence": 1.0,
+      "profile": "fabric",
+      "reason": "Woven fabric bed surface."
+    },
+    "brown_bed_foot_west": {
+      "confidence": 1.0,
+      "profile": "fabric",
+      "reason": "Woven fabric bed surface."
+    },
+    "brown_bed_head_east": {
+      "confidence": 1.0,
+      "profile": "fabric",
+      "reason": "Woven fabric bed surface."
+    },
+    "brown_bed_head_up": {
+      "confidence": 1.0,
+      "profile": "fabric",
+      "reason": "Woven fabric bed surface."
+    },
+    "brown_bed_head_west": {
+      "confidence": 1.0,
+      "profile": "fabric",
+      "reason": "Woven fabric bed surface."
+    },
+    "brown_candle": {
+      "confidence": 1.0,
+      "profile": "wax_slime",
+      "reason": "Glossy wax surface."
+    },
+    "brown_candle_lit": {
+      "confidence": 1.0,
+      "profile": "emitter_warm",
+      "reason": "Lead review override: Lit candle: the whole small wax body glows softly and uniformly; emitter_warm avoids bright-mask overcoverage of pale wax while unlit candles stay wax_slime."
+    },
+    "brown_concrete": {
+      "confidence": 1.0,
+      "profile": "concrete",
+      "reason": "Smooth matte concrete."
+    },
+    "brown_concrete_powder": {
+      "confidence": 1.0,
+      "profile": "stone_granular",
+      "reason": "Granular concrete powder."
+    },
+    "brown_glazed_terracotta": {
+      "confidence": 1.0,
+      "profile": "terracotta",
+      "reason": "Glazed ceramic terracotta."
+    },
+    "brown_mushroom": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Thin mushroom structure."
+    },
+    "brown_mushroom_block": {
+      "confidence": 1.0,
+      "profile": "plant_flesh",
+      "reason": "Dense mushroom tissue."
+    },
+    "brown_shulker_box": {
+      "confidence": 0.9,
+      "profile": "generic_decor",
+      "reason": "Manufactured decorative container."
+    },
+    "brown_stained_glass": {
+      "confidence": 1.0,
+      "profile": "glass",
+      "reason": "Transparent stained glass."
+    },
+    "brown_stained_glass_pane_top": {
+      "confidence": 1.0,
+      "profile": "glass",
+      "reason": "Top edge of stained glass pane."
+    },
+    "brown_terracotta": {
+      "confidence": 1.0,
+      "profile": "terracotta",
+      "reason": "Hardened ceramic clay."
+    },
+    "brown_wool": {
+      "confidence": 1.0,
+      "profile": "fabric",
+      "reason": "Woven wool fabric."
+    },
+    "bubble_coral": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Thin coral structure."
+    },
+    "bubble_coral_block": {
+      "confidence": 1.0,
+      "profile": "plant_flesh",
+      "reason": "Dense coral tissue."
+    },
+    "bubble_coral_fan": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Thin coral fan structure."
+    },
+    "budding_amethyst": {
+      "confidence": 1.0,
+      "profile": "crystal",
+      "reason": "Crystalline amethyst surface."
+    },
+    "bush": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Thin plant foliage."
+    },
+    "cactus_bottom": {
+      "confidence": 1.0,
+      "profile": "plant_flesh",
+      "reason": "Dense cactus tissue."
+    },
+    "cactus_flower": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Thin plant flower."
+    },
+    "cactus_side": {
+      "confidence": 1.0,
+      "profile": "plant_flesh",
+      "reason": "Dense cactus tissue."
+    },
+    "cactus_top": {
+      "confidence": 1.0,
+      "profile": "plant_flesh",
+      "reason": "Dense cactus tissue."
+    },
+    "cake_bottom": {
+      "confidence": 0.9,
+      "profile": "generic_decor",
+      "reason": "Lead review override: Cake bottom is cake/frosting with no plant tissue; generic non-emissive decor."
+    },
+    "cake_inner": {
+      "confidence": 0.9,
+      "profile": "generic_decor",
+      "reason": "Lead review override: Cake inner face is cake/frosting with no plant tissue; consistent with the cake family."
+    },
+    "cake_side": {
+      "confidence": 0.9,
+      "profile": "generic_decor",
+      "reason": "Lead review override: Cake side is cake/frosting with no plant tissue; generic non-emissive decor."
+    },
+    "cake_top": {
+      "confidence": 0.9,
+      "profile": "generic_decor",
+      "reason": "Lead review override: Cake top is cake/frosting with no plant tissue; generic non-emissive decor."
+    },
+    "calcite": {
+      "confidence": 1.0,
+      "profile": "stone_smooth",
+      "reason": "Smooth mineral calcite."
+    },
+    "calcite_pillar_side": {
+      "confidence": 1.0,
+      "profile": "stone_smooth",
+      "reason": "Smooth mineral calcite."
+    },
+    "calcite_pillar_top": {
+      "confidence": 1.0,
+      "profile": "stone_smooth",
+      "reason": "Smooth mineral calcite."
+    },
+    "calibrated_sculk_sensor_amethyst": {
+      "confidence": 1.0,
+      "profile": "crystal",
+      "reason": "Crystalline amethyst component."
+    },
+    "calibrated_sculk_sensor_input_side": {
+      "confidence": 1.0,
+      "profile": "sculk",
+      "reason": "Sculk-based sensor surface."
+    },
+    "calibrated_sculk_sensor_top": {
+      "confidence": 1.0,
+      "profile": "sculk",
+      "reason": "Sculk-based sensor surface."
+    },
+    "campfire_fire": {
+      "confidence": 1.0,
+      "profile": "emitter_glow",
+      "reason": "Emissive fire texture."
+    },
+    "campfire_log": {
+      "confidence": 1.0,
+      "profile": "wood_bark",
+      "reason": "Rough log bark."
+    },
+    "campfire_log_lit": {
+      "confidence": 1.0,
+      "profile": "emitter_glow",
+      "reason": "Lit campfire log surface."
+    },
+    "candle": {
+      "confidence": 1.0,
+      "profile": "wax_slime",
+      "reason": "Glossy wax surface."
+    },
+    "candle_lit": {
+      "confidence": 1.0,
+      "profile": "emitter_warm",
+      "reason": "Lead review override: Lit candle: the whole small wax body glows softly and uniformly; emitter_warm avoids bright-mask overcoverage of pale wax while unlit candles stay wax_slime."
+    },
+    "carrots_stage0": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Thin crop foliage."
+    },
+    "carrots_stage1": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Thin crop foliage."
+    },
+    "carrots_stage2": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Thin crop foliage."
+    },
+    "carrots_stage3": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Thin crop foliage."
+    },
+    "cartography_table_side1": {
+      "confidence": 1.0,
+      "profile": "wood_planks",
+      "reason": "Worked wood surface."
+    },
+    "cartography_table_side2": {
+      "confidence": 1.0,
+      "profile": "wood_planks",
+      "reason": "Worked wood surface."
+    },
+    "cartography_table_side3": {
+      "confidence": 1.0,
+      "profile": "wood_planks",
+      "reason": "Worked wood surface."
+    },
+    "cartography_table_top": {
+      "confidence": 1.0,
+      "profile": "wood_planks",
+      "reason": "Worked wood surface."
+    },
+    "carved_pumpkin": {
+      "confidence": 1.0,
+      "profile": "plant_flesh",
+      "reason": "Dense pumpkin tissue."
+    },
+    "cauldron_bottom": {
+      "confidence": 1.0,
+      "profile": "metal_iron",
+      "reason": "Metallic cauldron surface."
+    },
+    "cauldron_inner": {
+      "confidence": 1.0,
+      "profile": "metal_iron",
+      "reason": "Metallic cauldron surface."
+    },
+    "cauldron_side": {
+      "confidence": 1.0,
+      "profile": "metal_iron",
+      "reason": "Metallic cauldron surface."
+    },
+    "cauldron_top": {
+      "confidence": 1.0,
+      "profile": "metal_iron",
+      "reason": "Metallic cauldron surface."
+    },
+    "cave_vines": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Thin vine foliage."
+    },
+    "cave_vines_lit": {
+      "confidence": 1.0,
+      "profile": "emitter_glow",
+      "reason": "Emissive lit vine."
+    },
+    "cave_vines_plant": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Thin vine foliage."
+    },
+    "cave_vines_plant_lit": {
+      "confidence": 1.0,
+      "profile": "emitter_glow",
+      "reason": "Emissive lit vine."
+    },
+    "chain_command_block_back": {
+      "confidence": 0.8,
+      "profile": "generic_decor",
+      "reason": "Manufactured machine panel."
+    },
+    "chain_command_block_conditional": {
+      "confidence": 0.8,
+      "profile": "generic_decor",
+      "reason": "Manufactured machine panel."
+    },
+    "chain_command_block_front": {
+      "confidence": 0.8,
+      "profile": "generic_decor",
+      "reason": "Manufactured machine panel."
+    },
+    "chain_command_block_side": {
+      "confidence": 0.8,
+      "profile": "generic_decor",
+      "reason": "Manufactured machine panel."
+    },
+    "cherry_door_bottom": {
+      "confidence": 1.0,
+      "profile": "wood_planks",
+      "reason": "Worked wood door surface."
+    },
+    "cherry_door_top": {
+      "confidence": 1.0,
+      "profile": "wood_planks",
+      "reason": "Worked wood door surface."
+    },
+    "cherry_hanging_sign": {
+      "confidence": 1.0,
+      "profile": "wood_planks",
+      "reason": "Worked wood sign surface."
+    },
+    "cherry_leaves": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Thin leaf foliage."
+    },
+    "cherry_log": {
+      "confidence": 1.0,
+      "profile": "wood_bark",
+      "reason": "Rough log bark."
+    },
+    "cherry_log_top": {
+      "confidence": 1.0,
+      "profile": "wood_bark",
+      "reason": "Rough log bark."
+    },
+    "cherry_planks": {
+      "confidence": 1.0,
+      "profile": "wood_planks",
+      "reason": "Worked wood planks."
+    },
+    "cherry_sapling": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Thin sapling foliage."
+    },
+    "cherry_shelf": {
+      "confidence": 1.0,
+      "profile": "wood_planks",
+      "reason": "Worked wood shelf."
+    },
+    "cherry_sign": {
+      "confidence": 1.0,
+      "profile": "wood_planks",
+      "reason": "Worked wood sign."
+    },
+    "cherry_trapdoor": {
+      "confidence": 1.0,
+      "profile": "wood_planks",
+      "reason": "Worked wood trapdoor."
+    },
+    "chipped_anvil_top": {
+      "confidence": 1.0,
+      "profile": "metal_iron",
+      "reason": "Metallic anvil surface."
+    },
+    "chiseled_bookshelf_empty": {
+      "confidence": 1.0,
+      "profile": "wood_planks",
+      "reason": "Worked wood surface."
+    },
+    "chiseled_bookshelf_occupied": {
+      "confidence": 1.0,
+      "profile": "wood_planks",
+      "reason": "Worked wood surface."
+    },
+    "chiseled_bookshelf_side": {
+      "confidence": 1.0,
+      "profile": "wood_planks",
+      "reason": "Worked wood surface."
+    },
+    "chiseled_bookshelf_top": {
+      "confidence": 1.0,
+      "profile": "wood_planks",
+      "reason": "Worked wood surface."
+    },
+    "chiseled_cinnabar": {
+      "confidence": 0.9,
+      "profile": "stone_smooth",
+      "reason": "Chiseled mineral surface."
+    },
+    "chiseled_copper": {
+      "confidence": 1.0,
+      "profile": "metal_copper",
+      "reason": "Chiseled copper metal."
+    },
+    "chiseled_deepslate": {
+      "confidence": 1.0,
+      "profile": "deepslate",
+      "reason": "Chiseled deepslate rock."
+    },
+    "chiseled_nether_bricks": {
+      "confidence": 1.0,
+      "profile": "masonry",
+      "reason": "Chiseled brick masonry."
+    },
+    "chiseled_packed_ice": {
+      "confidence": 1.0,
+      "profile": "ice",
+      "reason": "Chiseled ice surface."
+    },
+    "chiseled_polished_blackstone": {
+      "confidence": 1.0,
+      "profile": "stone_smooth",
+      "reason": "Chiseled polished stone."
+    },
+    "chiseled_quartz_block": {
+      "confidence": 1.0,
+      "profile": "stone_smooth",
+      "reason": "Chiseled quartz stone."
+    },
+    "chiseled_quartz_block_top": {
+      "confidence": 1.0,
+      "profile": "stone_smooth",
+      "reason": "Chiseled quartz stone."
+    },
+    "chiseled_red_sandstone": {
+      "confidence": 1.0,
+      "profile": "stone_granular",
+      "reason": "Chiseled sandstone mineral."
+    },
+    "chiseled_resin_bricks": {
+      "confidence": 1.0,
+      "profile": "masonry",
+      "reason": "Chiseled brick masonry."
+    },
+    "chiseled_sandstone": {
+      "confidence": 1.0,
+      "profile": "stone_granular",
+      "reason": "Chiseled sandstone mineral."
+    },
+    "chiseled_soulshale": {
+      "confidence": 0.9,
+      "profile": "stone_rough",
+      "reason": "Chiseled rough stone."
+    },
+    "chiseled_stone_bricks": {
+      "confidence": 1.0,
+      "profile": "masonry",
+      "reason": "Chiseled brick masonry."
+    },
+    "chiseled_sulfur": {
+      "confidence": 0.9,
+      "profile": "stone_smooth",
+      "reason": "Chiseled mineral surface."
+    },
+    "chiseled_tuff": {
+      "confidence": 1.0,
+      "profile": "stone_smooth",
+      "reason": "Chiseled tuff stone."
+    },
+    "chiseled_tuff_bricks": {
+      "confidence": 1.0,
+      "profile": "masonry",
+      "reason": "Chiseled brick masonry."
+    },
+    "chiseled_tuff_bricks_top": {
+      "confidence": 1.0,
+      "profile": "masonry",
+      "reason": "Chiseled brick masonry."
+    },
+    "chiseled_tuff_top": {
+      "confidence": 1.0,
+      "profile": "stone_smooth",
+      "reason": "Chiseled stone surface."
+    },
+    "chorus_flower": {
+      "confidence": 1.0,
+      "profile": "plant_flesh",
+      "reason": "Dense plant tissue."
+    },
+    "chorus_flower_dead": {
+      "confidence": 1.0,
+      "profile": "plant_flesh",
+      "reason": "Dense plant tissue."
+    },
+    "chorus_plant": {
+      "confidence": 1.0,
+      "profile": "plant_flesh",
+      "reason": "Dense plant tissue."
+    },
+    "cinnabar": {
+      "confidence": 0.9,
+      "profile": "stone_rough",
+      "reason": "Mineral ore host rock."
+    },
+    "cinnabar_bricks": {
+      "confidence": 0.9,
+      "profile": "masonry",
+      "reason": "Brick-patterned mineral block."
+    },
+    "clay": {
+      "confidence": 1.0,
+      "profile": "stone_granular",
+      "reason": "Soft granular mineral."
+    },
+    "closed_eyeblossom": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Thin plant surface."
+    },
+    "coal_block": {
+      "confidence": 0.9,
+      "profile": "stone_rough",
+      "reason": "Compressed carbonaceous rock."
+    },
+    "coal_ore": {
+      "confidence": 1.0,
+      "profile": "stone_rough",
+      "reason": "Ore in rock host."
+    },
+    "coarse_dirt": {
+      "confidence": 1.0,
+      "profile": "soil",
+      "reason": "Loose earth."
+    },
+    "cobbled_deepslate": {
+      "confidence": 1.0,
+      "profile": "deepslate",
+      "reason": "Cobbled deepslate rock."
+    },
+    "cobblestone": {
+      "confidence": 1.0,
+      "profile": "stone_rough",
+      "reason": "Rough natural rock."
+    },
+    "cobweb": {
+      "confidence": 1.0,
+      "profile": "fabric",
+      "reason": "Fibrous silk."
+    },
+    "cocoa_stage0": {
+      "confidence": 1.0,
+      "profile": "plant_flesh",
+      "reason": "Dense plant tissue."
+    },
+    "cocoa_stage1": {
+      "confidence": 1.0,
+      "profile": "plant_flesh",
+      "reason": "Dense plant tissue."
+    },
+    "cocoa_stage2": {
+      "confidence": 1.0,
+      "profile": "plant_flesh",
+      "reason": "Dense plant tissue."
+    },
+    "command_block_back": {
+      "confidence": 0.9,
+      "profile": "generic_decor",
+      "reason": "Manufactured machine panel."
+    },
+    "command_block_conditional": {
+      "confidence": 0.9,
+      "profile": "generic_decor",
+      "reason": "Manufactured machine panel."
+    },
+    "command_block_front": {
+      "confidence": 0.9,
+      "profile": "generic_decor",
+      "reason": "Manufactured machine panel."
+    },
+    "command_block_side": {
+      "confidence": 0.9,
+      "profile": "generic_decor",
+      "reason": "Manufactured machine panel."
+    },
+    "comparator": {
+      "confidence": 1.0,
+      "profile": "stone_smooth",
+      "reason": "Lead review override: Unpowered comparator base has no glowing on-state torch pixels; comparator_on remains redstone."
+    },
+    "comparator_on": {
+      "confidence": 1.0,
+      "profile": "redstone",
+      "reason": "Redstone component."
+    },
+    "composter_bottom": {
+      "confidence": 1.0,
+      "profile": "wood_planks",
+      "reason": "Worked wood."
+    },
+    "composter_compost": {
+      "confidence": 0.9,
+      "profile": "soil",
+      "reason": "Organic soil matter."
+    },
+    "composter_ready": {
+      "confidence": 0.9,
+      "profile": "soil",
+      "reason": "Organic soil matter."
+    },
+    "composter_side": {
+      "confidence": 1.0,
+      "profile": "wood_planks",
+      "reason": "Worked wood."
+    },
+    "composter_top": {
+      "confidence": 1.0,
+      "profile": "wood_planks",
+      "reason": "Worked wood."
+    },
+    "conduit": {
+      "confidence": 1.0,
+      "profile": "emitter_glow",
+      "reason": "Lead review override: Conduit frame contains a luminous green/cyan eye; localized emission matches the fixture."
+    },
+    "copper_bars": {
+      "confidence": 1.0,
+      "profile": "metal_copper",
+      "reason": "Copper metal."
+    },
+    "copper_block": {
+      "confidence": 1.0,
+      "profile": "metal_copper",
+      "reason": "Copper metal."
+    },
+    "copper_bulb": {
+      "confidence": 1.0,
+      "profile": "metal_copper",
+      "reason": "Unlit copper bulb."
+    },
+    "copper_bulb_lit": {
+      "confidence": 1.0,
+      "profile": "metal_copper_lit",
+      "reason": "Lit copper bulb."
+    },
+    "copper_bulb_lit_powered": {
+      "confidence": 1.0,
+      "profile": "metal_copper_lit",
+      "reason": "Lit copper bulb."
+    },
+    "copper_bulb_powered": {
+      "confidence": 1.0,
+      "profile": "metal_copper",
+      "reason": "Unlit copper bulb."
+    },
+    "copper_chain": {
+      "confidence": 1.0,
+      "profile": "metal_copper",
+      "reason": "Copper metal."
+    },
+    "copper_door_bottom": {
+      "confidence": 1.0,
+      "profile": "metal_copper",
+      "reason": "Copper metal."
+    },
+    "copper_door_top": {
+      "confidence": 1.0,
+      "profile": "metal_copper",
+      "reason": "Copper metal."
+    },
+    "copper_grate": {
+      "confidence": 1.0,
+      "profile": "metal_copper",
+      "reason": "Copper metal."
+    },
+    "copper_lantern": {
+      "confidence": 1.0,
+      "profile": "metal_copper_lit",
+      "reason": "Lead review override: Lit copper lantern: copper/patina surface plus bright warm emissive core."
+    },
+    "copper_ore": {
+      "confidence": 1.0,
+      "profile": "stone_rough",
+      "reason": "Ore in rock host."
+    },
+    "copper_torch": {
+      "confidence": 1.0,
+      "profile": "emitter_glow",
+      "reason": "Lit fixture."
+    },
+    "copper_trapdoor": {
+      "confidence": 1.0,
+      "profile": "metal_copper",
+      "reason": "Copper metal."
+    },
+    "cornflower": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Thin plant surface."
+    },
+    "cracked_deepslate_bricks": {
+      "confidence": 1.0,
+      "profile": "masonry",
+      "reason": "Brick masonry."
+    },
+    "cracked_deepslate_tiles": {
+      "confidence": 1.0,
+      "profile": "masonry",
+      "reason": "Brick masonry."
+    },
+    "cracked_nether_bricks": {
+      "confidence": 1.0,
+      "profile": "masonry",
+      "reason": "Brick masonry."
+    },
+    "cracked_polished_blackstone_bricks": {
+      "confidence": 1.0,
+      "profile": "masonry",
+      "reason": "Brick masonry."
+    },
+    "cracked_stone_bricks": {
+      "confidence": 1.0,
+      "profile": "masonry",
+      "reason": "Brick masonry."
+    },
+    "crafter_bottom": {
+      "confidence": 0.9,
+      "profile": "generic_decor",
+      "reason": "Manufactured machine panel."
+    },
+    "crafter_east": {
+      "confidence": 0.9,
+      "profile": "generic_decor",
+      "reason": "Manufactured machine panel."
+    },
+    "crafter_east_crafting": {
+      "confidence": 0.9,
+      "profile": "generic_decor",
+      "reason": "Manufactured machine panel."
+    },
+    "crafter_east_triggered": {
+      "confidence": 0.9,
+      "profile": "generic_decor",
+      "reason": "Manufactured machine panel."
+    },
+    "crafter_north": {
+      "confidence": 0.9,
+      "profile": "generic_decor",
+      "reason": "Manufactured machine panel."
+    },
+    "crafter_north_crafting": {
+      "confidence": 0.9,
+      "profile": "generic_decor",
+      "reason": "Manufactured machine panel."
+    },
+    "crafter_south": {
+      "confidence": 0.9,
+      "profile": "generic_decor",
+      "reason": "Manufactured machine panel."
+    },
+    "crafter_south_triggered": {
+      "confidence": 0.9,
+      "profile": "generic_decor",
+      "reason": "Manufactured machine panel."
+    },
+    "crafter_top": {
+      "confidence": 0.9,
+      "profile": "generic_decor",
+      "reason": "Manufactured machine panel."
+    },
+    "crafter_top_crafting": {
+      "confidence": 0.9,
+      "profile": "generic_decor",
+      "reason": "Manufactured machine panel."
+    },
+    "crafter_top_triggered": {
+      "confidence": 0.9,
+      "profile": "generic_decor",
+      "reason": "Manufactured machine panel."
+    },
+    "crafter_west": {
+      "confidence": 0.9,
+      "profile": "generic_decor",
+      "reason": "Manufactured machine panel."
+    },
+    "crafter_west_crafting": {
+      "confidence": 0.9,
+      "profile": "generic_decor",
+      "reason": "Manufactured machine panel."
+    },
+    "crafter_west_triggered": {
+      "confidence": 0.9,
+      "profile": "generic_decor",
+      "reason": "Manufactured machine panel."
+    },
+    "crafting_table_front": {
+      "confidence": 1.0,
+      "profile": "wood_planks",
+      "reason": "Worked wood."
+    },
+    "crafting_table_side": {
+      "confidence": 1.0,
+      "profile": "wood_planks",
+      "reason": "Worked wood."
+    },
+    "crafting_table_top": {
+      "confidence": 1.0,
+      "profile": "wood_planks",
+      "reason": "Worked wood."
+    },
+    "creaking_heart": {
+      "confidence": 0.9,
+      "profile": "plant_flesh",
+      "reason": "Dense organic tissue."
+    },
+    "creaking_heart_awake": {
+      "confidence": 1.0,
+      "profile": "emitter_glow",
+      "reason": "Lead review override: Awake creaking heart is incandescent orange versus the dark dormant face; bright-hot core should emit."
+    },
+    "creaking_heart_dormant": {
+      "confidence": 0.9,
+      "profile": "plant_flesh",
+      "reason": "Dense organic tissue."
+    },
+    "creaking_heart_top": {
+      "confidence": 0.9,
+      "profile": "plant_flesh",
+      "reason": "Dense organic tissue."
+    },
+    "creaking_heart_top_awake": {
+      "confidence": 1.0,
+      "profile": "emitter_glow",
+      "reason": "Lead review override: Awake creaking heart top is incandescent orange versus the dark dormant face; bright-hot core should emit."
+    },
+    "creaking_heart_top_dormant": {
+      "confidence": 0.9,
+      "profile": "plant_flesh",
+      "reason": "Dense organic tissue."
+    },
+    "crimson_door_bottom": {
+      "confidence": 1.0,
+      "profile": "wood_planks",
+      "reason": "Worked wood."
+    },
+    "crimson_door_top": {
+      "confidence": 1.0,
+      "profile": "wood_planks",
+      "reason": "Worked wood."
+    },
+    "crimson_fungus": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Thin plant surface."
+    },
+    "crimson_hanging_sign": {
+      "confidence": 1.0,
+      "profile": "wood_planks",
+      "reason": "Worked wood."
+    },
+    "crimson_nylium": {
+      "confidence": 1.0,
+      "profile": "soil",
+      "reason": "Loose earth."
+    },
+    "crimson_nylium_side": {
+      "confidence": 1.0,
+      "profile": "soil",
+      "reason": "Loose earth."
+    },
+    "crimson_planks": {
+      "confidence": 1.0,
+      "profile": "wood_planks",
+      "reason": "Worked wood."
+    },
+    "crimson_roots": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Thin plant surface."
+    },
+    "crimson_roots_pot": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Thin plant surface."
+    },
+    "crimson_shelf": {
+      "confidence": 1.0,
+      "profile": "wood_planks",
+      "reason": "Worked wood."
+    },
+    "crimson_sign": {
+      "confidence": 1.0,
+      "profile": "wood_planks",
+      "reason": "Worked wood."
+    },
+    "crimson_stem": {
+      "confidence": 1.0,
+      "profile": "wood_bark",
+      "reason": "Rough outer bark."
+    },
+    "crimson_stem_top": {
+      "confidence": 1.0,
+      "profile": "wood_bark",
+      "reason": "Rough outer bark."
+    },
+    "crimson_trapdoor": {
+      "confidence": 1.0,
+      "profile": "wood_planks",
+      "reason": "Worked wood."
+    },
+    "crying_obsidian": {
+      "confidence": 1.0,
+      "profile": "crying_obsidian",
+      "reason": "Obsidian with emissive tears."
+    },
+    "cut_copper": {
+      "confidence": 1.0,
+      "profile": "metal_copper",
+      "reason": "Copper metal."
+    },
+    "cut_red_sandstone": {
+      "confidence": 1.0,
+      "profile": "stone_granular",
+      "reason": "Granular mineral."
+    },
+    "cut_sandstone": {
+      "confidence": 1.0,
+      "profile": "stone_granular",
+      "reason": "Granular mineral."
+    },
+    "cyan_bed_foot_east": {
+      "confidence": 1.0,
+      "profile": "fabric",
+      "reason": "Woven cloth."
+    },
+    "cyan_bed_foot_south": {
+      "confidence": 1.0,
+      "profile": "fabric",
+      "reason": "Woven cloth."
+    },
+    "cyan_bed_foot_up": {
+      "confidence": 1.0,
+      "profile": "fabric",
+      "reason": "Woven cloth."
+    },
+    "cyan_bed_foot_west": {
+      "confidence": 1.0,
+      "profile": "fabric",
+      "reason": "Woven cloth."
+    },
+    "cyan_bed_head_east": {
+      "confidence": 1.0,
+      "profile": "fabric",
+      "reason": "Woven cloth."
+    },
+    "cyan_bed_head_up": {
+      "confidence": 1.0,
+      "profile": "fabric",
+      "reason": "Woven cloth."
+    },
+    "cyan_bed_head_west": {
+      "confidence": 1.0,
+      "profile": "fabric",
+      "reason": "Woven cloth."
+    },
+    "cyan_candle": {
+      "confidence": 1.0,
+      "profile": "wax_slime",
+      "reason": "Wax surface."
+    },
+    "cyan_candle_lit": {
+      "confidence": 1.0,
+      "profile": "emitter_warm",
+      "reason": "Lead review override: Lit candle: the whole small wax body glows softly and uniformly; emitter_warm avoids bright-mask overcoverage of pale wax while unlit candles stay wax_slime."
+    },
+    "cyan_concrete": {
+      "confidence": 1.0,
+      "profile": "concrete",
+      "reason": "Matte concrete."
+    },
+    "cyan_concrete_powder": {
+      "confidence": 1.0,
+      "profile": "stone_granular",
+      "reason": "Granular mineral."
+    },
+    "cyan_glazed_terracotta": {
+      "confidence": 1.0,
+      "profile": "terracotta",
+      "reason": "Glazed ceramic."
+    },
+    "cyan_shulker_box": {
+      "confidence": 0.9,
+      "profile": "generic_decor",
+      "reason": "Manufactured decorative box."
+    },
+    "cyan_stained_glass": {
+      "confidence": 1.0,
+      "profile": "glass",
+      "reason": "Glass surface."
+    },
+    "cyan_stained_glass_pane_top": {
+      "confidence": 1.0,
+      "profile": "glass",
+      "reason": "Glass surface."
+    },
+    "cyan_terracotta": {
+      "confidence": 1.0,
+      "profile": "terracotta",
+      "reason": "Ceramic clay."
+    },
+    "cyan_wool": {
+      "confidence": 1.0,
+      "profile": "fabric",
+      "reason": "Woven cloth."
+    },
+    "damaged_anvil_top": {
+      "confidence": 1.0,
+      "profile": "metal_iron",
+      "reason": "Iron metal."
+    },
+    "dandelion": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Thin plant surface."
+    },
+    "dark_oak_door_bottom": {
+      "confidence": 1.0,
+      "profile": "wood_planks",
+      "reason": "Worked wood."
+    },
+    "dark_oak_door_top": {
+      "confidence": 1.0,
+      "profile": "wood_planks",
+      "reason": "Worked wood."
+    },
+    "dark_oak_hanging_sign": {
+      "confidence": 1.0,
+      "profile": "wood_planks",
+      "reason": "Worked wood."
+    },
+    "dark_oak_leaves": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Thin plant surface."
+    },
+    "dark_oak_log": {
+      "confidence": 1.0,
+      "profile": "wood_bark",
+      "reason": "Rough outer bark."
+    },
+    "dark_oak_log_top": {
+      "confidence": 1.0,
+      "profile": "wood_bark",
+      "reason": "Rough outer bark."
+    },
+    "dark_oak_planks": {
+      "confidence": 1.0,
+      "profile": "wood_planks",
+      "reason": "Worked wood."
+    },
+    "dark_oak_sapling": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Thin plant surface."
+    },
+    "dark_oak_shelf": {
+      "confidence": 1.0,
+      "profile": "wood_planks",
+      "reason": "Worked wood."
+    },
+    "dark_oak_sign": {
+      "confidence": 1.0,
+      "profile": "wood_planks",
+      "reason": "Worked wood."
+    },
+    "dark_oak_trapdoor": {
+      "confidence": 1.0,
+      "profile": "wood_planks",
+      "reason": "Worked wood."
+    },
+    "dark_prismarine": {
+      "confidence": 0.9,
+      "profile": "stone_smooth",
+      "reason": "Polished prismarine stone surface."
+    },
+    "daylight_detector_inverted_top": {
+      "confidence": 0.8,
+      "profile": "generic_decor",
+      "reason": "Manufactured electronic device surface."
+    },
+    "daylight_detector_side": {
+      "confidence": 0.9,
+      "profile": "wood_planks",
+      "reason": "Wooden base of the detector."
+    },
+    "daylight_detector_top": {
+      "confidence": 0.8,
+      "profile": "generic_decor",
+      "reason": "Manufactured electronic device surface."
+    },
+    "dead_brain_coral": {
+      "confidence": 0.9,
+      "profile": "foliage",
+      "reason": "Thin coral structure."
+    },
+    "dead_brain_coral_block": {
+      "confidence": 0.9,
+      "profile": "plant_flesh",
+      "reason": "Dense coral block tissue."
+    },
+    "dead_brain_coral_fan": {
+      "confidence": 0.9,
+      "profile": "foliage",
+      "reason": "Thin coral fan structure."
+    },
+    "dead_bubble_coral": {
+      "confidence": 0.9,
+      "profile": "foliage",
+      "reason": "Thin coral structure."
+    },
+    "dead_bubble_coral_block": {
+      "confidence": 0.9,
+      "profile": "plant_flesh",
+      "reason": "Dense coral block tissue."
+    },
+    "dead_bubble_coral_fan": {
+      "confidence": 0.9,
+      "profile": "foliage",
+      "reason": "Thin coral fan structure."
+    },
+    "dead_bush": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Thin dead plant structure."
+    },
+    "dead_fire_coral": {
+      "confidence": 0.9,
+      "profile": "foliage",
+      "reason": "Thin coral structure."
+    },
+    "dead_fire_coral_block": {
+      "confidence": 0.9,
+      "profile": "plant_flesh",
+      "reason": "Dense coral block tissue."
+    },
+    "dead_fire_coral_fan": {
+      "confidence": 0.9,
+      "profile": "foliage",
+      "reason": "Thin coral fan structure."
+    },
+    "dead_horn_coral": {
+      "confidence": 0.9,
+      "profile": "foliage",
+      "reason": "Thin coral structure."
+    },
+    "dead_horn_coral_block": {
+      "confidence": 0.9,
+      "profile": "plant_flesh",
+      "reason": "Dense coral block tissue."
+    },
+    "dead_horn_coral_fan": {
+      "confidence": 0.9,
+      "profile": "foliage",
+      "reason": "Thin coral fan structure."
+    },
+    "dead_tube_coral": {
+      "confidence": 0.9,
+      "profile": "foliage",
+      "reason": "Thin coral structure."
+    },
+    "dead_tube_coral_block": {
+      "confidence": 0.9,
+      "profile": "plant_flesh",
+      "reason": "Dense coral block tissue."
+    },
+    "dead_tube_coral_fan": {
+      "confidence": 0.9,
+      "profile": "foliage",
+      "reason": "Thin coral fan structure."
+    },
+    "debug": {
+      "confidence": 0.5,
+      "profile": "generic_decor",
+      "reason": "Placeholder texture."
+    },
+    "debug2": {
+      "confidence": 0.5,
+      "profile": "generic_decor",
+      "reason": "Placeholder texture."
+    },
+    "deepslate": {
+      "confidence": 1.0,
+      "profile": "deepslate",
+      "reason": "Deepslate rock surface."
+    },
+    "deepslate_bricks": {
+      "confidence": 1.0,
+      "profile": "masonry",
+      "reason": "Deepslate brick masonry."
+    },
+    "deepslate_coal_ore": {
+      "confidence": 0.9,
+      "profile": "deepslate",
+      "reason": "Deepslate host rock."
+    },
+    "deepslate_copper_ore": {
+      "confidence": 0.9,
+      "profile": "deepslate",
+      "reason": "Deepslate host rock."
+    },
+    "deepslate_diamond_ore": {
+      "confidence": 0.9,
+      "profile": "deepslate",
+      "reason": "Deepslate host rock."
+    },
+    "deepslate_emerald_ore": {
+      "confidence": 0.9,
+      "profile": "deepslate",
+      "reason": "Deepslate host rock."
+    },
+    "deepslate_gold_ore": {
+      "confidence": 0.9,
+      "profile": "deepslate",
+      "reason": "Deepslate host rock."
+    },
+    "deepslate_iron_ore": {
+      "confidence": 0.9,
+      "profile": "deepslate",
+      "reason": "Deepslate host rock."
+    },
+    "deepslate_lapis_ore": {
+      "confidence": 0.9,
+      "profile": "deepslate",
+      "reason": "Deepslate host rock."
+    },
+    "deepslate_redstone_ore": {
+      "confidence": 0.9,
+      "profile": "deepslate",
+      "reason": "Deepslate host rock."
+    },
+    "deepslate_tiles": {
+      "confidence": 1.0,
+      "profile": "masonry",
+      "reason": "Deepslate tile masonry."
+    },
+    "deepslate_top": {
+      "confidence": 1.0,
+      "profile": "deepslate",
+      "reason": "Deepslate rock surface."
+    },
+    "destroy_oit_stage_0": {
+      "confidence": 0.7,
+      "profile": "generic_decor",
+      "reason": "Overlay texture."
+    },
+    "destroy_oit_stage_1": {
+      "confidence": 0.7,
+      "profile": "generic_decor",
+      "reason": "Overlay texture."
+    },
+    "destroy_oit_stage_2": {
+      "confidence": 0.7,
+      "profile": "generic_decor",
+      "reason": "Overlay texture."
+    },
+    "destroy_oit_stage_3": {
+      "confidence": 0.7,
+      "profile": "generic_decor",
+      "reason": "Overlay texture."
+    },
+    "destroy_oit_stage_4": {
+      "confidence": 0.7,
+      "profile": "generic_decor",
+      "reason": "Overlay texture."
+    },
+    "destroy_oit_stage_5": {
+      "confidence": 0.7,
+      "profile": "generic_decor",
+      "reason": "Overlay texture."
+    },
+    "destroy_oit_stage_6": {
+      "confidence": 0.7,
+      "profile": "generic_decor",
+      "reason": "Overlay texture."
+    },
+    "destroy_oit_stage_7": {
+      "confidence": 0.7,
+      "profile": "generic_decor",
+      "reason": "Overlay texture."
+    },
+    "destroy_oit_stage_8": {
+      "confidence": 0.7,
+      "profile": "generic_decor",
+      "reason": "Overlay texture."
+    },
+    "destroy_oit_stage_9": {
+      "confidence": 0.7,
+      "profile": "generic_decor",
+      "reason": "Overlay texture."
+    },
+    "destroy_stage_0": {
+      "confidence": 0.7,
+      "profile": "generic_decor",
+      "reason": "Overlay texture."
+    },
+    "destroy_stage_1": {
+      "confidence": 0.7,
+      "profile": "generic_decor",
+      "reason": "Overlay texture."
+    },
+    "destroy_stage_2": {
+      "confidence": 0.7,
+      "profile": "generic_decor",
+      "reason": "Overlay texture."
+    },
+    "destroy_stage_3": {
+      "confidence": 0.7,
+      "profile": "generic_decor",
+      "reason": "Overlay texture."
+    },
+    "destroy_stage_4": {
+      "confidence": 0.7,
+      "profile": "generic_decor",
+      "reason": "Overlay texture."
+    },
+    "destroy_stage_5": {
+      "confidence": 0.7,
+      "profile": "generic_decor",
+      "reason": "Overlay texture."
+    },
+    "destroy_stage_6": {
+      "confidence": 0.7,
+      "profile": "generic_decor",
+      "reason": "Overlay texture."
+    },
+    "destroy_stage_7": {
+      "confidence": 0.7,
+      "profile": "generic_decor",
+      "reason": "Overlay texture."
+    },
+    "destroy_stage_8": {
+      "confidence": 0.7,
+      "profile": "generic_decor",
+      "reason": "Overlay texture."
+    },
+    "destroy_stage_9": {
+      "confidence": 0.7,
+      "profile": "generic_decor",
+      "reason": "Overlay texture."
+    },
+    "detector_rail": {
+      "confidence": 1.0,
+      "profile": "rail",
+      "reason": "Rail track on transparent background."
+    },
+    "detector_rail_on": {
+      "confidence": 1.0,
+      "profile": "rail",
+      "reason": "Rail track on transparent background."
+    },
+    "diamond_block": {
+      "confidence": 1.0,
+      "profile": "crystal",
+      "reason": "Crystalline diamond surface."
+    },
+    "diamond_ore": {
+      "confidence": 0.9,
+      "profile": "stone_rough",
+      "reason": "Diamond ore in stone host."
+    },
+    "diorite": {
+      "confidence": 1.0,
+      "profile": "stone_rough",
+      "reason": "Rough diorite rock."
+    },
+    "dirt": {
+      "confidence": 1.0,
+      "profile": "soil",
+      "reason": "Loose dirt soil."
+    },
+    "dirt_path_side": {
+      "confidence": 1.0,
+      "profile": "soil",
+      "reason": "Packed dirt path side."
+    },
+    "dirt_path_top": {
+      "confidence": 1.0,
+      "profile": "soil",
+      "reason": "Packed dirt path top."
+    },
+    "dispenser_front": {
+      "confidence": 0.8,
+      "profile": "generic_decor",
+      "reason": "Manufactured machine face."
+    },
+    "dispenser_front_vertical": {
+      "confidence": 0.8,
+      "profile": "generic_decor",
+      "reason": "Manufactured machine face."
+    },
+    "dragon_egg": {
+      "confidence": 0.7,
+      "profile": "generic_decor",
+      "reason": "Unique decorative object."
+    },
+    "dried_ghast_hydration_0_bottom": {
+      "confidence": 0.7,
+      "profile": "generic_decor",
+      "reason": "Complex decorative surface."
+    },
+    "dried_ghast_hydration_0_east": {
+      "confidence": 0.7,
+      "profile": "generic_decor",
+      "reason": "Complex decorative surface."
+    },
+    "dried_ghast_hydration_0_north": {
+      "confidence": 0.7,
+      "profile": "generic_decor",
+      "reason": "Complex decorative surface."
+    },
+    "dried_ghast_hydration_0_south": {
+      "confidence": 0.7,
+      "profile": "generic_decor",
+      "reason": "Complex decorative surface."
+    },
+    "dried_ghast_hydration_0_tentacles": {
+      "confidence": 0.7,
+      "profile": "generic_decor",
+      "reason": "Complex decorative surface."
+    },
+    "dried_ghast_hydration_0_top": {
+      "confidence": 0.7,
+      "profile": "generic_decor",
+      "reason": "Complex decorative surface."
+    },
+    "dried_ghast_hydration_0_west": {
+      "confidence": 0.7,
+      "profile": "generic_decor",
+      "reason": "Complex decorative surface."
+    },
+    "dried_ghast_hydration_1_bottom": {
+      "confidence": 0.7,
+      "profile": "generic_decor",
+      "reason": "Complex decorative surface."
+    },
+    "dried_ghast_hydration_1_east": {
+      "confidence": 0.7,
+      "profile": "generic_decor",
+      "reason": "Complex decorative surface."
+    },
+    "dried_ghast_hydration_1_north": {
+      "confidence": 0.7,
+      "profile": "generic_decor",
+      "reason": "Complex decorative surface."
+    },
+    "dried_ghast_hydration_1_south": {
+      "confidence": 0.7,
+      "profile": "generic_decor",
+      "reason": "Complex decorative surface."
+    },
+    "dried_ghast_hydration_1_tentacles": {
+      "confidence": 0.7,
+      "profile": "generic_decor",
+      "reason": "Complex decorative surface."
+    },
+    "dried_ghast_hydration_1_top": {
+      "confidence": 0.7,
+      "profile": "generic_decor",
+      "reason": "Complex decorative surface."
+    },
+    "dried_ghast_hydration_1_west": {
+      "confidence": 0.7,
+      "profile": "generic_decor",
+      "reason": "Complex decorative surface."
+    },
+    "dried_ghast_hydration_2_bottom": {
+      "confidence": 0.7,
+      "profile": "generic_decor",
+      "reason": "Complex decorative surface."
+    },
+    "dried_ghast_hydration_2_east": {
+      "confidence": 0.7,
+      "profile": "generic_decor",
+      "reason": "Complex decorative surface."
+    },
+    "dried_ghast_hydration_2_north": {
+      "confidence": 0.7,
+      "profile": "generic_decor",
+      "reason": "Complex decorative surface."
+    },
+    "dried_ghast_hydration_2_south": {
+      "confidence": 0.7,
+      "profile": "generic_decor",
+      "reason": "Complex decorative surface."
+    },
+    "dried_ghast_hydration_2_tentacles": {
+      "confidence": 0.7,
+      "profile": "generic_decor",
+      "reason": "Complex decorative surface."
+    },
+    "dried_ghast_hydration_2_top": {
+      "confidence": 0.7,
+      "profile": "generic_decor",
+      "reason": "Complex decorative surface."
+    },
+    "dried_ghast_hydration_2_west": {
+      "confidence": 0.7,
+      "profile": "generic_decor",
+      "reason": "Complex decorative surface."
+    },
+    "dried_ghast_hydration_3_bottom": {
+      "confidence": 0.7,
+      "profile": "generic_decor",
+      "reason": "Complex decorative surface."
+    },
+    "dried_ghast_hydration_3_east": {
+      "confidence": 0.7,
+      "profile": "generic_decor",
+      "reason": "Complex decorative surface."
+    },
+    "dried_ghast_hydration_3_north": {
+      "confidence": 0.7,
+      "profile": "generic_decor",
+      "reason": "Complex decorative surface."
+    },
+    "dried_ghast_hydration_3_south": {
+      "confidence": 0.7,
+      "profile": "generic_decor",
+      "reason": "Complex decorative surface."
+    },
+    "dried_ghast_hydration_3_tentacles": {
+      "confidence": 0.7,
+      "profile": "generic_decor",
+      "reason": "Complex decorative surface."
+    },
+    "dried_ghast_hydration_3_top": {
+      "confidence": 0.7,
+      "profile": "generic_decor",
+      "reason": "Complex decorative surface."
+    },
+    "dried_ghast_hydration_3_west": {
+      "confidence": 0.7,
+      "profile": "generic_decor",
+      "reason": "Complex decorative surface."
+    },
+    "dried_kelp_bottom": {
+      "confidence": 0.9,
+      "profile": "plant_flesh",
+      "reason": "Dense dried kelp tissue."
+    },
+    "dried_kelp_side": {
+      "confidence": 0.9,
+      "profile": "plant_flesh",
+      "reason": "Dense dried kelp tissue."
+    },
+    "dried_kelp_top": {
+      "confidence": 0.9,
+      "profile": "plant_flesh",
+      "reason": "Dense dried kelp tissue."
+    },
+    "dripstone_block": {
+      "confidence": 1.0,
+      "profile": "stone_rough",
+      "reason": "Rough dripstone rock."
+    },
+    "dropper_front": {
+      "confidence": 0.8,
+      "profile": "generic_decor",
+      "reason": "Manufactured machine face."
+    },
+    "dropper_front_vertical": {
+      "confidence": 0.8,
+      "profile": "generic_decor",
+      "reason": "Manufactured machine face."
+    },
+    "emerald_block": {
+      "confidence": 1.0,
+      "profile": "crystal",
+      "reason": "Crystalline emerald surface."
+    },
+    "emerald_ore": {
+      "confidence": 0.9,
+      "profile": "stone_rough",
+      "reason": "Emerald ore in stone host."
+    },
+    "enchanting_table_bottom": {
+      "confidence": 0.8,
+      "profile": "obsidian",
+      "reason": "Lead review override: Enchanting table bottom is dark purple/black obsidian-like albedo (mean RGB 0.059/0.042/0.096), not wood planks."
+    },
+    "enchanting_table_side": {
+      "confidence": 0.8,
+      "profile": "generic_decor",
+      "reason": "Decorative table side."
+    },
+    "enchanting_table_top": {
+      "confidence": 0.8,
+      "profile": "generic_decor",
+      "reason": "Decorative table top."
+    },
+    "end_portal_frame_eye": {
+      "confidence": 0.8,
+      "profile": "generic_decor",
+      "reason": "Decorative portal eye."
+    },
+    "end_portal_frame_side": {
+      "confidence": 0.8,
+      "profile": "stone_smooth",
+      "reason": "Smooth stone portal frame."
+    },
+    "end_portal_frame_top": {
+      "confidence": 0.8,
+      "profile": "stone_smooth",
+      "reason": "Smooth stone portal frame."
+    },
+    "end_rod": {
+      "confidence": 1.0,
+      "profile": "emitter_glow",
+      "reason": "Luminous end rod."
+    },
+    "end_stone": {
+      "confidence": 1.0,
+      "profile": "stone_rough",
+      "reason": "Rough end stone."
+    },
+    "end_stone_bricks": {
+      "confidence": 1.0,
+      "profile": "masonry",
+      "reason": "End stone brick masonry."
+    },
+    "exposed_chiseled_copper": {
+      "confidence": 1.0,
+      "profile": "metal_copper",
+      "reason": "Chiseled copper metal."
+    },
+    "exposed_copper": {
+      "confidence": 1.0,
+      "profile": "metal_copper",
+      "reason": "Copper metal surface."
+    },
+    "exposed_copper_bars": {
+      "confidence": 1.0,
+      "profile": "metal_copper",
+      "reason": "Copper metal bars."
+    },
+    "exposed_copper_bulb": {
+      "confidence": 1.0,
+      "profile": "metal_copper",
+      "reason": "Unlit copper bulb."
+    },
+    "exposed_copper_bulb_lit": {
+      "confidence": 1.0,
+      "profile": "metal_copper_lit",
+      "reason": "Lit copper bulb."
+    },
+    "exposed_copper_bulb_lit_powered": {
+      "confidence": 1.0,
+      "profile": "metal_copper_lit",
+      "reason": "Lit copper bulb."
+    },
+    "exposed_copper_bulb_powered": {
+      "confidence": 1.0,
+      "profile": "metal_copper",
+      "reason": "Unlit copper bulb."
+    },
+    "exposed_copper_chain": {
+      "confidence": 1.0,
+      "profile": "metal_copper",
+      "reason": "Copper metal chain."
+    },
+    "exposed_copper_door_bottom": {
+      "confidence": 1.0,
+      "profile": "metal_copper",
+      "reason": "Copper metal door."
+    },
+    "exposed_copper_door_top": {
+      "confidence": 1.0,
+      "profile": "metal_copper",
+      "reason": "Copper metal door."
+    },
+    "exposed_copper_grate": {
+      "confidence": 1.0,
+      "profile": "metal_copper",
+      "reason": "Copper grate surface"
+    },
+    "exposed_copper_lantern": {
+      "confidence": 1.0,
+      "profile": "metal_copper_lit",
+      "reason": "Lead review override: Exposed lit copper lantern: partial copper metal/patina plus warm emissive core."
+    },
+    "exposed_copper_trapdoor": {
+      "confidence": 1.0,
+      "profile": "metal_copper",
+      "reason": "Copper trapdoor surface"
+    },
+    "exposed_cut_copper": {
+      "confidence": 1.0,
+      "profile": "metal_copper",
+      "reason": "Cut copper block surface"
+    },
+    "exposed_lightning_rod": {
+      "confidence": 1.0,
+      "profile": "metal_copper",
+      "reason": "Copper lightning rod"
+    },
+    "farmland": {
+      "confidence": 1.0,
+      "profile": "soil",
+      "reason": "Tilled soil surface"
+    },
+    "farmland_moist": {
+      "confidence": 1.0,
+      "profile": "soil",
+      "reason": "Moist tilled soil surface"
+    },
+    "fern": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Thin plant foliage"
+    },
+    "fire_0": {
+      "confidence": 1.0,
+      "profile": "emitter_glow",
+      "reason": "Active fire animation"
+    },
+    "fire_1": {
+      "confidence": 1.0,
+      "profile": "emitter_glow",
+      "reason": "Active fire animation"
+    },
+    "fire_coral": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Thin coral plant"
+    },
+    "fire_coral_block": {
+      "confidence": 1.0,
+      "profile": "plant_flesh",
+      "reason": "Dense coral block flesh"
+    },
+    "fire_coral_fan": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Thin coral fan"
+    },
+    "firefly_bush": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Plant foliage"
+    },
+    "firefly_bush_emissive": {
+      "confidence": 1.0,
+      "profile": "emitter_glow",
+      "reason": "Emissive plant state"
+    },
+    "fletching_table_front": {
+      "confidence": 1.0,
+      "profile": "wood_planks",
+      "reason": "Worked wood surface"
+    },
+    "fletching_table_side": {
+      "confidence": 1.0,
+      "profile": "wood_planks",
+      "reason": "Worked wood surface"
+    },
+    "fletching_table_top": {
+      "confidence": 1.0,
+      "profile": "wood_planks",
+      "reason": "Worked wood surface"
+    },
+    "flower_pot": {
+      "confidence": 1.0,
+      "profile": "terracotta",
+      "reason": "Ceramic pot surface"
+    },
+    "flowering_azalea_leaves": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Thin leaf foliage"
+    },
+    "flowering_azalea_side": {
+      "confidence": 1.0,
+      "profile": "wood_bark",
+      "reason": "Tree bark surface"
+    },
+    "flowering_azalea_top": {
+      "confidence": 1.0,
+      "profile": "wood_bark",
+      "reason": "Tree bark surface"
+    },
+    "frogspawn": {
+      "confidence": 0.8,
+      "profile": "generic_decor",
+      "reason": "Lead review override: Frogspawn is a translucent egg mass, not foliage; generic non-emissive decor."
+    },
+    "frosted_ice_0": {
+      "confidence": 1.0,
+      "profile": "ice",
+      "reason": "Frozen ice surface"
+    },
+    "frosted_ice_1": {
+      "confidence": 1.0,
+      "profile": "ice",
+      "reason": "Frozen ice surface"
+    },
+    "frosted_ice_2": {
+      "confidence": 1.0,
+      "profile": "ice",
+      "reason": "Frozen ice surface"
+    },
+    "frosted_ice_3": {
+      "confidence": 1.0,
+      "profile": "ice",
+      "reason": "Frozen ice surface"
+    },
+    "furnace_front": {
+      "confidence": 1.0,
+      "profile": "stone_smooth",
+      "reason": "Manufactured stone surface"
+    },
+    "furnace_front_on": {
+      "confidence": 1.0,
+      "profile": "emitter_glow",
+      "reason": "Active furnace emission"
+    },
+    "furnace_side": {
+      "confidence": 1.0,
+      "profile": "stone_smooth",
+      "reason": "Manufactured stone surface"
+    },
+    "furnace_top": {
+      "confidence": 1.0,
+      "profile": "stone_smooth",
+      "reason": "Manufactured stone surface"
+    },
+    "gilded_blackstone": {
+      "confidence": 1.0,
+      "profile": "deepslate",
+      "reason": "Dark rock with gold"
+    },
+    "glass": {
+      "confidence": 1.0,
+      "profile": "glass",
+      "reason": "Transparent glass"
+    },
+    "glass_pane_top": {
+      "confidence": 1.0,
+      "profile": "glass",
+      "reason": "Glass pane edge"
+    },
+    "glow_item_frame": {
+      "confidence": 0.8,
+      "profile": "generic_decor",
+      "reason": "Decorative frame"
+    },
+    "glow_lichen": {
+      "confidence": 1.0,
+      "profile": "emitter_bright",
+      "reason": "Lead review override: Glow lichen is intrinsically luminous across its full lichen plane (light level 7); emitter_bright gives uniform full-surface emission instead of six isolated specks."
+    },
+    "glowstone": {
+      "confidence": 1.0,
+      "profile": "emitter_bright",
+      "reason": "Intrinsically luminous block"
+    },
+    "gold_block": {
+      "confidence": 1.0,
+      "profile": "metal_gold",
+      "reason": "Gold metal surface"
+    },
+    "gold_ore": {
+      "confidence": 1.0,
+      "profile": "stone_rough",
+      "reason": "Ore in rock host"
+    },
+    "golden_dandelion": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Thin plant foliage"
+    },
+    "granite": {
+      "confidence": 1.0,
+      "profile": "stone_rough",
+      "reason": "Rough natural rock"
+    },
+    "grass_block_side": {
+      "confidence": 1.0,
+      "profile": "soil",
+      "reason": "Soil side of grass block"
+    },
+    "grass_block_side_overlay": {
+      "confidence": 1.0,
+      "profile": "grass",
+      "reason": "Living grass overlay"
+    },
+    "grass_block_snow": {
+      "confidence": 1.0,
+      "profile": "snow",
+      "reason": "Snowy grass surface"
+    },
+    "grass_block_top": {
+      "confidence": 1.0,
+      "profile": "grass",
+      "reason": "Living grass top"
+    },
+    "gravel": {
+      "confidence": 1.0,
+      "profile": "stone_granular",
+      "reason": "Granular mineral"
+    },
+    "gray_bed_foot_east": {
+      "confidence": 1.0,
+      "profile": "fabric",
+      "reason": "Woven bed fabric"
+    },
+    "gray_bed_foot_south": {
+      "confidence": 1.0,
+      "profile": "fabric",
+      "reason": "Woven bed fabric"
+    },
+    "gray_bed_foot_up": {
+      "confidence": 1.0,
+      "profile": "fabric",
+      "reason": "Woven bed fabric"
+    },
+    "gray_bed_foot_west": {
+      "confidence": 1.0,
+      "profile": "fabric",
+      "reason": "Woven bed fabric"
+    },
+    "gray_bed_head_east": {
+      "confidence": 1.0,
+      "profile": "fabric",
+      "reason": "Woven bed fabric"
+    },
+    "gray_bed_head_up": {
+      "confidence": 1.0,
+      "profile": "fabric",
+      "reason": "Woven bed fabric"
+    },
+    "gray_bed_head_west": {
+      "confidence": 1.0,
+      "profile": "fabric",
+      "reason": "Woven bed fabric"
+    },
+    "gray_candle": {
+      "confidence": 1.0,
+      "profile": "wax_slime",
+      "reason": "Wax surface"
+    },
+    "gray_candle_lit": {
+      "confidence": 1.0,
+      "profile": "emitter_warm",
+      "reason": "Lead review override: Lit candle: the whole small wax body glows softly and uniformly; emitter_warm avoids bright-mask overcoverage of pale wax while unlit candles stay wax_slime."
+    },
+    "gray_concrete": {
+      "confidence": 1.0,
+      "profile": "concrete",
+      "reason": "Smooth concrete"
+    },
+    "gray_concrete_powder": {
+      "confidence": 1.0,
+      "profile": "stone_granular",
+      "reason": "Granular powder"
+    },
+    "gray_glazed_terracotta": {
+      "confidence": 1.0,
+      "profile": "terracotta",
+      "reason": "Glazed ceramic"
+    },
+    "gray_shulker_box": {
+      "confidence": 0.9,
+      "profile": "generic_decor",
+      "reason": "Manufactured box surface"
+    },
+    "gray_stained_glass": {
+      "confidence": 1.0,
+      "profile": "glass",
+      "reason": "Stained glass"
+    },
+    "gray_stained_glass_pane_top": {
+      "confidence": 1.0,
+      "profile": "glass",
+      "reason": "Glass pane edge"
+    },
+    "gray_terracotta": {
+      "confidence": 1.0,
+      "profile": "terracotta",
+      "reason": "Terracotta ceramic"
+    },
+    "gray_wool": {
+      "confidence": 1.0,
+      "profile": "fabric",
+      "reason": "Woven wool"
+    },
+    "green_bed_foot_east": {
+      "confidence": 1.0,
+      "profile": "fabric",
+      "reason": "Woven bed fabric"
+    },
+    "green_bed_foot_south": {
+      "confidence": 1.0,
+      "profile": "fabric",
+      "reason": "Woven bed fabric"
+    },
+    "green_bed_foot_up": {
+      "confidence": 1.0,
+      "profile": "fabric",
+      "reason": "Woven bed fabric"
+    },
+    "green_bed_foot_west": {
+      "confidence": 1.0,
+      "profile": "fabric",
+      "reason": "Woven bed fabric"
+    },
+    "green_bed_head_east": {
+      "confidence": 1.0,
+      "profile": "fabric",
+      "reason": "Woven bed fabric"
+    },
+    "green_bed_head_up": {
+      "confidence": 1.0,
+      "profile": "fabric",
+      "reason": "Woven bed fabric"
+    },
+    "green_bed_head_west": {
+      "confidence": 1.0,
+      "profile": "fabric",
+      "reason": "Woven bed fabric"
+    },
+    "green_candle": {
+      "confidence": 1.0,
+      "profile": "wax_slime",
+      "reason": "Wax surface"
+    },
+    "green_candle_lit": {
+      "confidence": 1.0,
+      "profile": "emitter_warm",
+      "reason": "Lead review override: Lit candle: the whole small wax body glows softly and uniformly; emitter_warm avoids bright-mask overcoverage of pale wax while unlit candles stay wax_slime."
+    },
+    "green_concrete": {
+      "confidence": 1.0,
+      "profile": "concrete",
+      "reason": "Smooth concrete"
+    },
+    "green_concrete_powder": {
+      "confidence": 1.0,
+      "profile": "stone_granular",
+      "reason": "Granular powder"
+    },
+    "green_glazed_terracotta": {
+      "confidence": 1.0,
+      "profile": "terracotta",
+      "reason": "Glazed ceramic"
+    },
+    "green_shulker_box": {
+      "confidence": 0.9,
+      "profile": "generic_decor",
+      "reason": "Manufactured box surface"
+    },
+    "green_stained_glass": {
+      "confidence": 1.0,
+      "profile": "glass",
+      "reason": "Stained glass"
+    },
+    "green_stained_glass_pane_top": {
+      "confidence": 1.0,
+      "profile": "glass",
+      "reason": "Glass pane edge"
+    },
+    "green_terracotta": {
+      "confidence": 1.0,
+      "profile": "terracotta",
+      "reason": "Terracotta ceramic"
+    },
+    "green_wool": {
+      "confidence": 1.0,
+      "profile": "fabric",
+      "reason": "Woven wool"
+    },
+    "grindstone_pivot": {
+      "confidence": 1.0,
+      "profile": "wood_planks",
+      "reason": "Lead review override: Grindstone pivot shows brown wood grain (mean RGB 0.287/0.180/0.083, 60/256 opaque), not polished stone."
+    },
+    "grindstone_round": {
+      "confidence": 1.0,
+      "profile": "stone_smooth",
+      "reason": "Polished stone"
+    },
+    "grindstone_side": {
+      "confidence": 1.0,
+      "profile": "stone_smooth",
+      "reason": "Polished stone"
+    },
+    "hanging_roots": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Thin plant foliage"
+    },
+    "hay_block_side": {
+      "confidence": 1.0,
+      "profile": "fabric",
+      "reason": "Lead review override: Hay bale side is woven straw; fabric covers woven plant fibres, not dense plant flesh."
+    },
+    "hay_block_top": {
+      "confidence": 1.0,
+      "profile": "fabric",
+      "reason": "Lead review override: Hay bale top is woven straw; fabric covers woven plant fibres, not dense plant flesh."
+    },
+    "heavy_core": {
+      "confidence": 0.9,
+      "profile": "metal_rough",
+      "reason": "Heavy metal block"
+    },
+    "honey_block_bottom": {
+      "confidence": 1.0,
+      "profile": "wax_slime",
+      "reason": "Glossy organic surface"
+    },
+    "honey_block_side": {
+      "confidence": 1.0,
+      "profile": "wax_slime",
+      "reason": "Glossy organic surface"
+    },
+    "honey_block_top": {
+      "confidence": 1.0,
+      "profile": "wax_slime",
+      "reason": "Glossy organic surface"
+    },
+    "honeycomb_block": {
+      "confidence": 1.0,
+      "profile": "wax_slime",
+      "reason": "Glossy organic surface"
+    },
+    "hopper_inside": {
+      "confidence": 1.0,
+      "profile": "metal_iron",
+      "reason": "Iron metal surface"
+    },
+    "hopper_outside": {
+      "confidence": 1.0,
+      "profile": "metal_iron",
+      "reason": "Iron metal surface"
+    },
+    "hopper_top": {
+      "confidence": 1.0,
+      "profile": "metal_iron",
+      "reason": "Iron metal surface"
+    },
+    "horn_coral": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Thin coral plant"
+    },
+    "horn_coral_block": {
+      "confidence": 1.0,
+      "profile": "plant_flesh",
+      "reason": "Dense coral block flesh"
+    },
+    "horn_coral_fan": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Thin coral fan"
+    },
+    "ice": {
+      "confidence": 1.0,
+      "profile": "ice",
+      "reason": "Frozen ice surface"
+    },
+    "ice_crystal": {
+      "confidence": 1.0,
+      "profile": "crystal",
+      "reason": "Crystalline surface"
+    },
+    "icicle_base": {
+      "confidence": 1.0,
+      "profile": "ice",
+      "reason": "Frozen ice surface"
+    },
+    "icicle_frustum": {
+      "confidence": 1.0,
+      "profile": "ice",
+      "reason": "Frozen ice surface"
+    },
+    "icicle_middle": {
+      "confidence": 1.0,
+      "profile": "ice",
+      "reason": "Frozen ice surface"
+    },
+    "icicle_side": {
+      "confidence": 1.0,
+      "profile": "ice",
+      "reason": "Frozen ice surface"
+    },
+    "icicle_tip": {
+      "confidence": 1.0,
+      "profile": "ice",
+      "reason": "Frozen ice surface"
+    },
+    "icicle_tip_merge": {
+      "confidence": 1.0,
+      "profile": "ice",
+      "reason": "Frozen ice surface"
+    },
+    "icicle_top": {
+      "confidence": 1.0,
+      "profile": "ice",
+      "reason": "Frozen ice surface"
+    },
+    "iron_bars": {
+      "confidence": 1.0,
+      "profile": "metal_iron",
+      "reason": "Iron metal surface"
+    },
+    "iron_block": {
+      "confidence": 1.0,
+      "profile": "metal_iron",
+      "reason": "Iron metal surface"
+    },
+    "iron_chain": {
+      "confidence": 1.0,
+      "profile": "metal_iron",
+      "reason": "Iron metal surface"
+    },
+    "iron_door_bottom": {
+      "confidence": 1.0,
+      "profile": "metal_iron",
+      "reason": "Iron metal surface"
+    },
+    "iron_door_top": {
+      "confidence": 1.0,
+      "profile": "metal_iron",
+      "reason": "Iron metal surface"
+    },
+    "iron_ore": {
+      "confidence": 1.0,
+      "profile": "stone_rough",
+      "reason": "Ore in rock host"
+    },
+    "iron_trapdoor": {
+      "confidence": 1.0,
+      "profile": "metal_iron",
+      "reason": "Iron metal surface"
+    },
+    "item_frame": {
+      "confidence": 0.8,
+      "profile": "generic_decor",
+      "reason": "Decorative frame"
+    },
+    "jack_o_lantern": {
+      "confidence": 1.0,
+      "profile": "emitter_glow",
+      "reason": "Lit pumpkin emission"
+    },
+    "jigsaw_bottom": {
+      "confidence": 0.8,
+      "profile": "generic_decor",
+      "reason": "Manufactured block"
+    },
+    "jigsaw_lock": {
+      "confidence": 0.8,
+      "profile": "generic_decor",
+      "reason": "Manufactured block"
+    },
+    "jigsaw_side": {
+      "confidence": 0.8,
+      "profile": "generic_decor",
+      "reason": "Manufactured block"
+    },
+    "jigsaw_top": {
+      "confidence": 0.8,
+      "profile": "generic_decor",
+      "reason": "Manufactured block"
+    },
+    "jukebox_bottom": {
+      "confidence": 1.0,
+      "profile": "wood_planks",
+      "reason": "Worked wood surface"
+    },
+    "jukebox_side": {
+      "confidence": 1.0,
+      "profile": "wood_planks",
+      "reason": "Jukebox is a wooden block."
+    },
+    "jukebox_top": {
+      "confidence": 1.0,
+      "profile": "wood_planks",
+      "reason": "Jukebox is a wooden block."
+    },
+    "jungle_door_bottom": {
+      "confidence": 1.0,
+      "profile": "wood_planks",
+      "reason": "Wooden door surface."
+    },
+    "jungle_door_top": {
+      "confidence": 1.0,
+      "profile": "wood_planks",
+      "reason": "Wooden door surface."
+    },
+    "jungle_hanging_sign": {
+      "confidence": 1.0,
+      "profile": "wood_planks",
+      "reason": "Wooden hanging sign."
+    },
+    "jungle_leaves": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Thin plant foliage."
+    },
+    "jungle_log": {
+      "confidence": 1.0,
+      "profile": "wood_bark",
+      "reason": "Tree bark surface."
+    },
+    "jungle_log_top": {
+      "confidence": 1.0,
+      "profile": "wood_bark",
+      "reason": "Log cross-section."
+    },
+    "jungle_planks": {
+      "confidence": 1.0,
+      "profile": "wood_planks",
+      "reason": "Worked wood planks."
+    },
+    "jungle_sapling": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Thin plant foliage."
+    },
+    "jungle_shelf": {
+      "confidence": 1.0,
+      "profile": "wood_planks",
+      "reason": "Wooden shelf surface."
+    },
+    "jungle_sign": {
+      "confidence": 1.0,
+      "profile": "wood_planks",
+      "reason": "Wooden sign surface."
+    },
+    "jungle_trapdoor": {
+      "confidence": 1.0,
+      "profile": "wood_planks",
+      "reason": "Wooden trapdoor surface."
+    },
+    "kelp": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Lead review override: Kelp is a thin cutout aquatic plant strip (967/5120 opaque) matching foliage, not dense plant_flesh."
+    },
+    "kelp_plant": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Lead review override: Kelp plant is a thin cutout aquatic plant strip (1990/5120 opaque) matching foliage, not dense plant_flesh."
+    },
+    "ladder": {
+      "confidence": 1.0,
+      "profile": "wood_planks",
+      "reason": "Wooden ladder structure."
+    },
+    "lantern": {
+      "confidence": 1.0,
+      "profile": "emitter_glow",
+      "reason": "Lit lantern fixture."
+    },
+    "lapis_block": {
+      "confidence": 1.0,
+      "profile": "stone_smooth",
+      "reason": "Polished mineral block."
+    },
+    "lapis_ore": {
+      "confidence": 1.0,
+      "profile": "stone_rough",
+      "reason": "Ore in rough stone host."
+    },
+    "large_amethyst_bud": {
+      "confidence": 1.0,
+      "profile": "crystal_lit",
+      "reason": "Lead review override: Large amethyst bud is luminous (light level 4); glossy crystal facets with localized bright purple emission."
+    },
+    "large_fern_bottom": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Thin plant foliage."
+    },
+    "large_fern_top": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Thin plant foliage."
+    },
+    "lava_flow": {
+      "confidence": 1.0,
+      "profile": "lava",
+      "reason": "Molten lava fluid."
+    },
+    "lava_still": {
+      "confidence": 1.0,
+      "profile": "lava",
+      "reason": "Molten lava fluid."
+    },
+    "leaf_litter": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Thin plant debris."
+    },
+    "lectern_base": {
+      "confidence": 1.0,
+      "profile": "wood_planks",
+      "reason": "Wooden lectern base."
+    },
+    "lectern_front": {
+      "confidence": 1.0,
+      "profile": "wood_planks",
+      "reason": "Wooden lectern front."
+    },
+    "lectern_sides": {
+      "confidence": 1.0,
+      "profile": "wood_planks",
+      "reason": "Wooden lectern sides."
+    },
+    "lectern_top": {
+      "confidence": 1.0,
+      "profile": "wood_planks",
+      "reason": "Wooden lectern top."
+    },
+    "lever": {
+      "confidence": 0.9,
+      "profile": "generic_decor",
+      "reason": "Small mechanical utility prop."
+    },
+    "light_blue_bed_foot_east": {
+      "confidence": 1.0,
+      "profile": "fabric",
+      "reason": "Woven fabric bed surface."
+    },
+    "light_blue_bed_foot_south": {
+      "confidence": 1.0,
+      "profile": "fabric",
+      "reason": "Woven fabric bed surface."
+    },
+    "light_blue_bed_foot_up": {
+      "confidence": 1.0,
+      "profile": "fabric",
+      "reason": "Woven fabric bed surface."
+    },
+    "light_blue_bed_foot_west": {
+      "confidence": 1.0,
+      "profile": "fabric",
+      "reason": "Woven fabric bed surface."
+    },
+    "light_blue_bed_head_east": {
+      "confidence": 1.0,
+      "profile": "fabric",
+      "reason": "Woven fabric bed surface."
+    },
+    "light_blue_bed_head_up": {
+      "confidence": 1.0,
+      "profile": "fabric",
+      "reason": "Woven fabric bed surface."
+    },
+    "light_blue_bed_head_west": {
+      "confidence": 1.0,
+      "profile": "fabric",
+      "reason": "Woven fabric bed surface."
+    },
+    "light_blue_candle": {
+      "confidence": 1.0,
+      "profile": "wax_slime",
+      "reason": "Wax candle surface."
+    },
+    "light_blue_candle_lit": {
+      "confidence": 1.0,
+      "profile": "emitter_warm",
+      "reason": "Lead review override: Lit candle: the whole small wax body glows softly and uniformly; emitter_warm avoids bright-mask overcoverage of pale wax while unlit candles stay wax_slime."
+    },
+    "light_blue_concrete": {
+      "confidence": 1.0,
+      "profile": "concrete",
+      "reason": "Smooth concrete surface."
+    },
+    "light_blue_concrete_powder": {
+      "confidence": 1.0,
+      "profile": "stone_granular",
+      "reason": "Granular concrete powder."
+    },
+    "light_blue_glazed_terracotta": {
+      "confidence": 1.0,
+      "profile": "terracotta",
+      "reason": "Glazed ceramic surface."
+    },
+    "light_blue_shulker_box": {
+      "confidence": 0.9,
+      "profile": "generic_decor",
+      "reason": "Manufactured container surface."
+    },
+    "light_blue_stained_glass": {
+      "confidence": 1.0,
+      "profile": "glass",
+      "reason": "Stained glass surface."
+    },
+    "light_blue_stained_glass_pane_top": {
+      "confidence": 1.0,
+      "profile": "glass",
+      "reason": "Glass pane top edge."
+    },
+    "light_blue_terracotta": {
+      "confidence": 1.0,
+      "profile": "terracotta",
+      "reason": "Terracotta ceramic surface."
+    },
+    "light_blue_wool": {
+      "confidence": 1.0,
+      "profile": "fabric",
+      "reason": "Woven wool fabric."
+    },
+    "light_gray_bed_foot_east": {
+      "confidence": 1.0,
+      "profile": "fabric",
+      "reason": "Woven fabric bed surface."
+    },
+    "light_gray_bed_foot_south": {
+      "confidence": 1.0,
+      "profile": "fabric",
+      "reason": "Woven fabric bed surface."
+    },
+    "light_gray_bed_foot_up": {
+      "confidence": 1.0,
+      "profile": "fabric",
+      "reason": "Woven fabric bed surface."
+    },
+    "light_gray_bed_foot_west": {
+      "confidence": 1.0,
+      "profile": "fabric",
+      "reason": "Woven fabric bed surface."
+    },
+    "light_gray_bed_head_east": {
+      "confidence": 1.0,
+      "profile": "fabric",
+      "reason": "Woven fabric bed surface."
+    },
+    "light_gray_bed_head_up": {
+      "confidence": 1.0,
+      "profile": "fabric",
+      "reason": "Woven fabric bed surface."
+    },
+    "light_gray_bed_head_west": {
+      "confidence": 1.0,
+      "profile": "fabric",
+      "reason": "Woven fabric bed surface."
+    },
+    "light_gray_candle": {
+      "confidence": 1.0,
+      "profile": "wax_slime",
+      "reason": "Wax candle surface."
+    },
+    "light_gray_candle_lit": {
+      "confidence": 1.0,
+      "profile": "emitter_warm",
+      "reason": "Lead review override: Lit candle: the whole small wax body glows softly and uniformly; emitter_warm avoids bright-mask overcoverage of pale wax while unlit candles stay wax_slime."
+    },
+    "light_gray_concrete": {
+      "confidence": 1.0,
+      "profile": "concrete",
+      "reason": "Smooth concrete surface."
+    },
+    "light_gray_concrete_powder": {
+      "confidence": 1.0,
+      "profile": "stone_granular",
+      "reason": "Granular concrete powder."
+    },
+    "light_gray_glazed_terracotta": {
+      "confidence": 1.0,
+      "profile": "terracotta",
+      "reason": "Glazed ceramic surface."
+    },
+    "light_gray_shulker_box": {
+      "confidence": 0.9,
+      "profile": "generic_decor",
+      "reason": "Manufactured container surface."
+    },
+    "light_gray_stained_glass": {
+      "confidence": 1.0,
+      "profile": "glass",
+      "reason": "Stained glass surface."
+    },
+    "light_gray_stained_glass_pane_top": {
+      "confidence": 1.0,
+      "profile": "glass",
+      "reason": "Glass pane top edge."
+    },
+    "light_gray_terracotta": {
+      "confidence": 1.0,
+      "profile": "terracotta",
+      "reason": "Terracotta ceramic surface."
+    },
+    "light_gray_wool": {
+      "confidence": 1.0,
+      "profile": "fabric",
+      "reason": "Woven wool fabric."
+    },
+    "lightning_rod": {
+      "confidence": 1.0,
+      "profile": "metal_copper",
+      "reason": "Copper metal rod."
+    },
+    "lightning_rod_on": {
+      "confidence": 1.0,
+      "profile": "emitter_bright",
+      "reason": "Active emissive state."
+    },
+    "lilac_bottom": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Thin plant foliage."
+    },
+    "lilac_top": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Thin plant foliage."
+    },
+    "lily_of_the_valley": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Thin plant foliage."
+    },
+    "lily_pad": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Thin plant foliage."
+    },
+    "lime_bed_foot_east": {
+      "confidence": 1.0,
+      "profile": "fabric",
+      "reason": "Woven fabric bed surface."
+    },
+    "lime_bed_foot_south": {
+      "confidence": 1.0,
+      "profile": "fabric",
+      "reason": "Woven fabric bed surface."
+    },
+    "lime_bed_foot_up": {
+      "confidence": 1.0,
+      "profile": "fabric",
+      "reason": "Woven fabric bed surface."
+    },
+    "lime_bed_foot_west": {
+      "confidence": 1.0,
+      "profile": "fabric",
+      "reason": "Woven fabric bed surface."
+    },
+    "lime_bed_head_east": {
+      "confidence": 1.0,
+      "profile": "fabric",
+      "reason": "Woven fabric bed surface."
+    },
+    "lime_bed_head_up": {
+      "confidence": 1.0,
+      "profile": "fabric",
+      "reason": "Woven fabric bed surface."
+    },
+    "lime_bed_head_west": {
+      "confidence": 1.0,
+      "profile": "fabric",
+      "reason": "Woven fabric bed surface."
+    },
+    "lime_candle": {
+      "confidence": 1.0,
+      "profile": "wax_slime",
+      "reason": "Wax candle surface."
+    },
+    "lime_candle_lit": {
+      "confidence": 1.0,
+      "profile": "emitter_warm",
+      "reason": "Lead review override: Lit candle: the whole small wax body glows softly and uniformly; emitter_warm avoids bright-mask overcoverage of pale wax while unlit candles stay wax_slime."
+    },
+    "lime_concrete": {
+      "confidence": 1.0,
+      "profile": "concrete",
+      "reason": "Smooth concrete surface."
+    },
+    "lime_concrete_powder": {
+      "confidence": 1.0,
+      "profile": "stone_granular",
+      "reason": "Granular concrete powder."
+    },
+    "lime_glazed_terracotta": {
+      "confidence": 1.0,
+      "profile": "terracotta",
+      "reason": "Glazed ceramic surface."
+    },
+    "lime_shulker_box": {
+      "confidence": 0.9,
+      "profile": "generic_decor",
+      "reason": "Manufactured container surface."
+    },
+    "lime_stained_glass": {
+      "confidence": 1.0,
+      "profile": "glass",
+      "reason": "Stained glass surface."
+    },
+    "lime_stained_glass_pane_top": {
+      "confidence": 1.0,
+      "profile": "glass",
+      "reason": "Glass pane top edge."
+    },
+    "lime_terracotta": {
+      "confidence": 1.0,
+      "profile": "terracotta",
+      "reason": "Terracotta ceramic surface."
+    },
+    "lime_wool": {
+      "confidence": 1.0,
+      "profile": "fabric",
+      "reason": "Woven wool fabric."
+    },
+    "lodestone_side": {
+      "confidence": 1.0,
+      "profile": "stone_smooth",
+      "reason": "Polished stone-like surface."
+    },
+    "lodestone_top": {
+      "confidence": 1.0,
+      "profile": "stone_smooth",
+      "reason": "Polished stone-like surface."
+    },
+    "loom_bottom": {
+      "confidence": 1.0,
+      "profile": "wood_planks",
+      "reason": "Wooden loom surface."
+    },
+    "loom_front": {
+      "confidence": 1.0,
+      "profile": "wood_planks",
+      "reason": "Wooden loom surface."
+    },
+    "loom_side": {
+      "confidence": 1.0,
+      "profile": "wood_planks",
+      "reason": "Wooden loom surface."
+    },
+    "loom_top": {
+      "confidence": 1.0,
+      "profile": "wood_planks",
+      "reason": "Wooden loom surface."
+    },
+    "magenta_bed_foot_east": {
+      "confidence": 1.0,
+      "profile": "fabric",
+      "reason": "Woven fabric bed surface."
+    },
+    "magenta_bed_foot_south": {
+      "confidence": 1.0,
+      "profile": "fabric",
+      "reason": "Woven fabric bed surface."
+    },
+    "magenta_bed_foot_up": {
+      "confidence": 1.0,
+      "profile": "fabric",
+      "reason": "Woven fabric bed surface."
+    },
+    "magenta_bed_foot_west": {
+      "confidence": 1.0,
+      "profile": "fabric",
+      "reason": "Woven fabric bed surface."
+    },
+    "magenta_bed_head_east": {
+      "confidence": 1.0,
+      "profile": "fabric",
+      "reason": "Woven fabric bed surface."
+    },
+    "magenta_bed_head_up": {
+      "confidence": 1.0,
+      "profile": "fabric",
+      "reason": "Woven fabric bed surface."
+    },
+    "magenta_bed_head_west": {
+      "confidence": 1.0,
+      "profile": "fabric",
+      "reason": "Woven fabric bed surface."
+    },
+    "magenta_candle": {
+      "confidence": 1.0,
+      "profile": "wax_slime",
+      "reason": "Wax candle surface."
+    },
+    "magenta_candle_lit": {
+      "confidence": 1.0,
+      "profile": "emitter_warm",
+      "reason": "Lead review override: Lit candle: the whole small wax body glows softly and uniformly; emitter_warm avoids bright-mask overcoverage of pale wax while unlit candles stay wax_slime."
+    },
+    "magenta_concrete": {
+      "confidence": 1.0,
+      "profile": "concrete",
+      "reason": "Smooth concrete surface."
+    },
+    "magenta_concrete_powder": {
+      "confidence": 1.0,
+      "profile": "stone_granular",
+      "reason": "Granular concrete powder."
+    },
+    "magenta_glazed_terracotta": {
+      "confidence": 1.0,
+      "profile": "terracotta",
+      "reason": "Glazed ceramic surface."
+    },
+    "magenta_shulker_box": {
+      "confidence": 0.9,
+      "profile": "generic_decor",
+      "reason": "Manufactured container surface."
+    },
+    "magenta_stained_glass": {
+      "confidence": 1.0,
+      "profile": "glass",
+      "reason": "Stained glass surface."
+    },
+    "magenta_stained_glass_pane_top": {
+      "confidence": 1.0,
+      "profile": "glass",
+      "reason": "Glass pane top edge."
+    },
+    "magenta_terracotta": {
+      "confidence": 1.0,
+      "profile": "terracotta",
+      "reason": "Terracotta ceramic surface."
+    },
+    "magenta_wool": {
+      "confidence": 1.0,
+      "profile": "fabric",
+      "reason": "Woven wool fabric."
+    },
+    "magma": {
+      "confidence": 1.0,
+      "profile": "emitter_glow",
+      "reason": "Lead review override: Magma is dark basalt crust with bright orange hot seams; localized emission is more faithful than full lava emission."
+    },
+    "mangrove_door_bottom": {
+      "confidence": 1.0,
+      "profile": "wood_planks",
+      "reason": "Wooden door surface."
+    },
+    "mangrove_door_top": {
+      "confidence": 1.0,
+      "profile": "wood_planks",
+      "reason": "Wooden door surface."
+    },
+    "mangrove_hanging_sign": {
+      "confidence": 1.0,
+      "profile": "wood_planks",
+      "reason": "Wooden hanging sign."
+    },
+    "mangrove_leaves": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Thin plant foliage."
+    },
+    "mangrove_log": {
+      "confidence": 1.0,
+      "profile": "wood_bark",
+      "reason": "Tree bark surface."
+    },
+    "mangrove_log_top": {
+      "confidence": 1.0,
+      "profile": "wood_bark",
+      "reason": "Log cross-section."
+    },
+    "mangrove_planks": {
+      "confidence": 1.0,
+      "profile": "wood_planks",
+      "reason": "Worked wood planks."
+    },
+    "mangrove_propagule": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Thin plant foliage."
+    },
+    "mangrove_propagule_hanging": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Thin plant foliage."
+    },
+    "mangrove_roots_side": {
+      "confidence": 1.0,
+      "profile": "wood_bark",
+      "reason": "Fibrous tree root bark surface."
+    },
+    "mangrove_roots_top": {
+      "confidence": 1.0,
+      "profile": "wood_bark",
+      "reason": "Fibrous tree root bark surface."
+    },
+    "mangrove_shelf": {
+      "confidence": 1.0,
+      "profile": "wood_planks",
+      "reason": "Worked wood shelf surface."
+    },
+    "mangrove_sign": {
+      "confidence": 1.0,
+      "profile": "wood_planks",
+      "reason": "Worked wood sign surface."
+    },
+    "mangrove_trapdoor": {
+      "confidence": 1.0,
+      "profile": "wood_planks",
+      "reason": "Worked wood trapdoor surface."
+    },
+    "medium_amethyst_bud": {
+      "confidence": 1.0,
+      "profile": "crystal_lit",
+      "reason": "Lead review override: Medium amethyst bud is luminous (light level 2); glossy crystal facets with localized bright purple emission."
+    },
+    "melon_side": {
+      "confidence": 1.0,
+      "profile": "plant_flesh",
+      "reason": "Dense melon fruit flesh."
+    },
+    "melon_stem": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Thin plant stem surface."
+    },
+    "melon_top": {
+      "confidence": 1.0,
+      "profile": "plant_flesh",
+      "reason": "Dense melon fruit flesh."
+    },
+    "moss_block": {
+      "confidence": 1.0,
+      "profile": "grass",
+      "reason": "Living mossy ground cover."
+    },
+    "mossy_cobblestone": {
+      "confidence": 1.0,
+      "profile": "stone_rough",
+      "reason": "Rough stone with moss."
+    },
+    "mossy_stone_bricks": {
+      "confidence": 1.0,
+      "profile": "masonry",
+      "reason": "Patterned stone brick masonry."
+    },
+    "mud": {
+      "confidence": 1.0,
+      "profile": "stone_granular",
+      "reason": "Soft compacted mineral soil."
+    },
+    "mud_bricks": {
+      "confidence": 1.0,
+      "profile": "masonry",
+      "reason": "Patterned mud brick masonry."
+    },
+    "muddy_mangrove_roots_side": {
+      "confidence": 1.0,
+      "profile": "soil",
+      "reason": "Soil-covered root surface."
+    },
+    "muddy_mangrove_roots_top": {
+      "confidence": 1.0,
+      "profile": "soil",
+      "reason": "Soil-covered root surface."
+    },
+    "mushroom_block_inside": {
+      "confidence": 1.0,
+      "profile": "plant_flesh",
+      "reason": "Dense mushroom tissue."
+    },
+    "mushroom_stem": {
+      "confidence": 1.0,
+      "profile": "plant_flesh",
+      "reason": "Dense mushroom tissue."
+    },
+    "mycelium_side": {
+      "confidence": 1.0,
+      "profile": "soil",
+      "reason": "Soil-based mycelium side."
+    },
+    "mycelium_top": {
+      "confidence": 1.0,
+      "profile": "grass",
+      "reason": "Living mycelium mat."
+    },
+    "nether_bricks": {
+      "confidence": 1.0,
+      "profile": "masonry",
+      "reason": "Patterned nether brick masonry."
+    },
+    "nether_gold_ore": {
+      "confidence": 1.0,
+      "profile": "stone_rough",
+      "reason": "Gold ore in nether rock."
+    },
+    "nether_portal": {
+      "confidence": 1.0,
+      "profile": "emitter_bright",
+      "reason": "Intrinsically luminous portal surface."
+    },
+    "nether_quartz_ore": {
+      "confidence": 1.0,
+      "profile": "stone_rough",
+      "reason": "Quartz ore in nether rock."
+    },
+    "nether_sprouts": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Thin plant surface."
+    },
+    "nether_wart_block": {
+      "confidence": 1.0,
+      "profile": "plant_flesh",
+      "reason": "Dense wart tissue."
+    },
+    "nether_wart_stage0": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Thin plant growth stage."
+    },
+    "nether_wart_stage1": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Thin plant growth stage."
+    },
+    "nether_wart_stage2": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Thin plant growth stage."
+    },
+    "netherite_block": {
+      "confidence": 1.0,
+      "profile": "metal_rough",
+      "reason": "Raw netherite metal block."
+    },
+    "netherrack": {
+      "confidence": 1.0,
+      "profile": "stone_rough",
+      "reason": "Rough nether rock."
+    },
+    "note_block": {
+      "confidence": 1.0,
+      "profile": "wood_planks",
+      "reason": "Worked wood block surface."
+    },
+    "oak_door_bottom": {
+      "confidence": 1.0,
+      "profile": "wood_planks",
+      "reason": "Worked wood door surface."
+    },
+    "oak_door_top": {
+      "confidence": 1.0,
+      "profile": "wood_planks",
+      "reason": "Worked wood door surface."
+    },
+    "oak_hanging_sign": {
+      "confidence": 1.0,
+      "profile": "wood_planks",
+      "reason": "Worked wood sign surface."
+    },
+    "oak_leaves": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Thin leaf surface."
+    },
+    "oak_log": {
+      "confidence": 1.0,
+      "profile": "wood_bark",
+      "reason": "Rough tree bark surface."
+    },
+    "oak_log_top": {
+      "confidence": 1.0,
+      "profile": "wood_bark",
+      "reason": "Tree log top surface."
+    },
+    "oak_planks": {
+      "confidence": 1.0,
+      "profile": "wood_planks",
+      "reason": "Worked wood planks."
+    },
+    "oak_sapling": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Thin plant surface."
+    },
+    "oak_shelf": {
+      "confidence": 1.0,
+      "profile": "wood_planks",
+      "reason": "Worked wood shelf surface."
+    },
+    "oak_sign": {
+      "confidence": 1.0,
+      "profile": "wood_planks",
+      "reason": "Worked wood sign surface."
+    },
+    "oak_trapdoor": {
+      "confidence": 1.0,
+      "profile": "wood_planks",
+      "reason": "Worked wood trapdoor surface."
+    },
+    "observer_back": {
+      "confidence": 1.0,
+      "profile": "stone_rough",
+      "reason": "Lead review override: Unpowered observer back is dark stone; observer_back_on remains the redstone emitter."
+    },
+    "observer_back_on": {
+      "confidence": 1.0,
+      "profile": "redstone",
+      "reason": "Active redstone component surface."
+    },
+    "observer_front": {
+      "confidence": 1.0,
+      "profile": "generic_decor",
+      "reason": "Machine-like decorative panel."
+    },
+    "observer_side": {
+      "confidence": 1.0,
+      "profile": "generic_decor",
+      "reason": "Machine-like decorative panel."
+    },
+    "observer_top": {
+      "confidence": 1.0,
+      "profile": "generic_decor",
+      "reason": "Machine-like decorative panel."
+    },
+    "obsidian": {
+      "confidence": 1.0,
+      "profile": "obsidian",
+      "reason": "Volcanic glass surface."
+    },
+    "ochre_froglight_side": {
+      "confidence": 1.0,
+      "profile": "emitter_bright",
+      "reason": "Intrinsically luminous block."
+    },
+    "ochre_froglight_top": {
+      "confidence": 1.0,
+      "profile": "emitter_bright",
+      "reason": "Intrinsically luminous block."
+    },
+    "open_eyeblossom": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Thin plant surface."
+    },
+    "open_eyeblossom_emissive": {
+      "confidence": 1.0,
+      "profile": "emitter_glow",
+      "reason": "Emissive plant surface."
+    },
+    "orange_bed_foot_east": {
+      "confidence": 1.0,
+      "profile": "fabric",
+      "reason": "Woven fabric surface."
+    },
+    "orange_bed_foot_south": {
+      "confidence": 1.0,
+      "profile": "fabric",
+      "reason": "Woven fabric surface."
+    },
+    "orange_bed_foot_up": {
+      "confidence": 1.0,
+      "profile": "fabric",
+      "reason": "Woven fabric surface."
+    },
+    "orange_bed_foot_west": {
+      "confidence": 1.0,
+      "profile": "fabric",
+      "reason": "Woven fabric surface."
+    },
+    "orange_bed_head_east": {
+      "confidence": 1.0,
+      "profile": "fabric",
+      "reason": "Woven fabric surface."
+    },
+    "orange_bed_head_up": {
+      "confidence": 1.0,
+      "profile": "fabric",
+      "reason": "Woven fabric surface."
+    },
+    "orange_bed_head_west": {
+      "confidence": 1.0,
+      "profile": "fabric",
+      "reason": "Woven fabric surface."
+    },
+    "orange_candle": {
+      "confidence": 1.0,
+      "profile": "wax_slime",
+      "reason": "Glossy wax surface."
+    },
+    "orange_candle_lit": {
+      "confidence": 1.0,
+      "profile": "emitter_warm",
+      "reason": "Lead review override: Lit candle: the whole small wax body glows softly and uniformly; emitter_warm avoids bright-mask overcoverage of pale wax while unlit candles stay wax_slime."
+    },
+    "orange_concrete": {
+      "confidence": 1.0,
+      "profile": "concrete",
+      "reason": "Smooth matte concrete."
+    },
+    "orange_concrete_powder": {
+      "confidence": 1.0,
+      "profile": "stone_granular",
+      "reason": "Granular concrete powder."
+    },
+    "orange_glazed_terracotta": {
+      "confidence": 1.0,
+      "profile": "terracotta",
+      "reason": "Glazed ceramic surface."
+    },
+    "orange_poplar_leaves": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Thin leaf surface."
+    },
+    "orange_shulker_box": {
+      "confidence": 1.0,
+      "profile": "generic_decor",
+      "reason": "Manufactured decorative box."
+    },
+    "orange_stained_glass": {
+      "confidence": 1.0,
+      "profile": "glass",
+      "reason": "Stained glass surface."
+    },
+    "orange_stained_glass_pane_top": {
+      "confidence": 1.0,
+      "profile": "glass",
+      "reason": "Glass pane edge."
+    },
+    "orange_terracotta": {
+      "confidence": 1.0,
+      "profile": "terracotta",
+      "reason": "Ceramic clay surface."
+    },
+    "orange_tulip": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Thin plant surface."
+    },
+    "orange_wool": {
+      "confidence": 1.0,
+      "profile": "fabric",
+      "reason": "Woven fabric surface."
+    },
+    "oxeye_daisy": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Thin plant surface."
+    },
+    "oxidized_chiseled_copper": {
+      "confidence": 1.0,
+      "profile": "metal_copper",
+      "reason": "Oxidized copper surface."
+    },
+    "oxidized_copper": {
+      "confidence": 1.0,
+      "profile": "metal_copper",
+      "reason": "Oxidized copper surface."
+    },
+    "oxidized_copper_bars": {
+      "confidence": 1.0,
+      "profile": "metal_copper",
+      "reason": "Oxidized copper bars."
+    },
+    "oxidized_copper_bulb": {
+      "confidence": 1.0,
+      "profile": "metal_copper",
+      "reason": "Unlit copper bulb."
+    },
+    "oxidized_copper_bulb_lit": {
+      "confidence": 1.0,
+      "profile": "metal_copper_lit",
+      "reason": "Lit copper bulb."
+    },
+    "oxidized_copper_bulb_lit_powered": {
+      "confidence": 1.0,
+      "profile": "metal_copper_lit",
+      "reason": "Lit copper bulb."
+    },
+    "oxidized_copper_bulb_powered": {
+      "confidence": 1.0,
+      "profile": "metal_copper",
+      "reason": "Unlit copper bulb."
+    },
+    "oxidized_copper_chain": {
+      "confidence": 1.0,
+      "profile": "metal_copper",
+      "reason": "Oxidized copper chain."
+    },
+    "oxidized_copper_door_bottom": {
+      "confidence": 1.0,
+      "profile": "metal_copper",
+      "reason": "Oxidized copper door."
+    },
+    "oxidized_copper_door_top": {
+      "confidence": 1.0,
+      "profile": "metal_copper",
+      "reason": "Oxidized copper door."
+    },
+    "oxidized_copper_grate": {
+      "confidence": 1.0,
+      "profile": "metal_copper",
+      "reason": "Oxidized copper grate."
+    },
+    "oxidized_copper_lantern": {
+      "confidence": 1.0,
+      "profile": "metal_copper_lit",
+      "reason": "Lead review override: Oxidized lit copper lantern: patina-dominant dielectric copper surface plus warm emissive core."
+    },
+    "oxidized_copper_trapdoor": {
+      "confidence": 1.0,
+      "profile": "metal_copper",
+      "reason": "Oxidized copper trapdoor."
+    },
+    "oxidized_cut_copper": {
+      "confidence": 1.0,
+      "profile": "metal_copper",
+      "reason": "Oxidized copper surface."
+    },
+    "oxidized_lightning_rod": {
+      "confidence": 1.0,
+      "profile": "metal_copper",
+      "reason": "Oxidized copper rod."
+    },
+    "packed_ice": {
+      "confidence": 1.0,
+      "profile": "ice",
+      "reason": "Frozen ice surface."
+    },
+    "packed_ice_bricks": {
+      "confidence": 1.0,
+      "profile": "ice",
+      "reason": "Frozen ice surface."
+    },
+    "packed_mud": {
+      "confidence": 1.0,
+      "profile": "stone_granular",
+      "reason": "Compacted mud surface."
+    },
+    "pale_hanging_moss": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Thin plant surface."
+    },
+    "pale_hanging_moss_tip": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Thin plant surface."
+    },
+    "pale_moss_block": {
+      "confidence": 1.0,
+      "profile": "grass",
+      "reason": "Living mossy ground cover."
+    },
+    "pale_moss_carpet": {
+      "confidence": 1.0,
+      "profile": "grass",
+      "reason": "Living mossy ground cover."
+    },
+    "pale_moss_carpet_side_small": {
+      "confidence": 1.0,
+      "profile": "grass",
+      "reason": "Living mossy ground cover."
+    },
+    "pale_moss_carpet_side_tall": {
+      "confidence": 1.0,
+      "profile": "grass",
+      "reason": "Living mossy ground cover."
+    },
+    "pale_oak_door_bottom": {
+      "confidence": 1.0,
+      "profile": "wood_planks",
+      "reason": "Worked wood door surface."
+    },
+    "pale_oak_door_top": {
+      "confidence": 1.0,
+      "profile": "wood_planks",
+      "reason": "Worked wood door surface."
+    },
+    "pale_oak_hanging_sign": {
+      "confidence": 1.0,
+      "profile": "wood_planks",
+      "reason": "Worked wood sign surface."
+    },
+    "pale_oak_leaves": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Thin leaf surface."
+    },
+    "pale_oak_log": {
+      "confidence": 1.0,
+      "profile": "wood_bark",
+      "reason": "Rough tree bark surface."
+    },
+    "pale_oak_log_top": {
+      "confidence": 1.0,
+      "profile": "wood_bark",
+      "reason": "Tree log top surface."
+    },
+    "pale_oak_planks": {
+      "confidence": 1.0,
+      "profile": "wood_planks",
+      "reason": "Worked wood planks."
+    },
+    "pale_oak_sapling": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Thin plant surface."
+    },
+    "pale_oak_shelf": {
+      "confidence": 1.0,
+      "profile": "wood_planks",
+      "reason": "Worked wood shelf surface."
+    },
+    "pale_oak_sign": {
+      "confidence": 1.0,
+      "profile": "wood_planks",
+      "reason": "Worked wood sign surface."
+    },
+    "pale_oak_trapdoor": {
+      "confidence": 1.0,
+      "profile": "wood_planks",
+      "reason": "Worked wood trapdoor surface."
+    },
+    "pearlescent_froglight_side": {
+      "confidence": 1.0,
+      "profile": "emitter_bright",
+      "reason": "Intrinsically luminous block."
+    },
+    "pearlescent_froglight_top": {
+      "confidence": 1.0,
+      "profile": "emitter_bright",
+      "reason": "Intrinsically luminous block."
+    },
+    "peony_bottom": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Thin plant surface."
+    },
+    "peony_top": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Thin plant surface."
+    },
+    "pink_bed_foot_east": {
+      "confidence": 1.0,
+      "profile": "fabric",
+      "reason": "Woven fabric surface."
+    },
+    "pink_bed_foot_south": {
+      "confidence": 1.0,
+      "profile": "fabric",
+      "reason": "Woven fabric surface."
+    },
+    "pink_bed_foot_up": {
+      "confidence": 1.0,
+      "profile": "fabric",
+      "reason": "Woven fabric surface."
+    },
+    "pink_bed_foot_west": {
+      "confidence": 1.0,
+      "profile": "fabric",
+      "reason": "Woven fabric surface."
+    },
+    "pink_bed_head_east": {
+      "confidence": 1.0,
+      "profile": "fabric",
+      "reason": "Woven fabric surface."
+    },
+    "pink_bed_head_up": {
+      "confidence": 1.0,
+      "profile": "fabric",
+      "reason": "Woven fabric surface."
+    },
+    "pink_bed_head_west": {
+      "confidence": 1.0,
+      "profile": "fabric",
+      "reason": "Woven fabric surface."
+    },
+    "pink_candle": {
+      "confidence": 1.0,
+      "profile": "wax_slime",
+      "reason": "Glossy wax surface."
+    },
+    "pink_candle_lit": {
+      "confidence": 1.0,
+      "profile": "emitter_warm",
+      "reason": "Lead review override: Lit candle: the whole small wax body glows softly and uniformly; emitter_warm avoids bright-mask overcoverage of pale wax while unlit candles stay wax_slime."
+    },
+    "pink_concrete": {
+      "confidence": 1.0,
+      "profile": "concrete",
+      "reason": "Smooth matte manufactured concrete surface."
+    },
+    "pink_concrete_powder": {
+      "confidence": 1.0,
+      "profile": "stone_granular",
+      "reason": "Granular powder form of concrete."
+    },
+    "pink_glazed_terracotta": {
+      "confidence": 1.0,
+      "profile": "terracotta",
+      "reason": "Glazed ceramic terracotta surface."
+    },
+    "pink_petals": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Thin plant surface with transparent cutouts."
+    },
+    "pink_petals_stem": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Thin plant stem surface."
+    },
+    "pink_shulker_box": {
+      "confidence": 0.9,
+      "profile": "generic_decor",
+      "reason": "Manufactured decorative block surface."
+    },
+    "pink_stained_glass": {
+      "confidence": 1.0,
+      "profile": "glass",
+      "reason": "Transparent stained glass surface."
+    },
+    "pink_stained_glass_pane_top": {
+      "confidence": 1.0,
+      "profile": "glass",
+      "reason": "Top edge of stained glass pane."
+    },
+    "pink_terracotta": {
+      "confidence": 1.0,
+      "profile": "terracotta",
+      "reason": "Standard terracotta ceramic surface."
+    },
+    "pink_tulip": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Thin plant surface with transparent cutouts."
+    },
+    "pink_wool": {
+      "confidence": 1.0,
+      "profile": "fabric",
+      "reason": "Woven fibrous wool surface."
+    },
+    "piston_bottom": {
+      "confidence": 0.9,
+      "profile": "stone_rough",
+      "reason": "Lead review override: Piston bottom is rough cobblestone, not iron metal."
+    },
+    "piston_inner": {
+      "confidence": 0.9,
+      "profile": "generic_decor",
+      "reason": "Lead review override: Piston inner plate is a mixed stone/wood ring composite, not solid iron metal."
+    },
+    "piston_side": {
+      "confidence": 0.9,
+      "profile": "generic_decor",
+      "reason": "Lead review override: Piston side is a mixed cobblestone/wood cap/iron band composite, not solid iron metal."
+    },
+    "piston_top": {
+      "confidence": 0.9,
+      "profile": "wood_planks",
+      "reason": "Lead review override: Piston top is oak planks with an iron band (mean RGB 0.601/0.500/0.334, saturation 0.47), not a solid iron metal face."
+    },
+    "piston_top_sticky": {
+      "confidence": 0.9,
+      "profile": "wood_planks",
+      "reason": "Lead review override: Sticky piston top is slime-covered wooden planks, not a solid iron metal face."
+    },
+    "pitcher_crop_bottom": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Dense plant crop tissue."
+    },
+    "pitcher_crop_bottom_stage_1": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Dense plant crop tissue."
+    },
+    "pitcher_crop_bottom_stage_2": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Dense plant crop tissue."
+    },
+    "pitcher_crop_bottom_stage_3": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Dense plant crop tissue."
+    },
+    "pitcher_crop_bottom_stage_4": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Dense plant crop tissue."
+    },
+    "pitcher_crop_side": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Dense plant crop tissue."
+    },
+    "pitcher_crop_top": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Dense plant crop tissue."
+    },
+    "pitcher_crop_top_stage_3": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Dense plant crop tissue."
+    },
+    "pitcher_crop_top_stage_4": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Dense plant crop tissue."
+    },
+    "podzol_side": {
+      "confidence": 1.0,
+      "profile": "soil",
+      "reason": "Loose earth soil surface."
+    },
+    "podzol_top": {
+      "confidence": 1.0,
+      "profile": "soil",
+      "reason": "Loose earth soil surface."
+    },
+    "pointed_dripstone_down_base": {
+      "confidence": 1.0,
+      "profile": "stone_rough",
+      "reason": "Rough natural rock surface."
+    },
+    "pointed_dripstone_down_frustum": {
+      "confidence": 1.0,
+      "profile": "stone_rough",
+      "reason": "Rough natural rock surface."
+    },
+    "pointed_dripstone_down_middle": {
+      "confidence": 1.0,
+      "profile": "stone_rough",
+      "reason": "Rough natural rock surface."
+    },
+    "pointed_dripstone_down_tip": {
+      "confidence": 1.0,
+      "profile": "stone_rough",
+      "reason": "Rough natural rock surface."
+    },
+    "pointed_dripstone_down_tip_merge": {
+      "confidence": 1.0,
+      "profile": "stone_rough",
+      "reason": "Rough natural rock surface."
+    },
+    "pointed_dripstone_up_base": {
+      "confidence": 1.0,
+      "profile": "stone_rough",
+      "reason": "Rough natural rock surface."
+    },
+    "pointed_dripstone_up_frustum": {
+      "confidence": 1.0,
+      "profile": "stone_rough",
+      "reason": "Rough natural rock surface."
+    },
+    "pointed_dripstone_up_middle": {
+      "confidence": 1.0,
+      "profile": "stone_rough",
+      "reason": "Rough natural rock surface."
+    },
+    "pointed_dripstone_up_tip": {
+      "confidence": 1.0,
+      "profile": "stone_rough",
+      "reason": "Rough natural rock surface."
+    },
+    "pointed_dripstone_up_tip_merge": {
+      "confidence": 1.0,
+      "profile": "stone_rough",
+      "reason": "Rough natural rock surface."
+    },
+    "polished_andesite": {
+      "confidence": 1.0,
+      "profile": "stone_smooth",
+      "reason": "Polished manufactured stone surface."
+    },
+    "polished_basalt_side": {
+      "confidence": 1.0,
+      "profile": "stone_smooth",
+      "reason": "Polished manufactured stone surface."
+    },
+    "polished_basalt_top": {
+      "confidence": 1.0,
+      "profile": "stone_smooth",
+      "reason": "Polished manufactured stone surface."
+    },
+    "polished_blackstone": {
+      "confidence": 1.0,
+      "profile": "stone_smooth",
+      "reason": "Polished manufactured stone surface."
+    },
+    "polished_blackstone_bricks": {
+      "confidence": 1.0,
+      "profile": "masonry",
+      "reason": "Patterned masonry stone surface."
+    },
+    "polished_calcite": {
+      "confidence": 1.0,
+      "profile": "stone_smooth",
+      "reason": "Polished manufactured stone surface."
+    },
+    "polished_calcite_bricks": {
+      "confidence": 1.0,
+      "profile": "masonry",
+      "reason": "Patterned masonry stone surface."
+    },
+    "polished_calcite_slab_side": {
+      "confidence": 1.0,
+      "profile": "stone_smooth",
+      "reason": "Polished manufactured stone surface."
+    },
+    "polished_cinnabar": {
+      "confidence": 0.9,
+      "profile": "stone_smooth",
+      "reason": "Polished manufactured mineral surface."
+    },
+    "polished_deepslate": {
+      "confidence": 1.0,
+      "profile": "deepslate",
+      "reason": "Polished dark layered slate surface."
+    },
+    "polished_diorite": {
+      "confidence": 1.0,
+      "profile": "stone_smooth",
+      "reason": "Polished manufactured stone surface."
+    },
+    "polished_granite": {
+      "confidence": 1.0,
+      "profile": "stone_smooth",
+      "reason": "Polished manufactured stone surface."
+    },
+    "polished_sulfur": {
+      "confidence": 0.9,
+      "profile": "stone_smooth",
+      "reason": "Polished manufactured mineral surface."
+    },
+    "polished_tuff": {
+      "confidence": 1.0,
+      "profile": "stone_smooth",
+      "reason": "Polished manufactured stone surface."
+    },
+    "poplar_door_bottom": {
+      "confidence": 1.0,
+      "profile": "wood_planks",
+      "reason": "Worked wood surface."
+    },
+    "poplar_door_top": {
+      "confidence": 1.0,
+      "profile": "wood_planks",
+      "reason": "Worked wood surface."
+    },
+    "poplar_hanging_sign": {
+      "confidence": 1.0,
+      "profile": "wood_planks",
+      "reason": "Worked wood surface."
+    },
+    "poplar_log": {
+      "confidence": 1.0,
+      "profile": "wood_bark",
+      "reason": "Rough outer tree bark surface."
+    },
+    "poplar_log_top": {
+      "confidence": 1.0,
+      "profile": "wood_bark",
+      "reason": "Rough outer tree bark surface."
+    },
+    "poplar_planks": {
+      "confidence": 1.0,
+      "profile": "wood_planks",
+      "reason": "Worked wood surface."
+    },
+    "poplar_sapling": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Thin plant surface with transparent cutouts."
+    },
+    "poplar_shelf": {
+      "confidence": 1.0,
+      "profile": "wood_planks",
+      "reason": "Worked wood surface."
+    },
+    "poplar_sign": {
+      "confidence": 1.0,
+      "profile": "wood_planks",
+      "reason": "Worked wood surface."
+    },
+    "poplar_trapdoor": {
+      "confidence": 1.0,
+      "profile": "wood_planks",
+      "reason": "Worked wood surface."
+    },
+    "poppy": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Thin plant surface with transparent cutouts."
+    },
+    "potatoes_stage0": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Thin plant surface with transparent cutouts."
+    },
+    "potatoes_stage1": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Thin plant surface with transparent cutouts."
+    },
+    "potatoes_stage2": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Thin plant surface with transparent cutouts."
+    },
+    "potatoes_stage3": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Thin plant surface with transparent cutouts."
+    },
+    "potent_sulfur": {
+      "confidence": 0.8,
+      "profile": "stone_granular",
+      "reason": "Granular mineral surface."
+    },
+    "potted_azalea_bush_plant": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Thin plant surface with transparent cutouts."
+    },
+    "potted_azalea_bush_side": {
+      "confidence": 1.0,
+      "profile": "terracotta",
+      "reason": "Ceramic flower pot surface."
+    },
+    "potted_azalea_bush_top": {
+      "confidence": 1.0,
+      "profile": "terracotta",
+      "reason": "Ceramic flower pot surface."
+    },
+    "potted_flowering_azalea_bush_plant": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Thin plant surface with transparent cutouts."
+    },
+    "potted_flowering_azalea_bush_side": {
+      "confidence": 1.0,
+      "profile": "terracotta",
+      "reason": "Ceramic flower pot surface."
+    },
+    "potted_flowering_azalea_bush_top": {
+      "confidence": 1.0,
+      "profile": "terracotta",
+      "reason": "Ceramic flower pot surface."
+    },
+    "powder_snow": {
+      "confidence": 1.0,
+      "profile": "snow",
+      "reason": "White snow cover surface."
+    },
+    "powered_rail": {
+      "confidence": 1.0,
+      "profile": "rail",
+      "reason": "Rail track on transparent background."
+    },
+    "powered_rail_on": {
+      "confidence": 1.0,
+      "profile": "rail",
+      "reason": "Rail track on transparent background."
+    },
+    "prismarine": {
+      "confidence": 1.0,
+      "profile": "stone_smooth",
+      "reason": "Smooth manufactured stone surface."
+    },
+    "prismarine_bricks": {
+      "confidence": 1.0,
+      "profile": "masonry",
+      "reason": "Patterned masonry stone surface."
+    },
+    "pumpkin_side": {
+      "confidence": 1.0,
+      "profile": "plant_flesh",
+      "reason": "Dense plant tissue surface."
+    },
+    "pumpkin_stem": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Lead review override: Pumpkin stem is a thin cutout plant stem (35/256 opaque) matching its foliage siblings, not dense plant_flesh."
+    },
+    "pumpkin_top": {
+      "confidence": 1.0,
+      "profile": "plant_flesh",
+      "reason": "Dense plant tissue surface."
+    },
+    "purple_bed_foot_east": {
+      "confidence": 1.0,
+      "profile": "fabric",
+      "reason": "Woven fibrous fabric surface."
+    },
+    "purple_bed_foot_south": {
+      "confidence": 1.0,
+      "profile": "fabric",
+      "reason": "Woven fibrous fabric surface."
+    },
+    "purple_bed_foot_up": {
+      "confidence": 1.0,
+      "profile": "fabric",
+      "reason": "Woven fibrous fabric surface."
+    },
+    "purple_bed_foot_west": {
+      "confidence": 1.0,
+      "profile": "fabric",
+      "reason": "Woven fibrous fabric surface."
+    },
+    "purple_bed_head_east": {
+      "confidence": 1.0,
+      "profile": "fabric",
+      "reason": "Woven fibrous fabric surface."
+    },
+    "purple_bed_head_up": {
+      "confidence": 1.0,
+      "profile": "fabric",
+      "reason": "Woven fibrous fabric surface."
+    },
+    "purple_bed_head_west": {
+      "confidence": 1.0,
+      "profile": "fabric",
+      "reason": "Woven fibrous fabric surface."
+    },
+    "purple_candle": {
+      "confidence": 1.0,
+      "profile": "wax_slime",
+      "reason": "Glossy organic wax surface."
+    },
+    "purple_candle_lit": {
+      "confidence": 1.0,
+      "profile": "emitter_warm",
+      "reason": "Lead review override: Lit candle: the whole small wax body glows softly and uniformly; emitter_warm avoids bright-mask overcoverage of pale wax while unlit candles stay wax_slime."
+    },
+    "purple_concrete": {
+      "confidence": 1.0,
+      "profile": "concrete",
+      "reason": "Smooth matte manufactured concrete surface."
+    },
+    "purple_concrete_powder": {
+      "confidence": 1.0,
+      "profile": "stone_granular",
+      "reason": "Granular powder form of concrete."
+    },
+    "purple_glazed_terracotta": {
+      "confidence": 1.0,
+      "profile": "terracotta",
+      "reason": "Glazed ceramic terracotta surface."
+    },
+    "purple_shulker_box": {
+      "confidence": 0.9,
+      "profile": "generic_decor",
+      "reason": "Manufactured decorative block surface."
+    },
+    "purple_stained_glass": {
+      "confidence": 1.0,
+      "profile": "glass",
+      "reason": "Transparent stained glass surface."
+    },
+    "purple_stained_glass_pane_top": {
+      "confidence": 1.0,
+      "profile": "glass",
+      "reason": "Top edge of stained glass pane."
+    },
+    "purple_terracotta": {
+      "confidence": 1.0,
+      "profile": "terracotta",
+      "reason": "Standard terracotta ceramic surface."
+    },
+    "purple_wool": {
+      "confidence": 1.0,
+      "profile": "fabric",
+      "reason": "Woven fibrous wool surface."
+    },
+    "purpur_block": {
+      "confidence": 1.0,
+      "profile": "stone_smooth",
+      "reason": "Smooth manufactured stone surface."
+    },
+    "purpur_pillar_side": {
+      "confidence": 1.0,
+      "profile": "stone_smooth",
+      "reason": "Smooth manufactured stone surface."
+    },
+    "purpur_pillar_top": {
+      "confidence": 1.0,
+      "profile": "stone_smooth",
+      "reason": "Smooth manufactured stone surface."
+    },
+    "quartz_block_bottom": {
+      "confidence": 1.0,
+      "profile": "stone_smooth",
+      "reason": "Smooth manufactured stone surface."
+    },
+    "quartz_block_side": {
+      "confidence": 1.0,
+      "profile": "stone_smooth",
+      "reason": "Smooth manufactured stone surface."
+    },
+    "quartz_block_top": {
+      "confidence": 1.0,
+      "profile": "stone_smooth",
+      "reason": "Smooth manufactured stone surface."
+    },
+    "quartz_bricks": {
+      "confidence": 1.0,
+      "profile": "masonry",
+      "reason": "Patterned masonry stone surface."
+    },
+    "quartz_pillar_side": {
+      "confidence": 1.0,
+      "profile": "stone_smooth",
+      "reason": "Smooth manufactured stone surface."
+    },
+    "quartz_pillar_top": {
+      "confidence": 1.0,
+      "profile": "stone_smooth",
+      "reason": "Smooth manufactured stone surface."
+    },
+    "rail": {
+      "confidence": 1.0,
+      "profile": "rail",
+      "reason": "Rail track on transparent background."
+    },
+    "rail_corner": {
+      "confidence": 1.0,
+      "profile": "rail",
+      "reason": "Rail track on transparent background."
+    },
+    "raw_copper_block": {
+      "confidence": 1.0,
+      "profile": "metal_rough",
+      "reason": "Raw metal block surface."
+    },
+    "raw_gold_block": {
+      "confidence": 1.0,
+      "profile": "metal_rough",
+      "reason": "Raw metal block surface."
+    },
+    "raw_iron_block": {
+      "confidence": 1.0,
+      "profile": "metal_rough",
+      "reason": "Raw metal block surface."
+    },
+    "red_bed_foot_east": {
+      "confidence": 1.0,
+      "profile": "fabric",
+      "reason": "Woven fibrous fabric surface."
+    },
+    "red_bed_foot_south": {
+      "confidence": 1.0,
+      "profile": "fabric",
+      "reason": "Woven fibrous fabric surface."
+    },
+    "red_bed_foot_up": {
+      "confidence": 1.0,
+      "profile": "fabric",
+      "reason": "Woven fibrous fabric surface."
+    },
+    "red_bed_foot_west": {
+      "confidence": 1.0,
+      "profile": "fabric",
+      "reason": "Woven fibrous fabric surface."
+    },
+    "red_bed_head_east": {
+      "confidence": 1.0,
+      "profile": "fabric",
+      "reason": "Woven fibrous fabric surface."
+    },
+    "red_bed_head_up": {
+      "confidence": 1.0,
+      "profile": "fabric",
+      "reason": "Woven fibrous fabric surface."
+    },
+    "red_bed_head_west": {
+      "confidence": 1.0,
+      "profile": "fabric",
+      "reason": "Woven fibrous fabric surface."
+    },
+    "red_candle": {
+      "confidence": 1.0,
+      "profile": "wax_slime",
+      "reason": "Unlit wax candle surface."
+    },
+    "red_candle_lit": {
+      "confidence": 1.0,
+      "profile": "emitter_warm",
+      "reason": "Lead review override: Lit candle: the whole small wax body glows softly and uniformly; emitter_warm avoids bright-mask overcoverage of pale wax while unlit candles stay wax_slime."
+    },
+    "red_concrete": {
+      "confidence": 1.0,
+      "profile": "concrete",
+      "reason": "Smooth matte concrete block."
+    },
+    "red_concrete_powder": {
+      "confidence": 1.0,
+      "profile": "stone_granular",
+      "reason": "Granular concrete powder."
+    },
+    "red_glazed_terracotta": {
+      "confidence": 1.0,
+      "profile": "terracotta",
+      "reason": "Glazed ceramic terracotta."
+    },
+    "red_mushroom": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Small mushroom plant."
+    },
+    "red_mushroom_block": {
+      "confidence": 1.0,
+      "profile": "plant_flesh",
+      "reason": "Dense mushroom tissue."
+    },
+    "red_nether_bricks": {
+      "confidence": 1.0,
+      "profile": "masonry",
+      "reason": "Nether brick masonry."
+    },
+    "red_poplar_leaves": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Thin leaf foliage."
+    },
+    "red_sand": {
+      "confidence": 1.0,
+      "profile": "stone_granular",
+      "reason": "Granular red sand."
+    },
+    "red_sandstone": {
+      "confidence": 1.0,
+      "profile": "stone_granular",
+      "reason": "Compacted sandstone mineral."
+    },
+    "red_sandstone_bottom": {
+      "confidence": 1.0,
+      "profile": "stone_granular",
+      "reason": "Compacted sandstone mineral."
+    },
+    "red_sandstone_top": {
+      "confidence": 1.0,
+      "profile": "stone_granular",
+      "reason": "Compacted sandstone mineral."
+    },
+    "red_shrub": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Thin shrub foliage."
+    },
+    "red_shulker_box": {
+      "confidence": 0.9,
+      "profile": "generic_decor",
+      "reason": "Manufactured shulker box surface."
+    },
+    "red_stained_glass": {
+      "confidence": 1.0,
+      "profile": "glass",
+      "reason": "Stained glass surface."
+    },
+    "red_stained_glass_pane_top": {
+      "confidence": 1.0,
+      "profile": "glass",
+      "reason": "Glass pane top edge."
+    },
+    "red_terracotta": {
+      "confidence": 1.0,
+      "profile": "terracotta",
+      "reason": "Terracotta ceramic."
+    },
+    "red_tulip": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Thin flower foliage."
+    },
+    "red_wool": {
+      "confidence": 1.0,
+      "profile": "fabric",
+      "reason": "Woven wool fabric."
+    },
+    "redstone_block": {
+      "confidence": 1.0,
+      "profile": "stone_rough",
+      "reason": "Lead review override: Inert block of compressed redstone is a rough mineral block; it does not emit light."
+    },
+    "redstone_dust_dot": {
+      "confidence": 1.0,
+      "profile": "generic_decor",
+      "reason": "Lead review override: Unlit redstone dust is a greyscale runtime tint mask, not a light source."
+    },
+    "redstone_dust_line0": {
+      "confidence": 1.0,
+      "profile": "generic_decor",
+      "reason": "Lead review override: Unlit redstone dust is a greyscale runtime tint mask, not a light source."
+    },
+    "redstone_dust_line1": {
+      "confidence": 1.0,
+      "profile": "generic_decor",
+      "reason": "Lead review override: Unlit redstone dust is a greyscale runtime tint mask, not a light source."
+    },
+    "redstone_dust_overlay": {
+      "confidence": 1.0,
+      "profile": "generic_decor",
+      "reason": "Lead review override: Fully transparent redstone dust overlay/master mask: zero opaque texels, so neutral cutout sidecars are required."
+    },
+    "redstone_lamp": {
+      "confidence": 1.0,
+      "profile": "stone_smooth",
+      "reason": "Lead review override: Unlit redstone lamp is a non-emissive manufactured block; redstone_lamp_on remains emitter_glow."
+    },
+    "redstone_lamp_on": {
+      "confidence": 1.0,
+      "profile": "emitter_glow",
+      "reason": "Lit redstone lamp emission."
+    },
+    "redstone_ore": {
+      "confidence": 1.0,
+      "profile": "stone_rough",
+      "reason": "Ore in rock host."
+    },
+    "redstone_torch": {
+      "confidence": 1.0,
+      "profile": "redstone",
+      "reason": "Redstone component."
+    },
+    "redstone_torch_off": {
+      "confidence": 1.0,
+      "profile": "generic_decor",
+      "reason": "Lead review override: Unlit redstone torch has no glowing head; the lit redstone_torch remains the emissive redstone profile."
+    },
+    "reinforced_deepslate_bottom": {
+      "confidence": 1.0,
+      "profile": "deepslate",
+      "reason": "Reinforced deepslate rock."
+    },
+    "reinforced_deepslate_side": {
+      "confidence": 1.0,
+      "profile": "deepslate",
+      "reason": "Reinforced deepslate rock."
+    },
+    "reinforced_deepslate_top": {
+      "confidence": 1.0,
+      "profile": "deepslate",
+      "reason": "Reinforced deepslate rock."
+    },
+    "repeater": {
+      "confidence": 1.0,
+      "profile": "stone_smooth",
+      "reason": "Lead review override: Unpowered repeater base has no glowing on-state torch pixels; repeater_on remains redstone."
+    },
+    "repeater_on": {
+      "confidence": 1.0,
+      "profile": "redstone",
+      "reason": "Redstone component."
+    },
+    "repeating_command_block_back": {
+      "confidence": 0.9,
+      "profile": "generic_decor",
+      "reason": "Machine panel surface."
+    },
+    "repeating_command_block_conditional": {
+      "confidence": 0.9,
+      "profile": "generic_decor",
+      "reason": "Machine panel surface."
+    },
+    "repeating_command_block_front": {
+      "confidence": 0.9,
+      "profile": "generic_decor",
+      "reason": "Machine panel surface."
+    },
+    "repeating_command_block_side": {
+      "confidence": 0.9,
+      "profile": "generic_decor",
+      "reason": "Machine panel surface."
+    },
+    "resin_block": {
+      "confidence": 1.0,
+      "profile": "wax_slime",
+      "reason": "Resin-based organic block."
+    },
+    "resin_bricks": {
+      "confidence": 1.0,
+      "profile": "masonry",
+      "reason": "Resin brick masonry."
+    },
+    "resin_clump": {
+      "confidence": 1.0,
+      "profile": "wax_slime",
+      "reason": "Resin organic clump."
+    },
+    "respawn_anchor_bottom": {
+      "confidence": 1.0,
+      "profile": "obsidian",
+      "reason": "Obsidian-based anchor base."
+    },
+    "respawn_anchor_side0": {
+      "confidence": 1.0,
+      "profile": "obsidian",
+      "reason": "Obsidian-based anchor base."
+    },
+    "respawn_anchor_side1": {
+      "confidence": 1.0,
+      "profile": "emitter_glow",
+      "reason": "Glowing respawn anchor side."
+    },
+    "respawn_anchor_side2": {
+      "confidence": 1.0,
+      "profile": "emitter_glow",
+      "reason": "Glowing respawn anchor side."
+    },
+    "respawn_anchor_side3": {
+      "confidence": 1.0,
+      "profile": "emitter_glow",
+      "reason": "Glowing respawn anchor side."
+    },
+    "respawn_anchor_side4": {
+      "confidence": 1.0,
+      "profile": "emitter_glow",
+      "reason": "Glowing respawn anchor side."
+    },
+    "respawn_anchor_top": {
+      "confidence": 1.0,
+      "profile": "emitter_glow",
+      "reason": "Glowing respawn anchor top."
+    },
+    "respawn_anchor_top_off": {
+      "confidence": 1.0,
+      "profile": "obsidian",
+      "reason": "Unlit respawn anchor top."
+    },
+    "rooted_dirt": {
+      "confidence": 1.0,
+      "profile": "soil",
+      "reason": "Rooted soil surface."
+    },
+    "rose_bush_bottom": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Thin flower foliage."
+    },
+    "rose_bush_top": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Thin flower foliage."
+    },
+    "sand": {
+      "confidence": 1.0,
+      "profile": "stone_granular",
+      "reason": "Granular sand."
+    },
+    "sandstone": {
+      "confidence": 1.0,
+      "profile": "stone_granular",
+      "reason": "Compacted sandstone mineral."
+    },
+    "sandstone_bottom": {
+      "confidence": 1.0,
+      "profile": "stone_granular",
+      "reason": "Compacted sandstone mineral."
+    },
+    "sandstone_top": {
+      "confidence": 1.0,
+      "profile": "stone_granular",
+      "reason": "Compacted sandstone mineral."
+    },
+    "scaffolding_bottom": {
+      "confidence": 0.9,
+      "profile": "wood_planks",
+      "reason": "Worked wood scaffolding."
+    },
+    "scaffolding_side": {
+      "confidence": 0.9,
+      "profile": "wood_planks",
+      "reason": "Worked wood scaffolding."
+    },
+    "scaffolding_top": {
+      "confidence": 0.9,
+      "profile": "wood_planks",
+      "reason": "Worked wood scaffolding."
+    },
+    "sculk": {
+      "confidence": 1.0,
+      "profile": "sculk",
+      "reason": "Sculk organic matter."
+    },
+    "sculk_catalyst_bottom": {
+      "confidence": 1.0,
+      "profile": "plant_flesh",
+      "reason": "Lead review override: Sculk catalyst underside is dense non-emissive organic tissue; only the bloom faces emit."
+    },
+    "sculk_catalyst_side": {
+      "confidence": 1.0,
+      "profile": "sculk",
+      "reason": "Sculk organic matter."
+    },
+    "sculk_catalyst_side_bloom": {
+      "confidence": 1.0,
+      "profile": "sculk",
+      "reason": "Sculk organic matter with bloom."
+    },
+    "sculk_catalyst_top": {
+      "confidence": 1.0,
+      "profile": "sculk",
+      "reason": "Sculk organic matter."
+    },
+    "sculk_catalyst_top_bloom": {
+      "confidence": 1.0,
+      "profile": "sculk",
+      "reason": "Sculk organic matter with bloom."
+    },
+    "sculk_sensor_bottom": {
+      "confidence": 1.0,
+      "profile": "plant_flesh",
+      "reason": "Lead review override: Sculk sensor underside is dense non-emissive organic tissue."
+    },
+    "sculk_sensor_side": {
+      "confidence": 1.0,
+      "profile": "sculk",
+      "reason": "Sculk organic matter."
+    },
+    "sculk_sensor_tendril_active": {
+      "confidence": 1.0,
+      "profile": "sculk",
+      "reason": "Sculk organic matter."
+    },
+    "sculk_sensor_tendril_inactive": {
+      "confidence": 1.0,
+      "profile": "plant_flesh",
+      "reason": "Lead review override: Inactive sculk sensor tendril does not glow; sculk_sensor_tendril_active remains sculk."
+    },
+    "sculk_sensor_top": {
+      "confidence": 1.0,
+      "profile": "sculk",
+      "reason": "Sculk organic matter."
+    },
+    "sculk_shrieker_bottom": {
+      "confidence": 1.0,
+      "profile": "plant_flesh",
+      "reason": "Lead review override: Sculk shrieker underside is dense non-emissive organic tissue."
+    },
+    "sculk_shrieker_can_summon_inner_top": {
+      "confidence": 1.0,
+      "profile": "emitter_glow",
+      "reason": "Lead review override: Summoning inner shrieker swirl is a strong localized cyan emitter; the bright mask captures its swirl."
+    },
+    "sculk_shrieker_inner_top": {
+      "confidence": 1.0,
+      "profile": "emitter_glow",
+      "reason": "Lead review override: Active inner shrieker cyan swirl must emit strongly; the sculk cyan mask yielded only A max 2."
+    },
+    "sculk_shrieker_side": {
+      "confidence": 1.0,
+      "profile": "sculk",
+      "reason": "Sculk organic matter."
+    },
+    "sculk_shrieker_top": {
+      "confidence": 1.0,
+      "profile": "stone_rough",
+      "reason": "Lead review override: Sculk shrieker top is dark stone with pale bone corners and contains no cyan glow pixels."
+    },
+    "sculk_vein": {
+      "confidence": 1.0,
+      "profile": "sculk",
+      "reason": "Sculk organic matter."
+    },
+    "sea_lantern": {
+      "confidence": 1.0,
+      "profile": "emitter_bright",
+      "reason": "Intrinsically luminous block."
+    },
+    "sea_pickle": {
+      "confidence": 1.0,
+      "profile": "emitter_glow",
+      "reason": "Glowing sea pickle."
+    },
+    "seagrass": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Thin aquatic foliage."
+    },
+    "shelf_mushroom_particle": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Thin mushroom foliage."
+    },
+    "shelf_mushroom_stage0": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Thin mushroom foliage."
+    },
+    "shelf_mushroom_stage1": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Thin mushroom foliage."
+    },
+    "short_dry_grass": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Thin grass foliage."
+    },
+    "short_grass": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Thin grass foliage."
+    },
+    "shroomlight": {
+      "confidence": 1.0,
+      "profile": "emitter_bright",
+      "reason": "Intrinsically luminous block."
+    },
+    "shulker_box": {
+      "confidence": 0.9,
+      "profile": "generic_decor",
+      "reason": "Manufactured shulker box surface."
+    },
+    "slime_block": {
+      "confidence": 1.0,
+      "profile": "wax_slime",
+      "reason": "Glossy slime surface."
+    },
+    "small_amethyst_bud": {
+      "confidence": 1.0,
+      "profile": "crystal_lit",
+      "reason": "Lead review override: Small amethyst bud is luminous (light level 1); glossy crystal facets with localized bright purple emission."
+    },
+    "small_dripleaf_side": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Thin plant foliage."
+    },
+    "small_dripleaf_stem_bottom": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Thin plant foliage."
+    },
+    "small_dripleaf_stem_top": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Thin plant foliage."
+    },
+    "small_dripleaf_top": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Thin plant foliage."
+    },
+    "smithing_table_bottom": {
+      "confidence": 1.0,
+      "profile": "wood_planks",
+      "reason": "Worked wood surface."
+    },
+    "smithing_table_front": {
+      "confidence": 1.0,
+      "profile": "wood_planks",
+      "reason": "Worked wood surface."
+    },
+    "smithing_table_side": {
+      "confidence": 1.0,
+      "profile": "wood_planks",
+      "reason": "Worked wood surface."
+    },
+    "smithing_table_top": {
+      "confidence": 1.0,
+      "profile": "metal_rough",
+      "reason": "Metal smithing surface."
+    },
+    "smoker_bottom": {
+      "confidence": 1.0,
+      "profile": "stone_rough",
+      "reason": "Rough stone base."
+    },
+    "smoker_front": {
+      "confidence": 1.0,
+      "profile": "stone_rough",
+      "reason": "Rough stone base."
+    },
+    "smoker_front_on": {
+      "confidence": 1.0,
+      "profile": "emitter_glow",
+      "reason": "Lit smoker emission."
+    },
+    "smoker_side": {
+      "confidence": 1.0,
+      "profile": "stone_rough",
+      "reason": "Rough stone base."
+    },
+    "smoker_top": {
+      "confidence": 1.0,
+      "profile": "stone_rough",
+      "reason": "Rough stone base."
+    },
+    "smooth_basalt": {
+      "confidence": 1.0,
+      "profile": "stone_smooth",
+      "reason": "Smooth basalt rock."
+    },
+    "smooth_stone": {
+      "confidence": 1.0,
+      "profile": "stone_smooth",
+      "reason": "Smooth stone surface."
+    },
+    "smooth_stone_slab_side": {
+      "confidence": 1.0,
+      "profile": "stone_smooth",
+      "reason": "Smooth stone surface."
+    },
+    "sniffer_egg_not_cracked_bottom": {
+      "confidence": 0.8,
+      "profile": "generic_decor",
+      "reason": "Decorative egg surface."
+    },
+    "sniffer_egg_not_cracked_east": {
+      "confidence": 0.8,
+      "profile": "generic_decor",
+      "reason": "Decorative egg surface."
+    },
+    "sniffer_egg_not_cracked_north": {
+      "confidence": 0.8,
+      "profile": "generic_decor",
+      "reason": "Decorative egg surface."
+    },
+    "sniffer_egg_not_cracked_south": {
+      "confidence": 0.8,
+      "profile": "generic_decor",
+      "reason": "Decorative egg surface."
+    },
+    "sniffer_egg_not_cracked_top": {
+      "confidence": 0.8,
+      "profile": "generic_decor",
+      "reason": "Decorative egg surface."
+    },
+    "sniffer_egg_not_cracked_west": {
+      "confidence": 0.8,
+      "profile": "generic_decor",
+      "reason": "Decorative egg surface."
+    },
+    "sniffer_egg_slightly_cracked_bottom": {
+      "confidence": 0.8,
+      "profile": "generic_decor",
+      "reason": "Decorative egg surface."
+    },
+    "sniffer_egg_slightly_cracked_east": {
+      "confidence": 0.8,
+      "profile": "generic_decor",
+      "reason": "Decorative egg surface."
+    },
+    "sniffer_egg_slightly_cracked_north": {
+      "confidence": 0.8,
+      "profile": "generic_decor",
+      "reason": "Decorative egg surface."
+    },
+    "sniffer_egg_slightly_cracked_south": {
+      "confidence": 0.8,
+      "profile": "generic_decor",
+      "reason": "Decorative egg surface."
+    },
+    "sniffer_egg_slightly_cracked_top": {
+      "confidence": 0.8,
+      "profile": "generic_decor",
+      "reason": "Decorative egg surface."
+    },
+    "sniffer_egg_slightly_cracked_west": {
+      "confidence": 0.8,
+      "profile": "generic_decor",
+      "reason": "Decorative egg surface."
+    },
+    "sniffer_egg_very_cracked_bottom": {
+      "confidence": 0.8,
+      "profile": "generic_decor",
+      "reason": "Decorative egg surface."
+    },
+    "sniffer_egg_very_cracked_east": {
+      "confidence": 0.8,
+      "profile": "generic_decor",
+      "reason": "Decorative egg surface."
+    },
+    "sniffer_egg_very_cracked_north": {
+      "confidence": 0.8,
+      "profile": "generic_decor",
+      "reason": "Decorative egg surface."
+    },
+    "sniffer_egg_very_cracked_south": {
+      "confidence": 0.9,
+      "profile": "generic_decor",
+      "reason": "Lead review override: Very cracked sniffer egg face is an egg shell matching its generic_decor siblings, not plant flesh."
+    },
+    "sniffer_egg_very_cracked_top": {
+      "confidence": 0.9,
+      "profile": "generic_decor",
+      "reason": "Lead review override: Very cracked sniffer egg face is an egg shell matching its generic_decor siblings, not plant flesh."
+    },
+    "sniffer_egg_very_cracked_west": {
+      "confidence": 0.9,
+      "profile": "generic_decor",
+      "reason": "Lead review override: Very cracked sniffer egg face is an egg shell matching its generic_decor siblings, not plant flesh."
+    },
+    "snow": {
+      "confidence": 1.0,
+      "profile": "snow",
+      "reason": "Snow block surface"
+    },
+    "snow_bricks": {
+      "confidence": 0.8,
+      "profile": "masonry",
+      "reason": "Brick pattern made of snow"
+    },
+    "soul_campfire_fire": {
+      "confidence": 1.0,
+      "profile": "emitter_glow",
+      "reason": "Luminous soul fire flame"
+    },
+    "soul_campfire_log_lit": {
+      "confidence": 1.0,
+      "profile": "emitter_glow",
+      "reason": "Lit campfire log surface"
+    },
+    "soul_fire_0": {
+      "confidence": 1.0,
+      "profile": "emitter_glow",
+      "reason": "Luminous soul fire flame"
+    },
+    "soul_fire_1": {
+      "confidence": 1.0,
+      "profile": "emitter_glow",
+      "reason": "Luminous soul fire flame"
+    },
+    "soul_lantern": {
+      "confidence": 1.0,
+      "profile": "emitter_glow",
+      "reason": "Luminous soul lantern fixture"
+    },
+    "soul_sand": {
+      "confidence": 1.0,
+      "profile": "stone_granular",
+      "reason": "Granular soul sand surface"
+    },
+    "soul_soil": {
+      "confidence": 1.0,
+      "profile": "soil",
+      "reason": "Loose soul soil earth"
+    },
+    "soul_torch": {
+      "confidence": 1.0,
+      "profile": "emitter_glow",
+      "reason": "Luminous soul torch fixture"
+    },
+    "spawner": {
+      "confidence": 0.8,
+      "profile": "generic_decor",
+      "reason": "Complex mechanical cage block"
+    },
+    "sponge": {
+      "confidence": 1.0,
+      "profile": "porous",
+      "reason": "Porous absorbent sponge"
+    },
+    "spore_blossom": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Hanging plant foliage"
+    },
+    "spore_blossom_base": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Plant base foliage"
+    },
+    "spruce_door_bottom": {
+      "confidence": 1.0,
+      "profile": "wood_planks",
+      "reason": "Worked spruce wood door"
+    },
+    "spruce_door_top": {
+      "confidence": 1.0,
+      "profile": "wood_planks",
+      "reason": "Worked spruce wood door"
+    },
+    "spruce_hanging_sign": {
+      "confidence": 1.0,
+      "profile": "wood_planks",
+      "reason": "Worked spruce wood sign"
+    },
+    "spruce_leaves": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Spruce leaf foliage"
+    },
+    "spruce_log": {
+      "confidence": 1.0,
+      "profile": "wood_bark",
+      "reason": "Spruce tree bark"
+    },
+    "spruce_log_top": {
+      "confidence": 1.0,
+      "profile": "wood_bark",
+      "reason": "Spruce log cross-section"
+    },
+    "spruce_planks": {
+      "confidence": 1.0,
+      "profile": "wood_planks",
+      "reason": "Worked spruce planks"
+    },
+    "spruce_sapling": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Spruce sapling foliage"
+    },
+    "spruce_shelf": {
+      "confidence": 1.0,
+      "profile": "wood_planks",
+      "reason": "Worked spruce wood shelf"
+    },
+    "spruce_sign": {
+      "confidence": 1.0,
+      "profile": "wood_planks",
+      "reason": "Worked spruce wood sign"
+    },
+    "spruce_trapdoor": {
+      "confidence": 1.0,
+      "profile": "wood_planks",
+      "reason": "Worked spruce wood trapdoor"
+    },
+    "stone": {
+      "confidence": 1.0,
+      "profile": "stone_rough",
+      "reason": "Rough natural stone"
+    },
+    "stone_bricks": {
+      "confidence": 1.0,
+      "profile": "masonry",
+      "reason": "Stone brick masonry"
+    },
+    "stonecutter_bottom": {
+      "confidence": 0.9,
+      "profile": "stone_smooth",
+      "reason": "Lead review override: Stonecutter bottom is a smooth stone slab, not iron metal."
+    },
+    "stonecutter_saw": {
+      "confidence": 0.9,
+      "profile": "metal_iron",
+      "reason": "Iron saw blade"
+    },
+    "stonecutter_side": {
+      "confidence": 0.9,
+      "profile": "stone_smooth",
+      "reason": "Lead review override: Stonecutter side is a stone/wood base with saw blade (144/256 opaque), not solid iron metal."
+    },
+    "stonecutter_top": {
+      "confidence": 0.9,
+      "profile": "stone_smooth",
+      "reason": "Stone machine top surface"
+    },
+    "straw_bed": {
+      "confidence": 0.9,
+      "profile": "fabric",
+      "reason": "Woven straw bed surface"
+    },
+    "straw_bed_particle": {
+      "confidence": 0.9,
+      "profile": "fabric",
+      "reason": "Woven straw particle"
+    },
+    "stripped_acacia_log": {
+      "confidence": 1.0,
+      "profile": "wood_smooth",
+      "reason": "Stripped smooth wood"
+    },
+    "stripped_acacia_log_top": {
+      "confidence": 1.0,
+      "profile": "wood_smooth",
+      "reason": "Stripped smooth wood top"
+    },
+    "stripped_bamboo_block": {
+      "confidence": 1.0,
+      "profile": "wood_smooth",
+      "reason": "Stripped smooth bamboo"
+    },
+    "stripped_bamboo_block_top": {
+      "confidence": 1.0,
+      "profile": "wood_smooth",
+      "reason": "Stripped smooth bamboo top"
+    },
+    "stripped_birch_log": {
+      "confidence": 1.0,
+      "profile": "wood_smooth",
+      "reason": "Stripped smooth wood"
+    },
+    "stripped_birch_log_top": {
+      "confidence": 1.0,
+      "profile": "wood_smooth",
+      "reason": "Stripped smooth wood top"
+    },
+    "stripped_cherry_log": {
+      "confidence": 1.0,
+      "profile": "wood_smooth",
+      "reason": "Stripped smooth wood"
+    },
+    "stripped_cherry_log_top": {
+      "confidence": 1.0,
+      "profile": "wood_smooth",
+      "reason": "Stripped smooth wood top"
+    },
+    "stripped_crimson_stem": {
+      "confidence": 1.0,
+      "profile": "wood_smooth",
+      "reason": "Stripped smooth stem"
+    },
+    "stripped_crimson_stem_top": {
+      "confidence": 1.0,
+      "profile": "wood_smooth",
+      "reason": "Stripped smooth stem top"
+    },
+    "stripped_dark_oak_log": {
+      "confidence": 1.0,
+      "profile": "wood_smooth",
+      "reason": "Stripped smooth wood"
+    },
+    "stripped_dark_oak_log_top": {
+      "confidence": 1.0,
+      "profile": "wood_smooth",
+      "reason": "Stripped smooth wood top"
+    },
+    "stripped_jungle_log": {
+      "confidence": 1.0,
+      "profile": "wood_smooth",
+      "reason": "Stripped smooth wood"
+    },
+    "stripped_jungle_log_top": {
+      "confidence": 1.0,
+      "profile": "wood_smooth",
+      "reason": "Stripped smooth wood top"
+    },
+    "stripped_mangrove_log": {
+      "confidence": 1.0,
+      "profile": "wood_smooth",
+      "reason": "Stripped smooth wood"
+    },
+    "stripped_mangrove_log_top": {
+      "confidence": 1.0,
+      "profile": "wood_smooth",
+      "reason": "Stripped smooth wood top"
+    },
+    "stripped_oak_log": {
+      "confidence": 1.0,
+      "profile": "wood_smooth",
+      "reason": "Stripped smooth wood"
+    },
+    "stripped_oak_log_top": {
+      "confidence": 1.0,
+      "profile": "wood_smooth",
+      "reason": "Stripped smooth wood top"
+    },
+    "stripped_pale_oak_log": {
+      "confidence": 1.0,
+      "profile": "wood_smooth",
+      "reason": "Stripped smooth wood"
+    },
+    "stripped_pale_oak_log_top": {
+      "confidence": 1.0,
+      "profile": "wood_smooth",
+      "reason": "Stripped smooth wood top"
+    },
+    "stripped_poplar_log": {
+      "confidence": 1.0,
+      "profile": "wood_smooth",
+      "reason": "Stripped smooth wood"
+    },
+    "stripped_poplar_log_top": {
+      "confidence": 1.0,
+      "profile": "wood_smooth",
+      "reason": "Stripped smooth wood top"
+    },
+    "stripped_spruce_log": {
+      "confidence": 1.0,
+      "profile": "wood_smooth",
+      "reason": "Stripped smooth wood"
+    },
+    "stripped_spruce_log_top": {
+      "confidence": 1.0,
+      "profile": "wood_smooth",
+      "reason": "Stripped smooth wood top"
+    },
+    "stripped_warped_stem": {
+      "confidence": 1.0,
+      "profile": "wood_smooth",
+      "reason": "Stripped smooth stem"
+    },
+    "stripped_warped_stem_top": {
+      "confidence": 1.0,
+      "profile": "wood_smooth",
+      "reason": "Stripped smooth stem top"
+    },
+    "structure_block": {
+      "confidence": 0.8,
+      "profile": "generic_decor",
+      "reason": "Manufactured machine block"
+    },
+    "structure_block_corner": {
+      "confidence": 0.8,
+      "profile": "generic_decor",
+      "reason": "Manufactured machine block"
+    },
+    "structure_block_data": {
+      "confidence": 0.8,
+      "profile": "generic_decor",
+      "reason": "Manufactured machine block"
+    },
+    "structure_block_load": {
+      "confidence": 0.8,
+      "profile": "generic_decor",
+      "reason": "Manufactured machine block"
+    },
+    "structure_block_save": {
+      "confidence": 0.8,
+      "profile": "generic_decor",
+      "reason": "Manufactured machine block"
+    },
+    "sugar_cane": {
+      "confidence": 1.0,
+      "profile": "plant_flesh",
+      "reason": "Dense plant stalk"
+    },
+    "sulfur": {
+      "confidence": 0.8,
+      "profile": "stone_granular",
+      "reason": "Granular mineral surface"
+    },
+    "sulfur_bricks": {
+      "confidence": 0.8,
+      "profile": "masonry",
+      "reason": "Brick pattern of mineral"
+    },
+    "sulfur_spike_down_base": {
+      "confidence": 0.8,
+      "profile": "stone_rough",
+      "reason": "Rough mineral spike"
+    },
+    "sulfur_spike_down_frustum": {
+      "confidence": 0.8,
+      "profile": "stone_rough",
+      "reason": "Rough mineral spike"
+    },
+    "sulfur_spike_down_middle": {
+      "confidence": 0.8,
+      "profile": "stone_rough",
+      "reason": "Rough mineral spike"
+    },
+    "sulfur_spike_down_tip": {
+      "confidence": 0.8,
+      "profile": "stone_rough",
+      "reason": "Rough mineral spike"
+    },
+    "sulfur_spike_down_tip_merge": {
+      "confidence": 0.8,
+      "profile": "stone_rough",
+      "reason": "Rough mineral spike"
+    },
+    "sulfur_spike_up_base": {
+      "confidence": 0.8,
+      "profile": "stone_rough",
+      "reason": "Rough mineral spike"
+    },
+    "sulfur_spike_up_frustum": {
+      "confidence": 0.8,
+      "profile": "stone_rough",
+      "reason": "Rough mineral spike"
+    },
+    "sulfur_spike_up_middle": {
+      "confidence": 0.8,
+      "profile": "stone_rough",
+      "reason": "Rough mineral spike"
+    },
+    "sulfur_spike_up_tip": {
+      "confidence": 0.8,
+      "profile": "stone_rough",
+      "reason": "Rough mineral spike"
+    },
+    "sulfur_spike_up_tip_merge": {
+      "confidence": 0.8,
+      "profile": "stone_rough",
+      "reason": "Rough mineral spike"
+    },
+    "sunflower_back": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Plant foliage"
+    },
+    "sunflower_bottom": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Plant foliage"
+    },
+    "sunflower_front": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Plant foliage"
+    },
+    "sunflower_top": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Plant foliage"
+    },
+    "suspicious_gravel_0": {
+      "confidence": 1.0,
+      "profile": "stone_granular",
+      "reason": "Granular gravel"
+    },
+    "suspicious_gravel_1": {
+      "confidence": 1.0,
+      "profile": "stone_granular",
+      "reason": "Granular gravel"
+    },
+    "suspicious_gravel_2": {
+      "confidence": 1.0,
+      "profile": "stone_granular",
+      "reason": "Granular gravel"
+    },
+    "suspicious_gravel_3": {
+      "confidence": 1.0,
+      "profile": "stone_granular",
+      "reason": "Granular gravel"
+    },
+    "suspicious_sand_0": {
+      "confidence": 1.0,
+      "profile": "stone_granular",
+      "reason": "Granular sand"
+    },
+    "suspicious_sand_1": {
+      "confidence": 1.0,
+      "profile": "stone_granular",
+      "reason": "Granular sand"
+    },
+    "suspicious_sand_2": {
+      "confidence": 1.0,
+      "profile": "stone_granular",
+      "reason": "Granular sand"
+    },
+    "suspicious_sand_3": {
+      "confidence": 1.0,
+      "profile": "stone_granular",
+      "reason": "Granular sand"
+    },
+    "sweet_berry_bush_stage0": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Plant foliage"
+    },
+    "sweet_berry_bush_stage1": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Plant foliage"
+    },
+    "sweet_berry_bush_stage2": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Plant foliage"
+    },
+    "sweet_berry_bush_stage3": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Plant foliage"
+    },
+    "tall_dry_grass": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Plant foliage"
+    },
+    "tall_grass_bottom": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Plant foliage"
+    },
+    "tall_grass_top": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Plant foliage"
+    },
+    "tall_seagrass_bottom": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Plant foliage"
+    },
+    "tall_seagrass_top": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Plant foliage"
+    },
+    "target_side": {
+      "confidence": 1.0,
+      "profile": "fabric",
+      "reason": "Lead review override: Inert target-block concentric cloth rings, not an emitter."
+    },
+    "target_top": {
+      "confidence": 1.0,
+      "profile": "fabric",
+      "reason": "Lead review override: Inert target-block concentric cloth rings, not an emitter."
+    },
+    "terracotta": {
+      "confidence": 1.0,
+      "profile": "terracotta",
+      "reason": "Terracotta ceramic"
+    },
+    "test_block_accept": {
+      "confidence": 0.5,
+      "profile": "generic_decor",
+      "reason": "Fallback for test block"
+    },
+    "test_block_fail": {
+      "confidence": 0.5,
+      "profile": "generic_decor",
+      "reason": "Fallback for test block"
+    },
+    "test_block_log": {
+      "confidence": 0.5,
+      "profile": "wood_bark",
+      "reason": "Fallback for test block"
+    },
+    "test_block_start": {
+      "confidence": 0.5,
+      "profile": "generic_decor",
+      "reason": "Fallback for test block"
+    },
+    "test_instance_block": {
+      "confidence": 0.5,
+      "profile": "generic_decor",
+      "reason": "Fallback for test block"
+    },
+    "tinted_glass": {
+      "confidence": 1.0,
+      "profile": "glass",
+      "reason": "Tinted glass surface"
+    },
+    "tnt_bottom": {
+      "confidence": 0.8,
+      "profile": "generic_decor",
+      "reason": "Manufactured block surface"
+    },
+    "tnt_side": {
+      "confidence": 0.8,
+      "profile": "generic_decor",
+      "reason": "Manufactured block surface"
+    },
+    "tnt_top": {
+      "confidence": 0.8,
+      "profile": "generic_decor",
+      "reason": "Manufactured block surface"
+    },
+    "torch": {
+      "confidence": 1.0,
+      "profile": "emitter_glow",
+      "reason": "Luminous torch fixture"
+    },
+    "torchflower": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Plant foliage"
+    },
+    "torchflower_crop_stage0": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Plant foliage"
+    },
+    "torchflower_crop_stage1": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Plant foliage"
+    },
+    "trial_spawner_bottom": {
+      "confidence": 0.8,
+      "profile": "generic_decor",
+      "reason": "Complex mechanical cage block"
+    },
+    "trial_spawner_side_active": {
+      "confidence": 0.9,
+      "profile": "emitter_glow",
+      "reason": "Active trial spawner with glow"
+    },
+    "trial_spawner_side_active_ominous": {
+      "confidence": 0.9,
+      "profile": "emitter_glow",
+      "reason": "Active ominous trial spawner with glow"
+    },
+    "trial_spawner_side_inactive": {
+      "confidence": 0.9,
+      "profile": "generic_decor",
+      "reason": "Decorative machine block surface"
+    },
+    "trial_spawner_side_inactive_ominous": {
+      "confidence": 0.9,
+      "profile": "generic_decor",
+      "reason": "Decorative machine block surface"
+    },
+    "trial_spawner_top_active": {
+      "confidence": 0.9,
+      "profile": "emitter_glow",
+      "reason": "Active machine with glowing core"
+    },
+    "trial_spawner_top_active_ominous": {
+      "confidence": 0.9,
+      "profile": "emitter_glow",
+      "reason": "Active machine with glowing core"
+    },
+    "trial_spawner_top_ejecting_reward": {
+      "confidence": 0.9,
+      "profile": "emitter_glow",
+      "reason": "Active machine with glowing core"
+    },
+    "trial_spawner_top_ejecting_reward_ominous": {
+      "confidence": 0.9,
+      "profile": "emitter_glow",
+      "reason": "Active machine with glowing core"
+    },
+    "trial_spawner_top_inactive": {
+      "confidence": 0.9,
+      "profile": "generic_decor",
+      "reason": "Decorative machine block surface"
+    },
+    "trial_spawner_top_inactive_ominous": {
+      "confidence": 0.9,
+      "profile": "generic_decor",
+      "reason": "Decorative machine block surface"
+    },
+    "tripwire": {
+      "confidence": 0.8,
+      "profile": "generic_decor",
+      "reason": "Thin string-like decorative element"
+    },
+    "tripwire_hook": {
+      "confidence": 0.8,
+      "profile": "generic_decor",
+      "reason": "Small mechanical hook component"
+    },
+    "tube_coral": {
+      "confidence": 0.9,
+      "profile": "foliage",
+      "reason": "Thin coral structure"
+    },
+    "tube_coral_block": {
+      "confidence": 0.9,
+      "profile": "plant_flesh",
+      "reason": "Dense coral tissue"
+    },
+    "tube_coral_fan": {
+      "confidence": 0.9,
+      "profile": "foliage",
+      "reason": "Thin coral fan structure"
+    },
+    "tuff": {
+      "confidence": 1.0,
+      "profile": "stone_rough",
+      "reason": "Natural volcanic rock"
+    },
+    "tuff_bricks": {
+      "confidence": 1.0,
+      "profile": "masonry",
+      "reason": "Tuff shaped into bricks"
+    },
+    "turtle_egg": {
+      "confidence": 0.8,
+      "profile": "generic_decor",
+      "reason": "Lead review override: Turtle egg is an egg surface, not plant flesh; generic non-emissive decor."
+    },
+    "turtle_egg_slightly_cracked": {
+      "confidence": 0.8,
+      "profile": "generic_decor",
+      "reason": "Lead review override: Slightly cracked turtle egg is an egg surface, not plant flesh; consistent with the egg family."
+    },
+    "turtle_egg_very_cracked": {
+      "confidence": 0.8,
+      "profile": "generic_decor",
+      "reason": "Lead review override: Very cracked turtle egg is an egg surface, not plant flesh; consistent with the egg family."
+    },
+    "twisting_vines": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Thin vine growth"
+    },
+    "twisting_vines_plant": {
+      "confidence": 0.9,
+      "profile": "plant_flesh",
+      "reason": "Dense vine stem tissue"
+    },
+    "vault_bottom": {
+      "confidence": 0.9,
+      "profile": "generic_decor",
+      "reason": "Decorative machine block surface"
+    },
+    "vault_bottom_ominous": {
+      "confidence": 0.9,
+      "profile": "generic_decor",
+      "reason": "Decorative machine block surface"
+    },
+    "vault_front_ejecting": {
+      "confidence": 0.9,
+      "profile": "emitter_glow",
+      "reason": "Active machine with glowing core"
+    },
+    "vault_front_ejecting_ominous": {
+      "confidence": 0.9,
+      "profile": "emitter_glow",
+      "reason": "Active machine with glowing core"
+    },
+    "vault_front_off": {
+      "confidence": 0.9,
+      "profile": "generic_decor",
+      "reason": "Decorative machine block surface"
+    },
+    "vault_front_off_ominous": {
+      "confidence": 0.9,
+      "profile": "generic_decor",
+      "reason": "Decorative machine block surface"
+    },
+    "vault_front_on": {
+      "confidence": 0.9,
+      "profile": "emitter_glow",
+      "reason": "Active machine with glowing core"
+    },
+    "vault_front_on_ominous": {
+      "confidence": 0.9,
+      "profile": "emitter_glow",
+      "reason": "Active machine with glowing core"
+    },
+    "vault_side_off": {
+      "confidence": 0.9,
+      "profile": "generic_decor",
+      "reason": "Decorative machine block surface"
+    },
+    "vault_side_off_ominous": {
+      "confidence": 0.9,
+      "profile": "generic_decor",
+      "reason": "Decorative machine block surface"
+    },
+    "vault_side_on": {
+      "confidence": 0.9,
+      "profile": "emitter_glow",
+      "reason": "Active machine with glowing core"
+    },
+    "vault_side_on_ominous": {
+      "confidence": 0.9,
+      "profile": "emitter_glow",
+      "reason": "Active machine with glowing core"
+    },
+    "vault_top": {
+      "confidence": 0.9,
+      "profile": "generic_decor",
+      "reason": "Decorative machine block surface"
+    },
+    "vault_top_ejecting": {
+      "confidence": 0.9,
+      "profile": "generic_decor",
+      "reason": "Lead review override: Vault top ejecting face is a dim blue-grey ring with no bright core (max V 0.60, zero pixels above 0.75); non-emissive generic_decor removes spurious relative-brightness emission."
+    },
+    "vault_top_ejecting_ominous": {
+      "confidence": 0.9,
+      "profile": "generic_decor",
+      "reason": "Lead review override: Ominous vault top ejecting face is dim (max V 0.44; 31 emitting pixels below V 0.40); non-emissive generic_decor removes relative-noise emission."
+    },
+    "vault_top_ominous": {
+      "confidence": 0.9,
+      "profile": "generic_decor",
+      "reason": "Decorative machine block surface"
+    },
+    "verdant_froglight_side": {
+      "confidence": 1.0,
+      "profile": "emitter_bright",
+      "reason": "Intrinsically luminous block"
+    },
+    "verdant_froglight_top": {
+      "confidence": 1.0,
+      "profile": "emitter_bright",
+      "reason": "Intrinsically luminous block"
+    },
+    "vine": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Thin plant growth"
+    },
+    "warped_door_bottom": {
+      "confidence": 1.0,
+      "profile": "wood_planks",
+      "reason": "Worked wood surface"
+    },
+    "warped_door_top": {
+      "confidence": 1.0,
+      "profile": "wood_planks",
+      "reason": "Worked wood surface"
+    },
+    "warped_fungus": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Small fungus plant"
+    },
+    "warped_hanging_sign": {
+      "confidence": 1.0,
+      "profile": "wood_planks",
+      "reason": "Worked wood surface"
+    },
+    "warped_nylium": {
+      "confidence": 1.0,
+      "profile": "soil",
+      "reason": "Nether soil surface"
+    },
+    "warped_nylium_side": {
+      "confidence": 1.0,
+      "profile": "soil",
+      "reason": "Nether soil surface"
+    },
+    "warped_planks": {
+      "confidence": 1.0,
+      "profile": "wood_planks",
+      "reason": "Worked wood surface"
+    },
+    "warped_roots": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Thin plant growth"
+    },
+    "warped_roots_pot": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Thin plant growth"
+    },
+    "warped_shelf": {
+      "confidence": 1.0,
+      "profile": "wood_planks",
+      "reason": "Worked wood surface"
+    },
+    "warped_sign": {
+      "confidence": 1.0,
+      "profile": "wood_planks",
+      "reason": "Worked wood surface"
+    },
+    "warped_stem": {
+      "confidence": 1.0,
+      "profile": "wood_bark",
+      "reason": "Fibrous stem bark"
+    },
+    "warped_stem_top": {
+      "confidence": 1.0,
+      "profile": "wood_bark",
+      "reason": "Fibrous stem top"
+    },
+    "warped_trapdoor": {
+      "confidence": 1.0,
+      "profile": "wood_planks",
+      "reason": "Worked wood surface"
+    },
+    "warped_wart_block": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Dense plant growth"
+    },
+    "water_flow": {
+      "confidence": 1.0,
+      "profile": "water",
+      "reason": "Water fluid surface"
+    },
+    "water_overlay": {
+      "confidence": 1.0,
+      "profile": "water",
+      "reason": "Water fluid surface"
+    },
+    "water_still": {
+      "confidence": 1.0,
+      "profile": "water",
+      "reason": "Water fluid surface"
+    },
+    "weathered_chiseled_copper": {
+      "confidence": 1.0,
+      "profile": "metal_copper",
+      "reason": "Copper family surface"
+    },
+    "weathered_copper": {
+      "confidence": 1.0,
+      "profile": "metal_copper",
+      "reason": "Copper family surface"
+    },
+    "weathered_copper_bars": {
+      "confidence": 1.0,
+      "profile": "metal_copper",
+      "reason": "Copper family surface"
+    },
+    "weathered_copper_bulb": {
+      "confidence": 1.0,
+      "profile": "metal_copper",
+      "reason": "Copper family surface"
+    },
+    "weathered_copper_bulb_lit": {
+      "confidence": 1.0,
+      "profile": "metal_copper_lit",
+      "reason": "Lit copper bulb surface"
+    },
+    "weathered_copper_bulb_lit_powered": {
+      "confidence": 1.0,
+      "profile": "metal_copper_lit",
+      "reason": "Lit copper bulb surface"
+    },
+    "weathered_copper_bulb_powered": {
+      "confidence": 1.0,
+      "profile": "metal_copper",
+      "reason": "Copper family surface"
+    },
+    "weathered_copper_chain": {
+      "confidence": 1.0,
+      "profile": "metal_copper",
+      "reason": "Copper family surface"
+    },
+    "weathered_copper_door_bottom": {
+      "confidence": 1.0,
+      "profile": "metal_copper",
+      "reason": "Copper family surface"
+    },
+    "weathered_copper_door_top": {
+      "confidence": 1.0,
+      "profile": "metal_copper",
+      "reason": "Copper family surface"
+    },
+    "weathered_copper_grate": {
+      "confidence": 1.0,
+      "profile": "metal_copper",
+      "reason": "Copper family surface"
+    },
+    "weathered_copper_lantern": {
+      "confidence": 1.0,
+      "profile": "metal_copper_lit",
+      "reason": "Lead review override: Weathered lit copper lantern: patina-dominant copper surface plus warm emissive core."
+    },
+    "weathered_copper_trapdoor": {
+      "confidence": 1.0,
+      "profile": "metal_copper",
+      "reason": "Copper family surface"
+    },
+    "weathered_cut_copper": {
+      "confidence": 1.0,
+      "profile": "metal_copper",
+      "reason": "Copper family surface"
+    },
+    "weathered_lightning_rod": {
+      "confidence": 1.0,
+      "profile": "metal_copper",
+      "reason": "Copper family surface"
+    },
+    "weeping_vines": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Thin vine growth"
+    },
+    "weeping_vines_plant": {
+      "confidence": 0.9,
+      "profile": "plant_flesh",
+      "reason": "Dense vine stem tissue"
+    },
+    "wet_sponge": {
+      "confidence": 1.0,
+      "profile": "porous",
+      "reason": "Porous absorbent material"
+    },
+    "wheat_stage0": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Thin crop growth"
+    },
+    "wheat_stage1": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Thin crop growth"
+    },
+    "wheat_stage2": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Thin crop growth"
+    },
+    "wheat_stage3": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Thin crop growth"
+    },
+    "wheat_stage4": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Thin crop growth"
+    },
+    "wheat_stage5": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Thin crop growth"
+    },
+    "wheat_stage6": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Thin crop growth"
+    },
+    "wheat_stage7": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Thin crop growth"
+    },
+    "white_bed_foot_east": {
+      "confidence": 1.0,
+      "profile": "fabric",
+      "reason": "Woven cloth surface"
+    },
+    "white_bed_foot_south": {
+      "confidence": 1.0,
+      "profile": "fabric",
+      "reason": "Woven cloth surface"
+    },
+    "white_bed_foot_up": {
+      "confidence": 1.0,
+      "profile": "fabric",
+      "reason": "Woven cloth surface"
+    },
+    "white_bed_foot_west": {
+      "confidence": 1.0,
+      "profile": "fabric",
+      "reason": "Woven cloth surface"
+    },
+    "white_bed_head_east": {
+      "confidence": 1.0,
+      "profile": "fabric",
+      "reason": "Woven cloth surface"
+    },
+    "white_bed_head_up": {
+      "confidence": 1.0,
+      "profile": "fabric",
+      "reason": "Woven cloth surface"
+    },
+    "white_bed_head_west": {
+      "confidence": 1.0,
+      "profile": "fabric",
+      "reason": "Woven cloth surface"
+    },
+    "white_candle": {
+      "confidence": 1.0,
+      "profile": "wax_slime",
+      "reason": "Wax surface"
+    },
+    "white_candle_lit": {
+      "confidence": 1.0,
+      "profile": "emitter_warm",
+      "reason": "Lead review override: Lit candle: the whole small wax body glows softly and uniformly; emitter_warm avoids bright-mask overcoverage of pale wax while unlit candles stay wax_slime."
+    },
+    "white_concrete": {
+      "confidence": 1.0,
+      "profile": "concrete",
+      "reason": "Smooth concrete surface"
+    },
+    "white_concrete_powder": {
+      "confidence": 1.0,
+      "profile": "stone_granular",
+      "reason": "Granular powder surface"
+    },
+    "white_glazed_terracotta": {
+      "confidence": 1.0,
+      "profile": "terracotta",
+      "reason": "Glazed ceramic surface"
+    },
+    "white_shulker_box": {
+      "confidence": 0.9,
+      "profile": "generic_decor",
+      "reason": "Manufactured decorative block"
+    },
+    "white_stained_glass": {
+      "confidence": 1.0,
+      "profile": "glass",
+      "reason": "Stained glass surface"
+    },
+    "white_stained_glass_pane_top": {
+      "confidence": 1.0,
+      "profile": "glass",
+      "reason": "Glass surface"
+    },
+    "white_terracotta": {
+      "confidence": 1.0,
+      "profile": "terracotta",
+      "reason": "Ceramic clay surface"
+    },
+    "white_tulip": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Thin plant surface"
+    },
+    "white_wool": {
+      "confidence": 1.0,
+      "profile": "fabric",
+      "reason": "Woven cloth surface"
+    },
+    "wildflowers": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Thin plant surface"
+    },
+    "wildflowers_stem": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Thin plant surface"
+    },
+    "wither_rose": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Thin plant surface"
+    },
+    "yellow_bed_foot_east": {
+      "confidence": 1.0,
+      "profile": "fabric",
+      "reason": "Woven cloth surface"
+    },
+    "yellow_bed_foot_south": {
+      "confidence": 1.0,
+      "profile": "fabric",
+      "reason": "Woven cloth surface"
+    },
+    "yellow_bed_foot_up": {
+      "confidence": 1.0,
+      "profile": "fabric",
+      "reason": "Woven cloth surface"
+    },
+    "yellow_bed_foot_west": {
+      "confidence": 1.0,
+      "profile": "fabric",
+      "reason": "Woven cloth surface"
+    },
+    "yellow_bed_head_east": {
+      "confidence": 1.0,
+      "profile": "fabric",
+      "reason": "Woven cloth surface"
+    },
+    "yellow_bed_head_up": {
+      "confidence": 1.0,
+      "profile": "fabric",
+      "reason": "Woven cloth surface"
+    },
+    "yellow_bed_head_west": {
+      "confidence": 1.0,
+      "profile": "fabric",
+      "reason": "Woven cloth surface"
+    },
+    "yellow_candle": {
+      "confidence": 1.0,
+      "profile": "wax_slime",
+      "reason": "Wax surface"
+    },
+    "yellow_candle_lit": {
+      "confidence": 1.0,
+      "profile": "emitter_warm",
+      "reason": "Lead review override: Lit candle: the whole small wax body glows softly and uniformly; emitter_warm avoids bright-mask overcoverage of pale wax while unlit candles stay wax_slime."
+    },
+    "yellow_concrete": {
+      "confidence": 1.0,
+      "profile": "concrete",
+      "reason": "Smooth concrete surface"
+    },
+    "yellow_concrete_powder": {
+      "confidence": 1.0,
+      "profile": "stone_granular",
+      "reason": "Granular powder surface"
+    },
+    "yellow_glazed_terracotta": {
+      "confidence": 1.0,
+      "profile": "terracotta",
+      "reason": "Glazed ceramic surface"
+    },
+    "yellow_poplar_leaves": {
+      "confidence": 1.0,
+      "profile": "foliage",
+      "reason": "Thin plant surface"
+    },
+    "yellow_shulker_box": {
+      "confidence": 0.9,
+      "profile": "generic_decor",
+      "reason": "Manufactured decorative block"
+    },
+    "yellow_stained_glass": {
+      "confidence": 1.0,
+      "profile": "glass",
+      "reason": "Stained glass surface"
+    },
+    "yellow_stained_glass_pane_top": {
+      "confidence": 1.0,
+      "profile": "glass",
+      "reason": "Glass surface"
+    },
+    "yellow_terracotta": {
+      "confidence": 1.0,
+      "profile": "terracotta",
+      "reason": "Terracotta is a ceramic clay material."
+    },
+    "yellow_wool": {
+      "confidence": 1.0,
+      "profile": "fabric",
+      "reason": "Wool is a woven fibrous fabric material."
+    }
+  },
+  "usage": {
+    "completion_tokens": 49284,
+    "prompt_tokens": 47988,
+    "requests": 12,
+    "total_tokens": 97272
+  }
+}

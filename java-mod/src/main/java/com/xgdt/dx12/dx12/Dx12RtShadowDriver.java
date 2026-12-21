@@ -610,8 +610,8 @@ public final class Dx12RtShadowDriver {
     private boolean reflectionStatsDumped;
     /** One-shot diagnostic: camera basis written for the reflection raygen. */
     private boolean basisLogged;
-    /** One-shot guard: the block material table is uploaded once per session. */
-    private boolean materialsPushed;
+    /** ResourceManager identity used to invalidate/requeue the block material table on reload. */
+    private Object materialsResourceManager;
     /** One-shot verification: read the section material grid under the camera. */
     private boolean materialProbe;
     private boolean fovLogged;
@@ -955,6 +955,24 @@ public final class Dx12RtShadowDriver {
         System.err.flush();
     }
 
+    /**
+     * Detect a ResourceManager identity change on the render thread, invalidate the material
+     * caches and upload state together, then let the library schedule its daemon upload when a
+     * consuming feature is enabled. The library owns the one-shot, cooldown and single-flight
+     * state; this driver keeps no upload latch of its own.
+     */
+    private void syncMaterialTable(Minecraft minecraft, boolean wanted) {
+        final Object resourceManager = minecraft == null ? null : minecraft.getResourceManager();
+        if (BlockMaterialLibrary.resourceManagerChanged(this.materialsResourceManager,
+                resourceManager)) {
+            this.materialsResourceManager = resourceManager;
+            BlockMaterialLibrary.invalidate();
+        }
+        if (wanted && resourceManager != null) {
+            BlockMaterialLibrary.requestPush();
+        }
+    }
+
     private void execute(long ctx, Minecraft minecraft, Dx12GpuTexture color,
                          Dx12GpuTexture depth, int colorWidth, int colorHeight) {
         // rt_lighting is live-tunable (bench A/B rows and the properties poller);
@@ -967,17 +985,12 @@ public final class Dx12RtShadowDriver {
         // upload layer-2 sections when either rtx_reflections or rt_path_trace is enabled.
         Dx12RtScene.setWaterSceneEnabled(
             Dx12Config.getInstance().getRtxReflections() == 1 || pathTraceOn);
-        // LabPBR phase 1b foundation: upload the block material table once per session
-        // (background thread: one directory scan + one decode per block).
-        if (!this.materialsPushed
-                && (Dx12Config.getInstance().getRtLighting() == 1
-                    || Dx12Config.getInstance().getRtxLights() == 1
-                    || pathTraceOn)) {
-            this.materialsPushed = true;
-            Thread t = new Thread(BlockMaterialLibrary::pushToNative, "dx12-block-materials");
-            t.setDaemon(true);
-            t.start();
-        }
+        // LabPBR phase 1b foundation: detect a resource reload and let the library schedule
+        // its single-flight background upload (one-shot on success, cooldown on failure).
+        syncMaterialTable(minecraft, BlockMaterialLibrary.materialsWanted(
+            Dx12Config.getInstance().getRtxLights(),
+            Dx12Config.getInstance().getRtLighting(),
+            Dx12Config.getInstance().getRtPathTrace()));
         // 1) 本帧的 BLAS/TLAS（BuildRaytracingAccelerationStructure 不能录在 render pass 内）。
         if (!Dx12Native.dx12RtBuildScene(ctx)) {
             this.dispatchFail++;

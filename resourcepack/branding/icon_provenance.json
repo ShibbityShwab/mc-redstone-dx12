@@ -1,0 +1,20 @@
+{
+  "asset": "pack.png",
+  "generated_at": "2026-12-21T10:03:22Z",
+  "generator": "Gemini image generation (Google Generative Language API)",
+  "model": "gemini-3.1-flash-image",
+  "output_dimensions": [
+    256,
+    256
+  ],
+  "output_sha256": "717aac2a391c6a5ca28e80c33413a52aa07e4f1bd2e0bd9b30cfd013e36c5d02",
+  "postprocessing": "Border-connected white generation corners replaced with sampled dark background, resized with Lanczos, encoded PNG.",
+  "prompt": "Original square app icon for a premium Minecraft renderer resource pack called Redstone PBR: bold isometric cube of dark polished deepslate with beveled stone facets, glowing crimson-red redstone veins, cool teal rim light and warm red bounce light, tactile PBR depth, centered, readable at 64px, clean dark background, no text/logos, original artwork only.",
+  "raw_source_dimensions": [
+    1024,
+    1024
+  ],
+  "raw_source_sha256": "b232aaf0b2c214bf842070fa9d9a7997bb1190825a2033f28917704831e610bd",
+  "schema": 1,
+  "use": "New pack branding icon only; no vanilla texture was altered or generated."
+}

@@ -28,6 +28,7 @@ bench/*.lock
 
 # Agent swarm worktrees and local scratch
 .agents/
+temp/
 .eval/
 
 # Local environment

@@ -1022,9 +1022,33 @@ struct LabPbrTexel
     float metalness;
     float emissive;
     float porosity;
+    float sss;
     float3 normalTS;
     float ao;
+    float height;
 };
+
+// Conservative RedstonePBR 1.1.0 shading inputs decoded from the LabPBR sidecars. The neutral
+// defaults (AO=1, SSS=0, porosity=0, height=1) keep absent/unbound sidecars bit-equivalent to the
+// block-average path. `ao` is cavity AO with at most a 10% height-gated recovery, never a global
+// darkening.
+struct LabPbrExtras
+{
+    float ao;
+    float sss;
+    float porosity;
+    float height;
+};
+
+LabPbrExtras DefaultLabPbrExtras()
+{
+    LabPbrExtras extras;
+    extras.ao = 1.0;
+    extras.sss = 0.0;
+    extras.porosity = 0.0;
+    extras.height = 1.0;
+    return extras;
+}
 
 LabPbrTexel SampleLabPbrSidecars(HitAttributesSample attributes, float atlasFootprint)
 {
@@ -1036,8 +1060,10 @@ LabPbrTexel SampleLabPbrSidecars(HitAttributesSample attributes, float atlasFoot
     result.metalness = 0.0;
     result.emissive = 0.0;
     result.porosity = 0.0;
+    result.sss = 0.0;
     result.normalTS = float3(0.0, 0.0, 1.0);
     result.ao = 1.0;
+    result.height = 1.0;
     if (!attributes.valid) return result;
 
     if ((LabPbrAtlasFlags.x & 1u) != 0u)
@@ -1075,8 +1101,18 @@ LabPbrTexel SampleLabPbrSidecars(HitAttributesSample attributes, float atlasFoot
                 if (emissiveValid) rawEmissive = e.r;
             }
             result.emissive = (rawEmissive >= 0.9995) ? 0.0 : saturate(rawEmissive);
-            // B: 0..64/255 porosity, 65..255/255 subsurface scattering (carried, not yet shaded).
-            result.porosity = (s.b <= (64.0 / 255.0)) ? saturate(s.b * (255.0 / 64.0)) : 0.0;
+            // B: 0..64/255 porosity, 65..255/255 subsurface scattering. The two ranges are
+            // mutually exclusive; channel bytes are linear LabPBR data.
+            if (s.b <= (64.0 / 255.0))
+            {
+                result.porosity = saturate(s.b * (255.0 / 64.0));
+                result.sss = 0.0;
+            }
+            else
+            {
+                result.porosity = 0.0;
+                result.sss = saturate((s.b * 255.0 - 65.0) / 190.0);
+            }
             result.validSpecular = true;
         }
     }
@@ -1098,6 +1134,7 @@ LabPbrTexel SampleLabPbrSidecars(HitAttributesSample attributes, float atlasFoot
             const float z = sqrt(saturate(1.0 - dot(xy, xy)));
             result.normalTS = float3(xy, z);
             result.ao = saturate(n.b);
+            result.height = saturate(n.a);
             result.validNormal = true;
         }
     }
@@ -1147,13 +1184,25 @@ void LabPbrFaceUVTangentBasis(float3 N, out float3 T, out float3 B)
 
 void ApplyLabPbrTextures(HitAttributesSample attributes, float atlasFootprint, inout float3 N,
                          inout float3 albedo, inout float roughness, inout float3 f0,
-                         inout float3 emission)
+                         inout float3 emission, out LabPbrExtras extras)
 {
     const LabPbrTexel texel = SampleLabPbrSidecars(attributes, atlasFootprint);
+    // Material AO is the `_n.B` cavity term with a bounded height-gated recovery: high points
+    // recover up to 10% of existing cavity darkening (`_n.A`), and `ao == 1` stays exactly 1 for
+    // every height. Without a valid `_n` sample the neutral default stays exactly 1.0.
+    extras.ao = texel.validNormal
+        ? saturate(texel.ao + 0.10 * texel.height * (1.0 - texel.ao))
+        : 1.0;
+    extras.sss = texel.sss;
+    extras.porosity = texel.porosity;
+    extras.height = texel.height;
     const float3 baseAlbedo = albedo;
     if (texel.validSpecular)
     {
         roughness = clamp(texel.roughness, max(SurfaceParams.y, 0.0), 1.0);
+        // RedstonePBR 1.1.0: porosity nudges roughness upward, bounded by saturate and exactly a
+        // no-op when porosity is zero (the default for absent/unbound `_s` sidecars).
+        roughness = saturate(roughness + 0.08 * texel.porosity * (1.0 - roughness));
         if (texel.metalness > 0.5)
         {
             f0 = saturate(baseAlbedo);
@@ -1352,16 +1401,17 @@ void ResolveProxySurface(HitAttributesSample attributes, out float3 albedo, out 
 // normal-map perturbation of N.
 void ResolveHitSurface(float3 P, uint instancePlusOne, HitAttributesSample attributes,
                        float footprint, inout float3 N, out float3 albedo, out float roughness,
-                       out float3 f0, out float3 emission)
+                       out float3 f0, out float3 emission, out LabPbrExtras extras)
 {
     if (attributes.proxy)
     {
         ResolveProxySurface(attributes, albedo, roughness, f0, emission);
+        extras = DefaultLabPbrExtras();
         return;
     }
     LoadMaterial(P, instancePlusOne, albedo, roughness, f0, emission);
     ResolveAtlasAlbedo(attributes, footprint, albedo);
-    ApplyLabPbrTextures(attributes, footprint, N, albedo, roughness, f0, emission);
+    ApplyLabPbrTextures(attributes, footprint, N, albedo, roughness, f0, emission, extras);
 }
 
 // Material type for the path-primary RR guide. Proxies stay opaque; terrain uses the LabPBR
@@ -1807,6 +1857,15 @@ bool SampleGgxHalfVector(float3 N, float roughness, float u1, float u2, out floa
     return cosTheta > 0.0;
 }
 
+// RedstonePBR 1.1.0: bounded LabPBR subsurface-scattering wrap for the sun's direct diffuse
+// lobe only. `ndotl` is the raw dot(N, L); sss == 0 reduces exactly to saturate(ndotl), and
+// the result stays in [0, 1]. Specular lobes keep the plain cosine.
+float SubsurfaceWrappedNdotL(float ndotl, float sss)
+{
+    const float wrap = 0.10 * saturate(sss);
+    return saturate((ndotl + wrap) / (1.0 + wrap));
+}
+
 // ---------------------------------------------------------------------------
 // Direct lighting: next-event estimation at sampled sun direction + block lights
 // ---------------------------------------------------------------------------
@@ -1888,8 +1947,8 @@ float3 LocalBlockLight(float3 P, float3 N, float atlasFootprintHint, inout uint 
 }
 
 void AddDirect(float3 P, float3 N, float3 V, float3 albedo, float roughness,
-               float3 f0, bool includeLocal, float atlasFootprintHint, inout uint rng,
-               out float3 dDiffuse, out float3 dSpecular)
+               float3 f0, float ao, float sss, bool includeLocal, float atlasFootprintHint,
+               inout uint rng, out float3 dDiffuse, out float3 dSpecular)
 {
     dDiffuse = float3(0.0, 0.0, 0.0);
     dSpecular = float3(0.0, 0.0, 0.0);
@@ -1908,14 +1967,16 @@ void AddDirect(float3 P, float3 N, float3 V, float3 albedo, float roughness,
     const float sunU1 = Rand(rng);
     const float sunU2 = Rand(rng);
     const float3 L = SampleSunDirection(S, cosMax, sunU1, sunU2);
-    const float ndl = saturate(dot(N, L));
-    if (ndl > 0.0)
+    const float rawNdotL = dot(N, L);
+    const float ndl = saturate(rawNdotL);
+    const float ndlDiffuse = SubsurfaceWrappedNdotL(rawNdotL, sss);
+    if (ndl > 0.0 || ndlDiffuse > 0.0)
     {
         const float3 shadowOrigin = P + N * RT_PATH_SHADOW_BIAS;
         if (TraceShadow(shadowOrigin, L,
                         max(PathParams.y, RT_PATH_TMAX_DEFAULT), atlasFootprintHint))
         {
-            dDiffuse += albedo * (1.0 / RT_PATH_PI) * sunIrradiance * ndl;
+            dDiffuse += albedo * (1.0 / RT_PATH_PI) * sunIrradiance * ndlDiffuse;
             const float spec = DirectSpecular(N, V, L, roughness, f0.x);
             dSpecular += sunIrradiance * ndl * spec;
         }
@@ -1923,7 +1984,9 @@ void AddDirect(float3 P, float3 N, float3 V, float3 albedo, float roughness,
     if (includeLocal)
     {
         const float3 local = LocalBlockLight(P, N, atlasFootprintHint, rng);
-        dDiffuse += albedo * (1.0 / RT_PATH_PI) * local;
+        // Material AO attenuates local block-light diffuse only; direct sun and emission are
+        // intentionally left unattenuated.
+        dDiffuse += albedo * (1.0 / RT_PATH_PI) * local * saturate(ao);
     }
 }
 
@@ -1931,9 +1994,9 @@ void AddDirect(float3 P, float3 N, float3 V, float3 albedo, float roughness,
 // Direct diffuse = irradiance/pi (no diffuse albedo). Direct specular = GGX lobe without F0.
 // The first-bounce guide removed here (albedo, f0.x) is packed into the direct alpha side
 // channel by EncodePrimaryGuide and re-applied after RR in Dx12PathTracePass.COMPOSITE_PS.
-void AddDirectPrimary(float3 P, float3 N, float3 V, float roughness, bool includeLocal,
-                      float atlasFootprintHint, inout uint rng, out float3 dDiffuse,
-                      out float3 dSpecular)
+void AddDirectPrimary(float3 P, float3 N, float3 V, float roughness, float ao, float sss,
+                      bool includeLocal, float atlasFootprintHint, inout uint rng,
+                      out float3 dDiffuse, out float3 dSpecular)
 {
     dDiffuse = float3(0.0, 0.0, 0.0);
     dSpecular = float3(0.0, 0.0, 0.0);
@@ -1943,21 +2006,23 @@ void AddDirectPrimary(float3 P, float3 N, float3 V, float roughness, bool includ
     const float sunU1 = Rand(rng);
     const float sunU2 = Rand(rng);
     const float3 L = SampleSunDirection(S, cosMax, sunU1, sunU2);
-    const float ndl = saturate(dot(N, L));
-    if (ndl > 0.0)
+    const float rawNdotL = dot(N, L);
+    const float ndl = saturate(rawNdotL);
+    const float ndlDiffuse = SubsurfaceWrappedNdotL(rawNdotL, sss);
+    if (ndl > 0.0 || ndlDiffuse > 0.0)
     {
         const float3 shadowOrigin = P + N * RT_PATH_SHADOW_BIAS;
         if (TraceShadow(shadowOrigin, L,
                         max(PathParams.y, RT_PATH_TMAX_DEFAULT), atlasFootprintHint))
         {
-            dDiffuse += (1.0 / RT_PATH_PI) * sunIrradiance * ndl;
+            dDiffuse += (1.0 / RT_PATH_PI) * sunIrradiance * ndlDiffuse;
             dSpecular += sunIrradiance * ndl * DirectSpecularWithoutF0(N, V, L, roughness);
         }
     }
     if (includeLocal)
     {
         const float3 local = LocalBlockLight(P, N, atlasFootprintHint, rng);
-        dDiffuse += (1.0 / RT_PATH_PI) * local;
+        dDiffuse += (1.0 / RT_PATH_PI) * local * saturate(ao);
     }
 }
 
@@ -2091,11 +2156,14 @@ float3 TraceOpaqueSecondaryRadiance(float3 origin, float3 direction, float tmin,
     float roughness;
     float3 f0;
     float3 emission;
+    LabPbrExtras extras;
     const float footprint = originFootprint + hit.t * AtlasCameraPixelAngle();
-    ResolveHitSurface(H, hit.instance, attributes, footprint, N, albedo, roughness, f0, emission);
+    ResolveHitSurface(H, hit.instance, attributes, footprint, N, albedo, roughness, f0,
+                      emission, extras);
     float3 dd;
     float3 ds;
-    AddDirect(H, N, -direction, albedo, roughness, f0, true, footprint, rng, dd, ds);
+    AddDirect(H, N, -direction, albedo, roughness, f0, extras.ao, extras.sss, true, footprint,
+              rng, dd, ds);
     return dd + ds + emission;
 }
 
@@ -2321,6 +2389,7 @@ void PathTraceRayGen()
     float roughness;
     float3 f0;
     float3 emission;
+    LabPbrExtras primaryExtras;
     float3 directDiffuse = float3(0.0, 0.0, 0.0);
     float3 directSpecular = float3(0.0, 0.0, 0.0);
     // Primary baked brightness/light-map attenuation (1.0 when attributes are absent).
@@ -2418,11 +2487,12 @@ void PathTraceRayGen()
                     reflectionAttributes, Pr, R, BlockFaceNormal(Pr, R));
                 float3 albR, f0R, emR;
                 float roughR;
+                LabPbrExtras extrasR;
                 const float reflectionFootprint = surfaceFootprint + rp.t * pixelAngle;
                 ResolveHitSurface(Pr, rp.instance, reflectionAttributes, reflectionFootprint, Nr,
-                                  albR, roughR, f0R, emR);
+                                  albR, roughR, f0R, emR, extrasR);
                 float3 ddR, dsR;
-                AddDirect(Pr, Nr, -R, albR, roughR, f0R, true,
+                AddDirect(Pr, Nr, -R, albR, roughR, f0R, extrasR.ao, extrasR.sss, true,
                           reflectionFootprint, rng, ddR, dsR);
                 radiance = ddR + dsR + emR;
             }
@@ -2531,12 +2601,14 @@ void PathTraceRayGen()
                         transmissionAttributes, Pt, exitDirection, BlockFaceNormal(Pt, exitDirection));
                     float3 albT, f0T, emT;
                     float roughT;
+                    LabPbrExtras extrasT;
                     const float transmissionFootprint = surfaceFootprint + tp.t * pixelAngle;
                     ResolveHitSurface(Pt, tp.instance, transmissionAttributes,
-                                      transmissionFootprint, Nt, albT, roughT, f0T, emT);
+                                      transmissionFootprint, Nt, albT, roughT, f0T, emT,
+                                      extrasT);
                     float3 ddT, dsT;
-                    AddDirect(Pt, Nt, -exitDirection, albT, roughT, f0T, true,
-                              transmissionFootprint, rng, ddT, dsT);
+                    AddDirect(Pt, Nt, -exitDirection, albT, roughT, f0T, extrasT.ao, extrasT.sss,
+                              true, transmissionFootprint, rng, ddT, dsT);
                     radiance = ddT + dsT + emT;
                 }
                 else
@@ -2594,7 +2666,7 @@ void PathTraceRayGen()
         N = ResolveHitNormal(primaryAttributes, P, primary, BlockFaceNormal(P, primary));
         surfaceFootprint = AtlasPrimaryFootprint(primary, N, primaryT);
         ResolveHitSurface(P, primaryInstance, primaryAttributes, surfaceFootprint, N, albedo,
-                          roughness, f0, emission);
+                          roughness, f0, emission, primaryExtras);
         // Opt-in raw `_s` probe: replace the opaque primary hit's emission RGB with the exact
         // raw sidecar sample (or one of its channels) for the `DX12_PT_EMISSION_DEBUG` view.
         // Off by default; proxies/unbound sidecars produce black. The covered-hit alpha written
@@ -2654,14 +2726,19 @@ void PathTraceRayGen()
     }
     else
     {
-        AddDirectPrimary(P, N, -primary, roughness, true, surfaceFootprint, rng,
-                         directDiffuse, directSpecular);
+        AddDirectPrimary(P, N, -primary, roughness, primaryExtras.ao, primaryExtras.sss, true,
+                         surfaceFootprint, rng, directDiffuse, directSpecular);
         directDiffuse *= primaryAttenuation;
         directSpecular *= primaryAttenuation;
     }
 
     float3 indirectDiffuse = float3(0.0, 0.0, 0.0);
     float3 indirectSpecular = float3(0.0, 0.0, 0.0);
+    // Material AO is a diffuse-visibility approximation: it must not dim primary indirect
+    // specular/reflection/transmission throughput. The primary diffuse indirect lobe is
+    // attenuated once after the path loop; continuation vertices apply their own AO/SSS
+    // through ResolveHitSurface and AddDirect.
+    const float primaryAO = primaryExtras.ao;
     float3 throughput = float3(1.0, 1.0, 1.0);
     float3 V = -primary;
     bool specularOnly = useWater;
@@ -2774,17 +2851,23 @@ void PathTraceRayGen()
             next.instance, next.primitive_index, next.barycentrics, false);
         N = ResolveHitNormal(bounceAttributes, P, L, BlockFaceNormal(P, L));
         float3 bounceEmission;
+        LabPbrExtras bounceExtras;
         surfaceFootprint += next.t * pixelAngle;
         ResolveHitSurface(P, next.instance, bounceAttributes, surfaceFootprint, N, albedo,
-                          roughness, f0, bounceEmission);
+                          roughness, f0, bounceEmission, bounceExtras);
         specularOnly = false;
         float3 dd, ds;
-        AddDirect(P, N, V, albedo, roughness, f0, true, surfaceFootprint, rng, dd, ds);
+        AddDirect(P, N, V, albedo, roughness, f0, bounceExtras.ao, bounceExtras.sss, true,
+                  surfaceFootprint, rng, dd, ds);
         const float3 radiance = throughput * (dd + ds + bounceEmission);
         if (firstLobe == 0) indirectDiffuse += radiance;
         else indirectSpecular += radiance;
     }
 
+    // AO attenuates only the primary diffuse indirect lobe (the bucket owned by a diffuse first
+    // scattering lobe). Indirect specular/reflections and water/glass transmission keep their
+    // throughput; secondary hit local block light already applied its own AO in AddDirect.
+    indirectDiffuse *= primaryAO;
     const float firefly = max(PathParams.z, 1.0);
     directDiffuse = min(max(directDiffuse, 0.0), float3(firefly, firefly, firefly));
     indirectDiffuse = min(max(indirectDiffuse, 0.0), float3(firefly, firefly, firefly));
