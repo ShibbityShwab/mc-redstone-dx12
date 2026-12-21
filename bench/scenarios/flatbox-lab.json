@@ -1,0 +1,96 @@
+{
+  "_comment": "Controlled flat-colour lab for temporal overlay debugging: at the safe arena (>=256 blocks from benchmark poses), clears a volume, lays a flat white-concrete floor and builds a single-pattern-free white-concrete wall ahead of the camera; views flat surfaces at several rotations and slow/fast camera motion.",
+  "profile": {
+    "render_scale": 100,
+    "hud_native": 1,
+    "upscale_mode": 0,
+    "upscale_sharpness": 100,
+    "amd_fg": 1,
+    "fg_interp_gate_px": 32,
+    "rt_shadows": 1,
+    "rt_samples": 8,
+    "rt_sun_angle": 0.267,
+    "rt_shadow_strength": 100,
+    "rt_denoise": 1,
+    "rt_hand_denoise": 1,
+    "rt_hand_denoise_strength": 100,
+    "rt_nrc": 1,
+    "nrc_res_div": 1,
+    "nrc_gain": 100,
+    "rt_path_trace": 1,
+    "rtx_lights": 1,
+    "rtx_sky": 1,
+    "rtx_reflections": 1
+  },
+  "scenarios": [
+    {
+      "id": "flatbox-static-yaw0",
+      "time": 6000,
+      "pose": [2000.5, 100.62, 1999.0, 0.0, 0.0],
+      "samples": 1,
+      "warmup": 180,
+      "settle": "built",
+      "capture": true,
+      "commands": [
+        "gamerule doMobSpawning false",
+        "gamerule doDaylightCycle false",
+        "gamerule doWeatherCycle false",
+        "gamerule keepInventory true",
+        "gamerule fallDamage false",
+        "difficulty peaceful",
+        "weather clear",
+        "forceload add 1990 1990 2010 2010",
+        "fill 1990 97 1990 2010 120 2010 minecraft:air",
+        "fill 1990 97 1990 2010 97 2010 minecraft:white_concrete",
+        "fill 1994 98 2005 2006 107 2006 minecraft:white_concrete",
+        "effect give @s minecraft:resistance 999999 4 true",
+        "kill @e[type=!minecraft:player,distance=..64]",
+        "time set 6000"
+      ]
+    },
+    {
+      "id": "flatbox-static-yaw28",
+      "time": 6000,
+      "pose": [2000.5, 100.62, 1999.0, 28.0, 0.0],
+      "samples": 1,
+      "warmup": 120,
+      "settle": "built",
+      "capture": true,
+      "commands": ["time set 6000"]
+    },
+    {
+      "id": "flatbox-static-pitch18",
+      "time": 6000,
+      "pose": [2000.5, 100.62, 1999.0, 0.0, 18.0],
+      "samples": 1,
+      "warmup": 120,
+      "settle": "built",
+      "capture": true,
+      "commands": ["time set 6000"]
+    },
+    {
+      "id": "flatbox-motion-slow",
+      "time": 6000,
+      "pose": [2000.5, 100.62, 1999.0, 0.0, 0.0],
+      "samples": 1,
+      "warmup": 240,
+      "settle": "built",
+      "capture": true,
+      "motion": {"yawDegPerFrame": 0.12, "pitchDegPerFrame": 0.02},
+      "motionDuringCapture": true,
+      "commands": ["time set 6000"]
+    },
+    {
+      "id": "flatbox-motion-fast",
+      "time": 6000,
+      "pose": [2000.5, 100.62, 1999.0, 0.0, 0.0],
+      "samples": 1,
+      "warmup": 240,
+      "settle": "built",
+      "capture": true,
+      "motion": {"yawDegPerFrame": 1.5, "pitchDegPerFrame": 0.08},
+      "motionDuringCapture": true,
+      "commands": ["time set 6000"]
+    }
+  ]
+}

@@ -489,6 +489,20 @@ LabPBR pack logs f0Guide=u9-rgb and shows true per-material colour F0 (green/bro
  vs scalar grey; pack uninstalled/options restored. Live fleet-round41-live garden all-on with FG
 guard new DLL 29.0fps masks.938/.923 capture, config aligned all-on, options resourcePacks[]/mip4.
 Goal active.
+**Round 42–44 — flat-colour box lab built; ghost overlay exposed:** fixed Dx12BenchEntrypoint.cmd
+to execute server commands on integrated-server thread with latch/timeouts (direct render-thread
+calls reported success but /fill never materialized). flatbox-lab.json now builds white concrete
+floor/wall at safe arena2000,100,2000; fleet-flatbox-allon5 rows46.5/49.8/42.6/40.5/30.3fps
+masks1.0 warnings[]; plain white wall shows large ghostly semi-transparent patterned overlay
+(terrain-like silhouettes/concentric ripples) static yaw0. rt_nrc=0 same ghost (fleet-flatbox-nonc
+46.4..34.2fps masks.931/.916); lod_enabled=0 same ghost (fleet-flatbox-nolod 46.2..40.2fps masks1.0)
+→ not NRC/LOD. Leading hypothesis: runtime /fill blocks in raster but path-trace acceleration/
+hit-attribute scene stale/missing them → path signals see through wall to old ocean/terrain;
+lab contamination possibly distinct from user's in-place overlay. Next: flatbox rt_path_trace=0,
+longer settle/RT refresh, pure-raster; user still to confirm FG guard in real world. Live restored
+all-on FG guard fleet-round44-live DLL04c1483e 28.8fps masks.938/.920 capture, config aligned all-on.
+Coloured tent tint likely indirect bounce/reflection (dielectric F0 scalar); tuning/A-B open.
+Goal active.
 Default-hybrid no-regression: after pinning LOD off in the bench shipped-profile, a focused
 direct smoke measured 103.9 fps (p50 9.44 ms, p99 12.64 ms, windowFocused=true, masks within ~1.5%).
 Automated factory smoke rows were marked `windowFocused=false` by the new telemetry and were

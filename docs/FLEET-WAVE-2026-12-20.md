@@ -1769,6 +1769,50 @@ albedo-free and unchanged:
   new DLL `04c1483e…`, 29.0 fps, masks raw0.938/resolved0.923, capture ok; config aligned all-on,
   options `resourcePacks:[]`/`mipmapLevels:4`, client left running. Goal active.
 
+## Round 42–44 — flat-colour box lab finally builds; ghostly overlay exposed on plain white wall
+
+User suggested debugging in a controlled flat-colour box with different rotations/light instead of
+busy forest scenes. First bench lab attempts hovered over ocean because **row `/fill` commands
+did not materialize**: `Dx12BenchEntrypoint.cmd` called integrated-server commands directly on the
+render thread and logged success with no warnings. Fixed `cmd` to submit on
+`server.execute(...)` with a 10 s CountDownLatch wait, build a fresh CommandSourceStack inside the
+server thread, and add timeout/exception warnings. Rebuilt jar. Lab now builds reliably (warnings
+[]).
+
+`bench/scenarios/flatbox-lab.json` (at safe arena 2000,100,2000, ≥256 blocks from baseline):
+- force-loads 1990..2010, clears 1990..2010 × y97..120, lays a white-concrete floor at y97 and a
+  single-pattern-free white-concrete wall z2005..2006 × x1994..2006 × y98..107;
+- rows: static yaw0/pitch0, static yaw28, static pitch18, slow motion (0.12°/frame yaw, 0.02°
+  pitch, capture during motion), fast motion (1.5°/0.08); all-on max-quality (FG guard on).
+- **First successful run `fleet-flatbox-allon5`:** 5 rows, warnings[], fps 46.5 / 49.8 / 42.6 /
+  40.5 / 30.3, masks raw/resolved **1.0000**, capture yes. The white room now renders in view —
+  **and the plain white wall shows a large ghostly semi-transparent patterned overlay**
+  (blocky terrain-like silhouettes + concentric ripples in rectangular panels; very obvious on the
+  flat colour, exactly the kind of thing user described). Evidence
+  [evidence/flatbox-allon-static-yaw0-20261221.png](evidence/flatbox-allon-static-yaw0-20261221.png).
+- **Isolation so far on the lab artifact:**
+  - `rt_nrc=0` (`fleet-flatbox-nonc`): same ghost overlay (46.4/47.2/41.8/36.6/34.2 fps, masks
+    raw0.931/resolved0.916) → **not NRC**. [evidence/flatbox-nonc-static-yaw0-20261221.png](evidence/flatbox-nonc-static-yaw0-20261221.png)
+  - `lod_enabled=0` (`fleet-flatbox-nolod`): same ghost overlay (46.2/48.0/44.4/40.5/40.2 fps,
+    masks1.0000) → **not LOD**. [evidence/flatbox-nolod-static-yaw0-20261221.png](evidence/flatbox-nolod-static-yaw0-20261221.png)
+  - Therefore the ghost is in the main raster/path-trace preview stack (or a lab-specific
+    stale-geometry mismatch). Leading hypothesis: room blocks placed by `/fill` at runtime appear
+    in raster carrier but the path-trace acceleration/hit-attribute scene for that far arena is
+    stale/missing them, so path-trace guide/signals see through the fresh wall to old ocean/terrain
+    patterns and overlay them on the raster wall. If so this is lab contamination, not the user's
+    in-place scene bug — next A/B: `rt_path_trace=0` on flatbox (if ghost vanishes → path-preview
+    overlay from stale RT geometry); rebuild room before renderer load / longer settle / move
+    camera far and back to refresh RT scene; or run pure-raster (rt_shadows/rt_denoise/nrc/path off
+    and amd_fg off, no RT) to confirm clean flat wall. The FG guard/overlay question still needs
+    user movement result in the real world; guard remains live all-on.
+- Motion-slow capture for reference:
+  [evidence/flatbox-allon-motion-slow-20261221.png](evidence/flatbox-allon-motion-slow-20261221.png).
+- Live restored after lab: `fleet-round44-live` on DLL `04c1483e…`, all-on with FG guard at garden
+  pose, 28.8 fps, masks raw0.938/resolved0.920, capture ok; config aligned all-on. User's earlier
+  coloured-tint screenshot saved [evidence/live-colourtint-user-20261221.webp](evidence/live-colourtint-user-20261221.webp);
+  leading explanation is coloured indirect bounce/reflection on neutral canvas (not RGB F0 for
+  dielectrics); tonal tuning/AB with rtx_reflections=0 still open.
+
 ## Goal round 17 — R-002 root cause fixed with dedicated RR-independent primary guide
 
 `guide-channel-fix` diagnosed round 16's sparse material guide:

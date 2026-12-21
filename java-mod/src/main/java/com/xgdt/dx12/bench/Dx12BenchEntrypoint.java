@@ -2196,10 +2196,32 @@ public final class Dx12BenchEntrypoint implements ClientModInitializer {
                 this.warnings.add("command without server: " + command);
                 return;
             }
-            CommandSourceStack src = server.createCommandSourceStack()
-                .withPermission(PermissionSet.ALL_PERMISSIONS)
-                .withSuppressedOutput();
-            server.getCommands().performPrefixedCommand(src, command);
+            // The bench runs on the render thread; execute server commands on the integrated
+            // server thread and wait for completion so row setup (fill/tp/time) is visible to the
+            // very next frames. Direct cross-thread calls returned success but left world edits
+            // invisible to the client in the flat-colour lab (capture stayed above the ocean).
+            final java.util.concurrent.CountDownLatch done =
+                new java.util.concurrent.CountDownLatch(1);
+            final java.util.concurrent.atomic.AtomicReference<Throwable> failure =
+                new java.util.concurrent.atomic.AtomicReference<>();
+            server.execute(() -> {
+                try {
+                    server.getCommands().performPrefixedCommand(
+                        server.createCommandSourceStack()
+                            .withPermission(PermissionSet.ALL_PERMISSIONS)
+                            .withSuppressedOutput(),
+                        command);
+                } catch (Throwable t) {
+                    failure.set(t);
+                } finally {
+                    done.countDown();
+                }
+            });
+            if (!done.await(10, java.util.concurrent.TimeUnit.SECONDS)) {
+                this.warnings.add("command timed out on server thread: " + command);
+            } else if (failure.get() != null) {
+                this.warnings.add("command threw '" + command + "': " + failure.get());
+            }
         } catch (Throwable t) {
             this.warnings.add("command failed '" + command + "': " + t);
         }
