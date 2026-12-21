@@ -182,5 +182,13 @@ exit; the file has been re-aligned after this launch.
   `cloudpin-atrium` without manual option edit matched manual clouds-off luma
   `[122.5,117.8,113.6,107.1,136.3]`; options restored to true/128 after run. Details
   `docs/SHOWCASE-REPRO-ROOTCAUSE-20261221.md`.
-- Factory unit/smoke and live client needed revalidation after the bench.ps1 change in the
-  next closeout step.
+- **Cloud-pin final gates/live hand-back (code `bf2d0d3`):** `-NoCloudPin` added so playable
+  launches keep user cloud settings while benchmark captures still pin clouds off. Factory
+  unit `RUN-20261221-225953-9a269e` **PASS** (23 steps); smoke
+  `RUN-20261221-230042-cea755` **PASS** (10 checks; 3-launch median **202.3 fps** −5.0% vs
+  baseline, spread 6.9%, masks raw **0.314** +2.0%, resolved **0.306** +1.1%, no gate
+  failures; cloud options restored true/128). Tracked live client **PID 19528** (owned 48)
+  in-world at live-forest max-quality all-on on DLL `02877688…`: launch row **61.2 fps**,
+  masks **1.0000/1.0000**, capture yes; FG 1244 rendered / 2200 presented, uplift 1.77×,
+  prepareOk 1244/1244, guard released, HUD failures 0; clouds retained true/128,
+  `resourcePacks:[]`, configs aligned.
