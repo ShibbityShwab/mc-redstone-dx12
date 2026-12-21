@@ -363,3 +363,11 @@ exit; the file has been re-aligned after this launch.
   options restored `resourcePacks:[]`; calibrated zip remains archived as evidence only.
   Doc `docs/LABPBR-CALIBRATED-MULTISCENE-REVIEW-20261221.md` + evidence
   `docs/evidence/labpbr-calibrated-multiscene-20261221/`.
+- **Round-12 live hand-back (docs commit `dbc73da`):** tracked client **PID 11236** (owned 48)
+  is live in-world at live-forest max-quality all-on on DLL `02877688…`: launch row **48.6 fps**
+  (lower than earlier 60–65 fps rows after sustained pack/showcase load), masks
+  **1.0000/1.0000**, capture yes; steady FG at t≈46.7 s: rendered 1746 / presented 3212,
+  uplift **1.84×**, prepareOk 1746/1746, guard released, HUD failures 0. Calibrated pack
+  removed, `resourcePacks:[]`, clouds true/128, configs aligned; startup log vanilla atlas
+  `sprites=1332 labpbr_s=0 labpbr_n=0 flags=0 size=2048x2048`. Code unchanged since round-11
+  factory unit pass / round-9 smoke; round 12 added evidence/docs and GPU runs only.
