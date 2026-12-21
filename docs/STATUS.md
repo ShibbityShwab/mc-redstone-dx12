@@ -398,6 +398,17 @@ status; 17 unit tests OK, real-jar builds valid, temp-instance roundtrip OK), do
 LABPBR-TEST-PACK-TOOL.md + P-020c §12; not yet installed on live instance. User accidently exited
 client; stale bench job killed, live relaunched fleet-round34-live default guided 30.4fps
 mask telemetry0/missing but clean screenshot, config aligned, DLL6b5251fd+jar156 tests; goal active.
+**Round 35 — realistic synthetic LabPBR pack via new tool:** built/installed `realistic` mode
+(117 textures,234 sidecars,115760B) on factory instance, status OK; runtime `fleet-labpbr-realistic`
+on DLL6b5251fd: sprites=1566 labpbr_s=117 labpbr_n=117 decodeFail=0 flags=3 size=4096x2048
+_s.emissiveTexels=0 _s.alpha255=0 uvOriginPadded=1566 uvOriginPadMax=16px uvPadExtruded=584704;
+25.0fps masks1.0 capture; clean natural vanilla-like image no blow-out. vs vanilla baseline mean
+abs10.6998/255,p50 4,p95 38,p99 112,max230,>2 73.83%; wall abs9.687 means65.83→63.86 signed-1.97;
+grass abs12.933 means94.31→96.80 signed+2.49; sky7.063 means209.55→212.57 signed+3.02 (cloud
+drift/pack texture overrides, not isolated photometric A/B). Uninstall real-instance verified:
+options restored from backup, backup+zip removed, resourcePacks[]. Final live fleet-round35-live
+vanilla default guided 28.9fps masks1.0 clean, config aligned, DLL6b5251fd+jar156 tests; no code
+changes this round; goal active.
 Default-hybrid no-regression: after pinning LOD off in the bench shipped-profile, a focused
 direct smoke measured 103.9 fps (p50 9.44 ms, p99 12.64 ms, windowFocused=true, masks within ~1.5%).
 Automated factory smoke rows were marked `windowFocused=false` by the new telemetry and were

@@ -1507,6 +1507,35 @@ pipelines (no Rust/HLSL/ABI change; default guided path untouched):
   with Java 156 tests. Goal active; next: try `realistic` pack in-world through the new tool,
   consider Reinhard as full-primary default, continue material/geometry/timing backlog.
 
+## Round 35 — realistic synthetic LabPBR pack exercised in-world through the new tool
+
+- Used the committed tool for real: `scripts/labpbr_test_pack.py build --mode realistic` →
+  117 textures / 234 sidecars / 352 zip entries (115,760 bytes); `install --instance-dir
+  …\instances\DX12-26.4-factory` backed up options once, wrote resourcePacks
+  `["vanilla","file/LabPBRTest.zip"]`; `status` confirmed; after the run `uninstall` restored
+  `options.txt` from backup, removed backup and zip, status shows `resourcePacks: []`, no backup/zip.
+  Real-instance install/status/uninstall roundtrip is now verified.
+- **Runtime** (`fleet-labpbr-realistic`, default guided, max-quality all-on, DLL `6b5251fd…` + jar):
+  log `path-trace LabPBR sidecar atlases: sprites=1566 labpbr_s=117 labpbr_n=117 decodeFail=0 flags=3
+  size=4096x2048 _s.emissiveTexels=0 _s.alpha255=0 uvOriginPadded=1566 uvOriginPadMax=16px
+  uvPadExtruded=584704 (335 ms)` — only the selected 117 sprites carry sidecars, all non-emissive,
+  padding extruded in the smaller 4096×2048 atlas. Row: 25.0 rendered fps, 16.26 s, masks
+  raw/resolved **1.0000**, capture ok. Capture
+  [evidence/fleet-labpbr-realistic-20261221.png](evidence/fleet-labpbr-realistic-20261221.png)
+  looks natural/vanilla-like, clean, no blow-out or black emission patches.
+- Versus the vanilla baseline capture from the same pose/build family (`fleet-round26-timing`):
+  full mean abs **10.6998/255**, p50 4, p95 38, p99 112, max 230, >1 79.88%, >2 73.83%; wall mean
+  abs 9.687 (p99 50; mean 65.83 vanilla → 63.86 pack, signed −1.97); grass 12.933 (p99 83; 94.31 →
+  96.80, signed +2.49); sky 7.063 (p99 53; 209.55 → 212.57, signed +3.02). Wall/grass shifts are
+  moderate with no blown-out global shift; sky/cloud drift and the pack's selected texture overrides
+  contribute to the full-image difference, so this is not an isolated photometric material A/B.
+  The pack remains hand-picked synthetic smoothness values (non-metal, non-emissive), not a real
+  LabPBR production pack; realistic look-dev continues.
+- Cleanup: pack uninstalled, options restored, backup/zip gone. **Final live `fleet-round35-live`**:
+  default guided, vanilla, max-quality all-on, timing off, **28.9 fps**, masks raw/resolved
+  **1.0000**, clean live [evidence/fleet-round35-live-20261221.webp](evidence/fleet-round35-live-20261221.webp);
+  config aligned; client running. DLL `6b5251fd…` + jar (Java 156 tests); no code changes this round.
+
 ## Goal round 17 — R-002 root cause fixed with dedicated RR-independent primary guide
 
 `guide-channel-fix` diagnosed round 16's sparse material guide:
