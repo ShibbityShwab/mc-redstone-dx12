@@ -9,9 +9,11 @@ other entries are left untouched; the input pack is never modified.
 
 Two optional pack-layout fixes are available for current-main testing:
 ``relocate=True`` moves `_s/_n` sidecars out of the block atlas tree into
-`textures/labpbr/block/`, and ``minimal=True`` keeps only the block/labpbr PBR payload plus
-minimal metadata, dropping bundled vanilla models/items/shaders/entity textures (a full
-resource-pack tree makes colored banners render black under the current loader).
+`textures/labpbr/block/`, ``minimal=True`` keeps only the block/labpbr PBR payload plus
+minimal metadata, dropping bundled vanilla models/items/shaders/entity textures, and
+``strip_environment=True`` drops bundled `textures/environment/` sky/cloud textures
+(a pack-provided clouds texture otherwise makes clouds render even when the renderer's
+cloud pin is off).
 Only specular sidecars under `textures/block/` or `textures/labpbr/` are alpha-calibrated;
 unrelated PNGs whose names merely end in `_s.png` (for example `particle/sga_s.png`) are
 left byte-identical.
@@ -53,7 +55,7 @@ def _is_minimal_payload(name: str) -> bool:
 
 
 def calibrate_pack(src: Path, dst: Path, factor: float, relocate: bool = False,
-                   minimal: bool = False) -> dict:
+                   minimal: bool = False, strip_environment: bool = False) -> dict:
     if src.resolve() == dst.resolve():
         raise ValueError("refusing to overwrite the input pack; choose a new output path")
     lut = scale_alpha_map(factor)
@@ -69,12 +71,16 @@ def calibrate_pack(src: Path, dst: Path, factor: float, relocate: bool = False,
         "alphaZeroPreserved": 0,
         "relocatedSidecars": 0,
         "skippedEntries": 0,
+        "skippedEnvironmentEntries": 0,
     }
     with zipfile.ZipFile(src, "r") as zin, zipfile.ZipFile(dst, "w") as zout:
         for info in zin.infolist():
             stats["entries"] += 1
             if minimal and not _is_minimal_payload(info.filename):
                 stats["skippedEntries"] += 1
+                continue
+            if strip_environment and info.filename.startswith("assets/minecraft/textures/environment/"):
+                stats["skippedEnvironmentEntries"] += 1
                 continue
             data = zin.read(info)
             name = info.filename
@@ -128,10 +134,12 @@ def main() -> int:
                     help="move _s/_n PNGs out of textures/block into textures/labpbr/block")
     ap.add_argument("--minimal", action="store_true",
                     help="keep only block/labpbr PBR payload and minimal metadata; drop bundled vanilla assets")
+    ap.add_argument("--strip-environment", action="store_true",
+                    help="drop bundled textures/environment sky/cloud assets (clouds.png etc.)")
     ap.add_argument("--json", action="store_true")
     args = ap.parse_args()
     report = calibrate_pack(args.src, args.dst, args.factor, relocate=args.relocate_sidecars,
-                            minimal=args.minimal)
+                            minimal=args.minimal, strip_environment=args.strip_environment)
     print(json.dumps(report, indent=2) if args.json else report)
     return 0
 

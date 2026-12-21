@@ -132,6 +132,35 @@ class LabPbrPackCalibrateTest(unittest.TestCase):
                 self.assertNotIn("filter", meta)
                 self.assertEqual(meta["pack"]["pack_format"], 104)
 
+    def test_strip_environment_removes_cloud_textures_but_keeps_full_payload(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / "in.zip"
+            dst = Path(tmp) / "out.zip"
+            sidecar = io.BytesIO()
+            Image.new("RGBA", (2, 2), (128, 128, 255, 16)).save(sidecar, format="PNG")
+            particle = io.BytesIO()
+            Image.new("RGBA", (2, 2), (10, 20, 30, 200)).save(particle, format="PNG")
+            particle_bytes = particle.getvalue()
+            with zipfile.ZipFile(src, "w") as z:
+                z.writestr("assets/minecraft/textures/block/stone.png", b"base")
+                z.writestr("assets/minecraft/textures/block/stone_s.png", sidecar.getvalue())
+                z.writestr("assets/minecraft/textures/environment/clouds.png", b"clouds")
+                z.writestr("assets/minecraft/textures/environment/sun.png", b"sun")
+                z.writestr("assets/minecraft/textures/particle/sga_s.png", particle_bytes)
+                z.writestr("assets/minecraft/models/block/stone.json", b"{}")
+                z.writestr("pack.mcmeta", b"{}")
+            report = calibrate_pack(src, dst, 0.03125, relocate=True, strip_environment=True)
+            self.assertEqual(report["skippedEnvironmentEntries"], 2)
+            self.assertEqual(report["relocatedSidecars"], 1)
+            self.assertEqual(report["specularPngs"], 1)
+            with zipfile.ZipFile(dst) as z:
+                names = set(z.namelist())
+                self.assertIn("assets/minecraft/models/block/stone.json", names)
+                self.assertIn("assets/minecraft/textures/particle/sga_s.png", names)
+                self.assertEqual(z.read("assets/minecraft/textures/particle/sga_s.png"), particle_bytes)
+                self.assertNotIn("assets/minecraft/textures/environment/clouds.png", names)
+                self.assertNotIn("assets/minecraft/textures/environment/sun.png", names)
+
 
 if __name__ == "__main__":
     unittest.main()

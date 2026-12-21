@@ -107,3 +107,24 @@ _s.emissiveTexels=60851 _s.alpha255=0` (original pack logged 65,426 emissive tex
   payload is the canonical current-main non-vanilla test vector; the full pack's residual
   bundled-asset environment artifact is not yet fixed/promotion-ready. Details in
   `docs/PR110-RESOURCEPACK-TEST-20261222.md` section6.
+
+### Cloud asset root cause and `--strip-environment` (round 27)
+
+- The residual extra slabs/horizon hills are **vanilla clouds supplied by the full pack**.
+  Removing only `assets/minecraft/textures/environment/clouds.png` from `v2full` gives Horde
+  hero on the reset world luma142.9, `warnings=[]`, pure sky. A pack-provided clouds texture
+  renders even though the benchmark pins `renderClouds:false`; the renderer cloud path should
+  honor the option regardless of resource-pack presence (renderer fix still open).
+- **New helper option `--strip-environment`:** drops all14 files under
+  `assets/minecraft/textures/environment/` (clouds/sun/moon/rain/snow/end sky) while keeping
+  the full payload. Stats add `skippedEnvironmentEntries=14`; entries14419, specularPngs1322,
+  relocatedSidecars2644, nonSentinelAlphaChanged58118. Output
+  `RedstonePBR-1.1.0-em1_32-relocated-noenv-v3.zip`, 8,173,910 B, SHA-256
+  `c1d16df8534d0c4f5d7aca20687cd216d01791d9ab8fbd00440a87706616d4ac`, payload identical to
+  the manual no-environment variant. Clean-world single Foundry hero: luma140.7,
+  **warnings[]**, no horizon hills, **MAE1.67** vs clean control; Horde hero:
+  luma142.9, warnings[], pure sky.
+- Canonical full-pack command on current main:
+  `python eval/labpbr_pack_calibrate.py <PR-zip> <out.zip> --factor 0.03125 --relocate-sidecars --strip-environment --json`.
+  Minimal payload (`--minimal`) also excludes environment and is equivalent for clean-world
+  testing. New test `test_strip_environment_removes_cloud_textures_but_keeps_full_payload`.

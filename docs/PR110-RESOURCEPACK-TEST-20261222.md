@@ -1,12 +1,12 @@
 # RedstonePBR 1.1.0 PR pack tested as the canonical non-vanilla pack (2026-12-22)
 
-Status: **RedstonePBR 1.1.0 is the canonical non-vanilla test pack; use the minimal relocated
-+ 1/32-alpha-calibrated copy on current `main`.** The old helper corrupted
+Status: **RedstonePBR 1.1.0 is the canonical non-vanilla test pack; on current `main` use the
+minimal OR full-minus-environment relocated + 1/32-alpha-calibrated copy.** The old helper corrupted
 `particle/sga_s.png`, which caused black banners; fixed helper leaves it byte-identical and
-banners render correctly. However a clean-template world reveals that the **full bundled
-pack still triggers residual extra slabs/horizon geometry and a Horde settle-timeout
-warning**, while the minimal payload is clean. No shipped default, loader code, or PR branch
-was merged/changed.
+banners render correctly. A clean-template world reveals the residual extra slabs/horizon
+geometry are **pack-provided vanilla clouds.png rendering despite renderClouds:false**;
+`--strip-environment` removes all14 environment textures and yields clean Horde/Foundry hero
+captures (warnings[], pure sky). No shipped default, loader code, or PR branch was merged/changed.
 
 PR inspected: `feat/redstone-pbr-1.1` commit `57cdb7c`, artifact
 `dist/RedstonePBR-1.1.0.zip` (8,165,862 B, SHA-256 `6af42862…`). Evidence:
@@ -119,9 +119,10 @@ Evidence in `docs/evidence/pr110-pack-test-20261222/`: `pr110v2-full-<scene>.jso
 ## Recommendation
 
 1. Use RedstonePBR 1.1.0 as the canonical non-vanilla test vector, via the **minimal
-   block+labpbr payload** relocated +1/32-alpha-calibrated with the fixed helper. The full
-   fixed-helper pack corrects banners but is not clean-validated on a clean-template world
-   (residual slabs/horizon geometry + one Horde settle warning).
+   block+labpbr payload**, or the full payload with `--strip-environment`, relocated
+   +1/32-alpha-calibrated with the fixed helper. Full unmodified v2full still renders
+   pack clouds and the Horde settle warning; stripped-environment full pack is clean on
+   clean-world Horde/Foundry hero captures.
 2. Treat relocation + emission calibration as required current-main preprocessing; push the
    relocation/minimal-emission contract into the PR pipeline so raw PR zip works natively.
 3. Renderer follow-ups: decode new PR 1.1.0 `_s.B` porosity/SSS and `_n.A/B` height/AO
@@ -129,9 +130,11 @@ Evidence in `docs/evidence/pr110-pack-test-20261222/`: `pr110v2-full-<scene>.jso
    helper excludes the `particle/sga_s.png` suffix false positive and has `--minimal` for a
    compact pack; see `docs/LABPBR-PACK-CALIBRATION-20261221.md`. No renderer banner fix is
    needed for the correctly built pack.
-4. Investigate the full pack's residual environment-geometry effect (beige cloud/terrain
-   slabs in Horde, horizon hills in Foundry, TLAS settle warning) on clean-template world;
-   minimal payload avoids it. Until fixed, full pack is not promotion-ready.
+4. Renderer follow-up: honor `renderClouds:false` even when the active pack supplies
+   `textures/environment/clouds.png` (currently pack clouds render as beige slabs/horizon
+   hills and trigger a Horde TLAS settle warning). Until that renderer fix lands, strip
+   environment textures in the pack or use minimal payload; raw/full v2full is not
+   promotion-ready.
 
 ### 6. Clean-template world correction (round 26)
 
@@ -158,3 +161,25 @@ full `v2full` on that clean world:
 Artifacts: `pr110clean-full-*.jsonl`, `pr110clean-horde-hero-residual-slabs.png`,
 `pr110clean-foundry-hero-residual-hills.png`, `minclean-horde.jsonl`,
 `minclean-horde-hero-clean.png`, updated summary in `docs/evidence/pr110-pack-test-20261222/`.
+
+### 7. Residual slabs/hills are pack-provided clouds.png (round 27)
+
+- Removing **only** `assets/minecraft/textures/environment/clouds.png` from `v2full` and
+  running single Horde hero on a freshly reset world gives luma142.9, `warnings=[]`, pure
+  sky/no slabs — same as clean control/minimal. Removing all14 environment textures also
+  gives clean Foundry hero (luma140.7, warnings[], no horizon hills, MAE1.67 vs control).
+  So the residual full-pack artifact is the pack's bundled clouds texture being rendered
+  even though the benchmark pins `renderClouds:false`; renderer cloud path likely ignores
+  the option when a pack supplies a clouds texture.
+- Helper now has `--strip-environment`: drops all14 `textures/environment/` entries, keeps
+  the full payload. Output `RedstonePBR-1.1.0-em1_32-relocated-noenv-v3.zip`, 8,173,910 B,
+  SHA-256 `c1d16df8534d0c4f5d7aca20687cd216d01791d9ab8fbd00440a87706616d4ac`, entries14419,
+  skippedEnvironmentEntries14, specularPngs1322, relocatedSidecars2644,
+  nonSentinelAlphaChanged58118; payload identical to the manual no-environment variant.
+- **Recommended canonical command:**
+  `python eval/labpbr_pack_calibrate.py <PR-zip> <out.zip> --factor 0.03125 --relocate-sidecars --strip-environment --json`.
+  Minimal payload (`--minimal`) also works. Full unmodified `v2full` still carries clouds.png
+  and is not clean-validated/promotion-ready.
+- Evidence additions: `noenv-helper-foundry-hero{.jsonl,-clean.png}`,
+  `noenv-manual-horde-hero{...}`, `noclouds-horde-hero{...}`, updated summary; helper test
+  `test_strip_environment_removes_cloud_textures_but_keeps_full_payload`.

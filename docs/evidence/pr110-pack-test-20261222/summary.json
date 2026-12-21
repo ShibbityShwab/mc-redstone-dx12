@@ -212,7 +212,7 @@
     }
   },
   "world_state_note": "Same-session no-pack control r20ctrl-20261222 is authoritative for pack comparison. Old pinned-20261221 vs new control drift mean6.84 (max31.73) because current factory world has drifted (e.g., shared beige cloud/terrain shapes in Horde hero and horizon hills in Foundry hero appear in both pack and no-pack current runs). Baseline refresh candidate should be re-captured from clean world template before promotion.",
-  "conclusion": "RedstonePBR 1.1.0 minimal relocated+1/32-calibrated pack is canonical current-main non-vanilla vector: banners colored, Horde clean-world hero MAE0.73 warnings[], Foundry clean earlier hero MAE0.73. Full v2full pack built with fixed helper fixes banners but still triggers residual extra slabs/horizon geometry and one Horde settle timeout on clean-template world; prior full29 validation on drifted world masked it. Raw full pack not clean-validated.",
+  "conclusion": "RedstonePBR 1.1.0 needs fixed helper preprocessing: relocate sidecars, alpha1/32 (particle/sga_s untouched), and strip textures/environment (clouds.png) on current main. Minimal or full-minus-environment packs are clean on reset world: banners colored, Horde/Foundry hero warnings[] luma match, hero MAE0.73/1.67. Full unmodified v2full still triggers pack-provided clouds + Horde TLAS settle warning; not clean-validated.",
   "pr110v2_full_showcase": {
     "pack": "RedstonePBR-1.1.0-em1_32-relocated-v2full.zip sha256952c7494... full 14433 entries relocated+1/32 via fixed helper",
     "control": "r20ctrl-20261222 same-session no-pack cloud-pinned",
@@ -377,6 +377,16 @@
       "envelope_bytes": 14789,
       "gate_self_check": "exit0 PASS, expected/checked/unique29, checksEvaluated245, failures0, image-health on",
       "status": "candidate not promoted; original v1 baseline/gate defaults untouched pending owner approval"
+    },
+    "cloud_asset_root_cause": {
+      "finding": "The residual beige slabs/horizon hills are vanilla clouds supplied by the full pack. Dropping only assets/minecraft/textures/environment/clouds.png (1 entry) or all14 environment textures removes them; Horde single hero on reset world luma142.9 warnings[] pure sky. Pack-provided clouds texture renders even though cloud pin sets renderClouds false, so renderer cloud path likely ignores option when pack supplies clouds texture.",
+      "helper_option": "--strip-environment drops all14 textures/environment entries while keeping full payload; skipsEnvironmentEntries14. Produced noenv-v3 zip entries14419, payload byte-identical to manual noenv variant; Foundry hero clean luma140.7 warnings[] MAE1.67 vs clean control; Horde manual noenv hero luma142.9 warnings[].",
+      "noenv_v3": {
+        "bytes": 8173910,
+        "sha256": "c1d16df8534d0c4f5d7aca20687cd216d01791d9ab8fbd00440a87706616d4ac"
+      },
+      "noclouds_only": "skipping only clouds.png from v2full gives Horde hero luma142.9 warnings[] pure sky, confirming clouds.png is the trigger.",
+      "recommendation": "Canonical full pack helper command should include --strip-environment (or strip clouds.png); minimal payload also excludes environment. Renderer should honor cloud pin regardless of pack-provided clouds texture."
     }
   }
 }
