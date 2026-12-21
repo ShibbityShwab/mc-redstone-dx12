@@ -2358,6 +2358,14 @@ Follow-up swarm on DLL `6d2c6c84…` branch phase2-swarm2:
   `phase2-swarm2`. Live relaunched as `fleet-round61-live-lod-anchor`: LOD-on anchor-fixed build
   DLL6d2c6c84 + jar, max all-on. Launch row recorded after relaunch.
 
+### Phase 2 round 3 — live LOD anchor-fix + NRC deadband trial crosses gate and stays fast
+
+`fleet-round61-live-phase2` (main `8f67789`, DLL `13466af47…` + jar; garden pose max-quality all-on, LOD1024/q2 re-enabled, NRC-only auto, FG guard, full-grid NRC/HDR/100%; env trial `DX12_NRC_CLOSED_GATE_INFERENCE_CADENCE=16 MAX_GATE=0.02`):
+
+- Live window t36.80→41.81s: rendered **1701→2028=327/5.012s=65.2fps**, FG generated+327, presented **3126→3780=654/5.012=130.5fps** at uplift1.86, guard released. Prior LOD-on live~42/84; LOD-off~57/114.
+- LOD log t18:34:29: **已建9481 缺4440 排队0 完成9483 重试0**, 重建0 选择跳过0; cache filled, queue empty, completions plateaued, heightfield still independently sampling. Anchor fix confirmed live.
+- NRC logs: frame1800 `bridgeGate=0.3364 provider=infer+train cadence=16 maxGate=0.0200 gateRaw=0.3364 inferPass=663 trainPass=1800 skippedInfer=1137`; frame1860 gateRaw0.1683 infer722 train1860 skipped1138. Training-only cadence skipped 1137 early inference frames while held-out error fell; raw gate then rose above0.02 and full inference/correction restored automatically. No default env change; trial env only. Evidence `docs/evidence/fleet-phase2-live-trial-20261221.json`.
+
 ## Goal round 17 — R-002 root cause fixed with dedicated RR-independent primary guide
 
 `guide-channel-fix` diagnosed round 16's sparse material guide:

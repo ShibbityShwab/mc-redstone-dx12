@@ -1,0 +1,25 @@
+{
+  "liveTag": "fleet-round61-live-phase2",
+  "dll": "13466af47cd2f331f5a5ed7566bfec516ab5e63b106e0250ceecfa36bd3d89a6",
+  "jar": "main 8f67789",
+  "config": "garden pose max-quality all-on incl rt_path_trace=1/NRC-only auto/FG guard/full-grid NRC/HDR/100%, LOD enabled1024/q2 (anchor fix), env DX12_NRC_CLOSED_GATE_INFERENCE_CADENCE=16 DX12_NRC_CLOSED_GATE_INFERENCE_MAX_GATE=0.02 trial",
+  "windows": [
+    {
+      "tStartMs": 36798.1,
+      "tEndMs": 41810.4,
+      "renderedDelta": 327,
+      "generatedDelta": 327,
+      "presentedDelta": 654,
+      "renderedFps": 65.24,
+      "presentedFps": 130.5,
+      "guard": "released",
+      "uplift": 1.86
+    }
+  ],
+  "lodLog": "t18:34:29 \u4f53\u7d20 \u5df2\u5efa9481 \u7f3a4440 \u6392\u961f0 \u5b8c\u62109483 \u91cd\u8bd50 \u91cd\u5efa0 \u9009\u62e9\u8df3\u8fc70 \u9ad8\u5ea6\u573a\u91cd\u5efa6 \u91c7\u6837203920/410881. Cache filled, queue empty, completion plateaus.",
+  "nrcGate": {
+    "frame1800": "bridgeGate=0.3364 provider=infer+train cadence=16 maxGate0.0200 gateRaw0.3364 inferPass663 trainPass1800 skippedInfer1137",
+    "frame1860": "bridgeGate=0.1683 gateRaw0.1683 inferPass722 trainPass1860 skippedInfer1138 skippedIdle0"
+  },
+  "conclusion": "After anchor fix LOD-on live cache fills and queue stays0 with retries0. NRC deadband skipped1138 early low-gate inference frames; held-out training improved until raw gate rose above0.02, automatically restoring full inference at frame~1800. Live window crossing that phase showed65.2 rendered/130.5 presented fps guard released, up from prior LOD-on42/84 and LOD-off57/114. No default env change; trial env only."
+}
