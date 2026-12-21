@@ -1,0 +1,122 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="900" viewBox="0 0 1600 900" preserveAspectRatio="xMidYMid slice">
+  <defs>
+    <linearGradient id="o-sky" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#07111e"/>
+      <stop offset=".3" stop-color="#173148"/>
+      <stop offset=".54" stop-color="#567b95"/>
+      <stop offset=".72" stop-color="#e6a486"/>
+      <stop offset=".86" stop-color="#ffcfa0"/>
+      <stop offset="1" stop-color="#a97775"/>
+    </linearGradient>
+    <radialGradient id="o-sun" cx=".5" cy=".5" r=".5">
+      <stop offset="0" stop-color="#fff6dd" stop-opacity=".96"/>
+      <stop offset=".25" stop-color="#ffd8a4" stop-opacity=".56"/>
+      <stop offset=".68" stop-color="#ffad8e" stop-opacity=".14"/>
+      <stop offset="1" stop-color="#ffad8e" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="o-peak" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#d5dce8"/>
+      <stop offset=".16" stop-color="#8ba1b8"/>
+      <stop offset=".48" stop-color="#3e5a73"/>
+      <stop offset="1" stop-color="#132b3e"/>
+    </linearGradient>
+    <linearGradient id="o-peak2" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#b7c5d8"/>
+      <stop offset=".25" stop-color="#5f7f9b"/>
+      <stop offset=".68" stop-color="#2a455d"/>
+      <stop offset="1" stop-color="#12283a"/>
+    </linearGradient>
+    <linearGradient id="o-cloud" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#fff0df" stop-opacity=".92"/>
+      <stop offset=".55" stop-color="#d9b3ad" stop-opacity=".72"/>
+      <stop offset="1" stop-color="#70829a" stop-opacity=".2"/>
+    </linearGradient>
+    <linearGradient id="o-ridge" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#294b5e"/>
+      <stop offset=".36" stop-color="#132d3d"/>
+      <stop offset="1" stop-color="#07151f"/>
+    </linearGradient>
+    <linearGradient id="o-tower" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#09151f"/>
+      <stop offset=".72" stop-color="#1a303e"/>
+      <stop offset="1" stop-color="#ecab7e"/>
+    </linearGradient>
+    <radialGradient id="o-glow" cx=".5" cy=".5" r=".5">
+      <stop offset="0" stop-color="#ffd092" stop-opacity=".9"/>
+      <stop offset="1" stop-color="#ff9c66" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="o-vignette" cx=".5" cy=".46" r=".72">
+      <stop offset=".48" stop-color="#000" stop-opacity="0"/>
+      <stop offset="1" stop-color="#000" stop-opacity=".55"/>
+    </radialGradient>
+    <pattern id="o-scan" width="4" height="4" patternUnits="userSpaceOnUse">
+      <rect width="4" height="1" fill="#fff" opacity=".045"/>
+      <rect y="2" width="4" height="1" fill="#000" opacity=".055"/>
+    </pattern>
+  </defs>
+
+  <rect width="1600" height="900" fill="url(#o-sky)"/>
+  <g fill="#fff2dc">
+    <circle cx="130" cy="84" r="1.5" opacity=".52"/><circle cx="274" cy="148" r="1.1" opacity=".38"/>
+    <circle cx="430" cy="72" r="1.4" opacity=".46"/><circle cx="596" cy="130" r="1.2" opacity=".34"/>
+    <circle cx="1188" cy="78" r="1.4" opacity=".45"/><circle cx="1372" cy="136" r="1.2" opacity=".36"/>
+    <circle cx="1510" cy="58" r="1.5" opacity=".45"/>
+  </g>
+
+  <circle cx="1224" cy="500" r="310" fill="url(#o-sun)"/>
+  <circle cx="1224" cy="500" r="60" fill="#fff0d2" opacity=".9"/>
+  <ellipse cx="450" cy="470" rx="400" ry="22" fill="#f4c4a2" opacity=".16"/>
+  <ellipse cx="1300" cy="520" rx="300" ry="18" fill="#ffe1b7" opacity=".16"/>
+
+  <path d="M0 640 150 556 280 488 402 420 508 470 610 356 748 224 838 316 920 268 1024 388 1092 330 1224 446 1320 402 1444 490 1530 462 1600 520V900H0Z" fill="url(#o-peak2)" opacity=".8"/>
+  <path d="M610 356 748 224 838 316 790 342 750 300 720 352 684 326 648 390 600 410Z" fill="#eef1f7" opacity=".82"/>
+  <path d="M920 268 1024 388 990 380 962 340 934 364 902 324 884 350Z" fill="#e5e9f1" opacity=".62"/>
+  <path d="M150 556 280 488 402 420 508 470 470 484 416 452 342 500 264 518 200 574Z" fill="#d0d9e4" opacity=".6"/>
+  <path d="M1092 330 1224 446 1184 432 1142 396 1110 414Z" fill="#dbe2eb" opacity=".58"/>
+
+  <path d="M330 630 C470 556 610 498 742 482 C864 466 936 440 1022 394 C1072 368 1112 342 1156 310 L1162 352 C1114 382 1080 430 1032 468 C962 522 866 534 778 560 C668 592 586 638 522 690Z" fill="url(#o-cloud)" opacity=".86"/>
+  <path d="M80 700 C238 628 386 608 520 616 C640 622 738 656 842 650 C986 640 1124 588 1288 584 C1412 582 1506 606 1600 586V742 C1472 720 1376 708 1236 724 C1096 742 1006 786 858 794 C706 802 594 760 458 748 C306 734 176 760 80 786Z" fill="url(#o-cloud)" opacity=".88"/>
+  <path d="M0 760 C156 706 298 704 424 724 C554 746 650 784 796 780 C964 774 1088 720 1248 714 C1384 708 1500 730 1600 704V820 C1482 836 1384 824 1248 828 C1084 834 958 876 794 874 C634 872 496 826 346 820 C208 816 96 838 0 860Z" fill="#8ca2b8" opacity=".38"/>
+  <g fill="none" stroke="#ffe8ce" stroke-width="2" opacity=".22">
+    <path d="M478 604 C604 568 700 548 798 540"/><path d="M1072 572 C1190 552 1322 548 1432 562"/>
+    <path d="M132 756 C270 720 390 716 508 734"/>
+  </g>
+
+  <path d="M0 900 0 786 124 756 226 772 338 734 446 766 566 744 702 790 822 842 900 900Z" fill="url(#o-ridge)"/>
+  <path d="M820 900 900 850 1008 806 1128 794 1214 746 1302 760 1392 720 1492 756 1600 724V900Z" fill="url(#o-ridge)"/>
+  <path d="M338 734 446 766 400 752 336 750 262 780Z" fill="#f3bf98" opacity=".24"/>
+  <path d="M1214 746 1302 760 1254 744 1204 744 1176 764Z" fill="#f3bf98" opacity=".22"/>
+
+  <g>
+    <polygon points="1168,742 1404,742 1470,790 1102,790" fill="#091722"/>
+    <polygon points="1224,704 1386,704 1404,742 1210,742" fill="#0c1c28"/>
+    <rect x="1242" y="478" width="112" height="228" fill="url(#o-tower)"/>
+    <rect x="1258" y="410" width="76" height="68" fill="#0d202d"/>
+    <polygon points="1246,410 1296,352 1346,410" fill="#102633"/>
+    <polygon points="1296,304 1296,352 1346,410 1346,370Z" fill="#d0926c" opacity=".62"/>
+    <rect x="1274" y="290" width="5" height="64" fill="#0a1b26"/>
+    <polygon points="1272,292 1276.5,272 1281,292" fill="#ffd09a"/>
+    <polygon points="1178,546 1232,528 1232,704 1178,704" fill="#0a1924"/>
+    <polygon points="1362,574 1402,552 1402,704 1362,704" fill="#0b1c28"/>
+    <rect x="1184" y="556" width="42" height="4" fill="#e6a274" opacity=".5"/>
+    <rect x="1368" y="580" width="28" height="4" fill="#e6a274" opacity=".42"/>
+    <g fill="#ffd497">
+      <rect x="1262" y="510" width="10" height="18" opacity=".95"/><rect x="1304" y="536" width="10" height="18" opacity=".7"/>
+      <rect x="1278" y="582" width="10" height="18" opacity=".65"/><rect x="1322" y="616" width="10" height="18" opacity=".8"/>
+      <rect x="1192" y="588" width="8" height="14" opacity=".8"/><rect x="1382" y="628" width="8" height="14" opacity=".7"/>
+    </g>
+    <ellipse cx="1266" cy="430" rx="58" ry="42" fill="url(#o-glow)" opacity=".35"/>
+  </g>
+
+  <g fill="#07151f">
+    <rect x="156" y="718" width="10" height="56"/><polygon points="128,722 161,656 194,722"/>
+    <polygon points="120,746 161,678 202,746"/>
+    <rect x="211" y="744" width="8" height="46"/><polygon points="190,748 215,696 240,748"/>
+    <rect x="1468" y="700" width="10" height="62"/><polygon points="1440,704 1473,638 1506,704"/>
+    <polygon points="1432,730 1473,662 1514,730"/>
+  </g>
+
+  <rect y="548" width="1600" height="96" fill="#ffd3ad" opacity=".11"/>
+  <rect width="1600" height="900" fill="url(#o-scan)"/>
+  <rect width="1600" height="900" fill="url(#o-vignette)"/>
+</svg>

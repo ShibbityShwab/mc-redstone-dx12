@@ -1,0 +1,31 @@
+{
+  "schema": "redstone.eval.world/1",
+  "name": "FrozenAB2 evaluation world",
+  "worldName": "FrozenAB2",
+  "templateManifest": "bench/worlds/FrozenAB2.manifest.json",
+  "treeSha256": "eafb3de89ac86778ed85ce01d63ea318cf35146dfb082eccf2868808f58a43a9",
+  "files": 36,
+  "bytes": 9484368,
+  "resetScript": "scripts/world-template.ps1",
+  "resetInvocation": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/world-template.ps1 -Action install -InstanceId DX12-26.4-factory -RepoRoot <repo>",
+  "determinism": {
+    "freshCopyPerClientTier": true,
+    "playersExcluded": true,
+    "scenario": "eval/scenarios/benchmark-tour.json",
+    "pose": [68.16, 70.67, -300.81, 27.0, 31.65],
+    "stops": ["tour-noon:6000", "tour-golden:9000", "tour-night:18000"],
+    "rules": ["doDaylightCycle=false", "doWeatherCycle=false", "doMobSpawning=false", "difficulty=peaceful", "weather=clear"],
+    "window": [2560, 1440],
+    "renderScale": 100,
+    "profileOverrides": {
+      "render_scale": 100, "hud_native": 1, "upscale_mode": 0, "upscale_sharpness": 100,
+      "amd_fg": 1, "fg_interp_gate_px": 32, "rt_shadows": 1, "rt_samples": 8,
+      "rt_sun_angle": 0.267, "rt_shadow_strength": 100, "rt_denoise": 1,
+      "rt_hand_denoise": 1, "rt_hand_denoise_strength": 100, "rt_nrc": 1,
+      "nrc_res_div": 1, "nrc_gain": 100, "rt_lighting": 0, "rtx_lights": 1,
+      "rtx_sky": 1, "rtx_reflections": 1, "rt_path_trace": 1, "hdr": 1,
+      "lod_enabled": 1, "lod_distance": 1024, "lod_quality": 2
+    }
+  },
+  "notes": "The factory client tiers already install this hash-verified template before every launch. Evaluation suites use the same world, fixed camera/times, explicit launch overrides, and a single launch for all three stops to minimize startup variance and keep comparisons deterministic. World/player files are never written into the user's save."
+}

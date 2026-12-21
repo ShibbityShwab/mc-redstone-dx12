@@ -1,0 +1,146 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="900" viewBox="0 0 1600 900" preserveAspectRatio="xMidYMid slice">
+  <defs>
+    <linearGradient id="c-sky" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#050d1b"/>
+      <stop offset=".34" stop-color="#102c42"/>
+      <stop offset=".57" stop-color="#3e6378"/>
+      <stop offset=".72" stop-color="#d6815e"/>
+      <stop offset=".86" stop-color="#ffc17c"/>
+      <stop offset="1" stop-color="#9d5d4a"/>
+    </linearGradient>
+    <radialGradient id="c-sun" cx=".5" cy=".5" r=".5">
+      <stop offset="0" stop-color="#fff3d2" stop-opacity=".95"/>
+      <stop offset=".28" stop-color="#ffd18f" stop-opacity=".62"/>
+      <stop offset=".7" stop-color="#ff975c" stop-opacity=".16"/>
+      <stop offset="1" stop-color="#ff975c" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="c-water" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#d39168"/>
+      <stop offset=".18" stop-color="#705d5f"/>
+      <stop offset=".55" stop-color="#16313e"/>
+      <stop offset="1" stop-color="#07131d"/>
+    </linearGradient>
+    <linearGradient id="c-tower" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#0b1a24"/>
+      <stop offset=".62" stop-color="#18313c"/>
+      <stop offset=".86" stop-color="#6f5549"/>
+      <stop offset="1" stop-color="#ffbd7b"/>
+    </linearGradient>
+    <linearGradient id="c-tower2" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#07131c"/>
+      <stop offset=".7" stop-color="#122b35"/>
+      <stop offset="1" stop-color="#d58658"/>
+    </linearGradient>
+    <radialGradient id="c-glow" cx=".5" cy=".5" r=".5">
+      <stop offset="0" stop-color="#ffb466" stop-opacity=".55"/>
+      <stop offset="1" stop-color="#ff7b3d" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="c-haze" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffc587" stop-opacity=".24"/>
+      <stop offset="1" stop-color="#ffc587" stop-opacity="0"/>
+    </linearGradient>
+    <pattern id="c-scan" width="4" height="4" patternUnits="userSpaceOnUse">
+      <rect width="4" height="1" fill="#fff" opacity=".045"/>
+      <rect y="2" width="4" height="1" fill="#000" opacity=".06"/>
+    </pattern>
+    <radialGradient id="c-vignette" cx=".5" cy=".46" r=".72">
+      <stop offset=".48" stop-color="#000" stop-opacity="0"/>
+      <stop offset="1" stop-color="#000" stop-opacity=".56"/>
+    </radialGradient>
+  </defs>
+
+  <rect width="1600" height="900" fill="url(#c-sky)"/>
+  <g fill="#ffe0b5">
+    <circle cx="190" cy="112" r="1.6" opacity=".62"/><circle cx="322" cy="68" r="1.2" opacity=".46"/>
+    <circle cx="512" cy="150" r="1.8" opacity=".58"/><circle cx="666" cy="86" r="1.1" opacity=".5"/>
+    <circle cx="862" cy="128" r="1.5" opacity=".38"/><circle cx="1360" cy="96" r="1.6" opacity=".55"/>
+    <circle cx="1482" cy="178" r="1.1" opacity=".42"/><circle cx="1214" cy="62" r="1.2" opacity=".5"/>
+    <circle cx="105" cy="242" r="1" opacity=".35"/><circle cx="750" cy="230" r="1.1" opacity=".3"/>
+  </g>
+
+  <circle cx="1100" cy="500" r="290" fill="url(#c-sun)"/>
+  <circle cx="1100" cy="500" r="68" fill="#ffe2ab" opacity=".92"/>
+  <ellipse cx="420" cy="478" rx="360" ry="24" fill="#d79578" opacity=".17"/>
+  <ellipse cx="1330" cy="518" rx="320" ry="18" fill="#ffd59e" opacity=".2"/>
+
+  <path d="M0 590 140 512l92 28 116-96 112 36 128-62 98 62 104-32 92 74 120-20 124 36 136-54 120 62 108-28 110 42v74H0Z" fill="#173843" opacity=".82"/>
+  <path d="M0 628 170 560l120 22 120-58 134 52 110-24 148 48 126-46 142 36 140-42 144 50 118-26 128 42v68H0Z" fill="#0d2531" opacity=".95"/>
+
+  <rect y="620" width="1600" height="280" fill="url(#c-water)"/>
+  <g opacity=".62">
+    <rect x="1062" y="642" width="76" height="4" rx="2" fill="#ffc885"/>
+    <rect x="1038" y="664" width="122" height="4" rx="2" fill="#f5a56e" opacity=".8"/>
+    <rect x="1080" y="690" width="48" height="3" rx="1.5" fill="#ffdca6" opacity=".7"/>
+    <rect x="1020" y="722" width="150" height="3" rx="1.5" fill="#f3a16f" opacity=".45"/>
+    <rect x="1090" y="760" width="44" height="3" rx="1.5" fill="#ffdaa1" opacity=".38"/>
+    <rect x="960" y="800" width="170" height="3" rx="1.5" fill="#ffab77" opacity=".25"/>
+    <rect x="1130" y="842" width="86" height="3" rx="1.5" fill="#ffce95" opacity=".22"/>
+    <rect x="660" y="712" width="130" height="3" rx="1.5" fill="#e69b6c" opacity=".2"/>
+    <rect x="250" y="770" width="170" height="3" rx="1.5" fill="#e9a06f" opacity=".16"/>
+  </g>
+
+  <g>
+    <ellipse cx="1110" cy="636" rx="430" ry="120" fill="url(#c-glow)" opacity=".7"/>
+    <polygon points="760,622 1220,622 1320,664 666,664" fill="#091820"/>
+    <polygon points="786,592 1196,592 1220,622 760,622" fill="#122a34"/>
+    <polygon points="1210,622 1320,664 1320,690 1210,650" fill="#07131b"/>
+    <polygon points="666,664 760,622 760,650 666,690" fill="#0b1c25"/>
+
+    <rect x="884" y="334" width="66" height="286" fill="url(#c-tower2)"/>
+    <polygon points="884,334 917,290 950,334" fill="#102834"/>
+    <polygon points="917,252 917,290 950,334 950,300" fill="#c07a56" opacity=".65"/>
+    <rect x="917" y="182" width="6" height="72" fill="#0a1a23"/>
+    <polygon points="913,186 922,160 926,186" fill="#ffc386"/>
+
+    <rect x="968" y="242" width="112" height="378" fill="url(#c-tower)"/>
+    <polygon points="968,242 998,206 1080,206 1080,242" fill="#0b1c26"/>
+    <rect x="1020" y="112" width="16" height="96" fill="#102a35"/>
+    <polygon points="1018,114 1028,78 1038,114" fill="#ffd092"/>
+    <polygon points="1080,242 1112,262 1112,642 1080,620" fill="#7c5c4e" opacity=".7"/>
+    <polygon points="998,206 1028,178 1062,178 1080,206" fill="#193943"/>
+    <rect x="1056" y="252" width="8" height="360" fill="#ffbe7f" opacity=".32"/>
+
+    <rect x="1148" y="356" width="78" height="264" fill="url(#c-tower2)"/>
+    <polygon points="1148,356 1174,322 1226,322 1226,356" fill="#0d222c"/>
+    <rect x="1183" y="264" width="6" height="62" fill="#0a1a23"/>
+    <polygon points="1180,266 1187,242 1194,266" fill="#ffc386"/>
+    <polygon points="1226,356 1250,370 1250,636 1226,620" fill="#8f634e" opacity=".62"/>
+
+    <rect x="884" y="468" width="342" height="16" fill="#102832"/>
+    <rect x="884" y="468" width="342" height="3" fill="#ffc488" opacity=".5"/>
+    <rect x="926" y="484" width="22" height="42" fill="#0b1d26"/>
+    <rect x="1064" y="484" width="26" height="42" fill="#0b1d26"/>
+    <rect x="1190" y="484" width="20" height="42" fill="#0b1d26"/>
+
+    <g fill="#ffd494">
+      <rect x="895" y="370" width="7" height="14" opacity=".9"/><rect x="919" y="402" width="7" height="14" opacity=".68"/>
+      <rect x="892" y="452" width="7" height="14" opacity=".55"/><rect x="992" y="282" width="9" height="18" opacity=".95"/>
+      <rect x="1026" y="322" width="9" height="18" opacity=".7"/><rect x="1044" y="272" width="9" height="18" opacity=".8"/>
+      <rect x="994" y="382" width="9" height="18" opacity=".65"/><rect x="1046" y="432" width="9" height="18" opacity=".85"/>
+      <rect x="1008" y="510" width="9" height="18" opacity=".75"/><rect x="1044" y="548" width="9" height="18" opacity=".55"/>
+      <rect x="1172" y="398" width="8" height="16" opacity=".86"/><rect x="1200" y="452" width="8" height="16" opacity=".6"/>
+      <rect x="1164" y="528" width="8" height="16" opacity=".6"/><rect x="1212" y="572" width="8" height="16" opacity=".45"/>
+    </g>
+    <g fill="#7be5d2" opacity=".66">
+      <rect x="1028" y="228" width="26" height="3"/><rect x="1034" y="194" width="14" height="3"/>
+      <rect x="924" y="316" width="18" height="3"/><rect x="1190" y="338" width="16" height="3"/>
+    </g>
+  </g>
+
+  <g fill="#07141c">
+    <polygon points="0,900 0,696 88,650 174,688 252,638 340,704 410,690 438,900"/>
+    <rect x="84" y="620" width="22" height="52"/><rect x="74" y="586" width="42" height="44"/>
+    <rect x="278" y="636" width="18" height="44"/><rect x="268" y="606" width="38" height="36"/>
+    <rect x="350" y="664" width="14" height="36"/><rect x="342" y="640" width="30" height="28"/>
+    <polygon points="1600,900 1600,684 1512,642 1452,672 1378,620 1302,676 1244,670 1214,900"/>
+    <rect x="1374" y="592" width="18" height="46"/><rect x="1364" y="566" width="38" height="34"/>
+    <rect x="1474" y="620" width="16" height="40"/><rect x="1464" y="594" width="36" height="32"/>
+  </g>
+  <g fill="#ffac70" opacity=".55">
+    <rect x="92" y="708" width="110" height="3"/><rect x="1390" y="690" width="86" height="3"/>
+  </g>
+
+  <rect y="540" width="1600" height="130" fill="url(#c-haze)"/>
+  <rect width="1600" height="900" fill="url(#c-scan)"/>
+  <rect width="1600" height="900" fill="url(#c-vignette)"/>
+</svg>

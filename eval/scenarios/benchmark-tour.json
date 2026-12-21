@@ -1,0 +1,49 @@
+{
+  "_comment": "Deterministic evaluation tour in the FrozenAB2 benchmark world. Fixed camera, fixed world rules, three time-of-day stops in one launch. Pair with eval/world-benchmark.json (world-tree hash eafb3de89ac8...) and explicit launch overrides from the evaluation suite; this file intentionally carries no profile block so launch-latched knobs cannot silently diverge.",
+  "pose": [68.16, 70.67, -300.81, 27.0, 31.65],
+  "scenarios": [
+    {
+      "id": "tour-noon",
+      "time": 6000,
+      "samples": 1,
+      "warmup": 180,
+      "settle": "built",
+      "capture": true,
+      "commands": [
+        "gamerule doDaylightCycle false",
+        "gamerule doWeatherCycle false",
+        "gamerule doMobSpawning false",
+        "gamerule keepInventory true",
+        "difficulty peaceful",
+        "weather clear",
+        "time set 6000"
+      ]
+    },
+    {
+      "id": "tour-golden",
+      "time": 9000,
+      "samples": 1,
+      "warmup": 180,
+      "settle": "built",
+      "capture": true,
+      "commands": [
+        "gamerule doDaylightCycle false",
+        "weather clear",
+        "time set 9000"
+      ]
+    },
+    {
+      "id": "tour-night",
+      "time": 18000,
+      "samples": 1,
+      "warmup": 180,
+      "settle": "built",
+      "capture": true,
+      "commands": [
+        "gamerule doDaylightCycle false",
+        "weather clear",
+        "time set 18000"
+      ]
+    }
+  ]
+}

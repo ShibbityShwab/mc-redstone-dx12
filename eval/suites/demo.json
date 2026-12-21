@@ -1,0 +1,14 @@
+{
+  "schema": "redstone.eval.suite/1",
+  "name": "scheduler-demo",
+  "description": "Safe CPU-only scheduler proof: correctness jobs run concurrently; performance jobs are strictly serial and never overlap them. Launch from the command center or evalctl.",
+  "qualityParallel": 2,
+  "jobs": [
+    {"id": "unit-alpha", "kind": "correctness", "title": "Unit / alpha", "type": "command", "argv": ["python", "-c", "import time; print('alpha start',flush=True); time.sleep(1.4); print('alpha ok',flush=True)"]},
+    {"id": "unit-beta", "kind": "correctness", "title": "Unit / beta", "type": "command", "argv": ["python", "-c", "import time; print('beta start',flush=True); time.sleep(1.4); print('beta ok',flush=True)"]},
+    {"id": "unit-gamma", "kind": "correctness", "title": "Unit / gamma", "type": "command", "argv": ["python", "-c", "import time; print('gamma start',flush=True); time.sleep(1.1); print('gamma ok',flush=True)"]},
+    {"id": "perf-garden", "kind": "performance", "title": "Perf / garden (exclusive)", "type": "command", "argv": ["python", "-c", "import time; print('garden perf exclusive start',flush=True); time.sleep(1.8); print('garden perf ok',flush=True)"]},
+    {"id": "perf-forest", "kind": "performance", "title": "Perf / forest (exclusive)", "type": "command", "argv": ["python", "-c", "import time; print('forest perf exclusive start',flush=True); time.sleep(1.4); print('forest perf ok',flush=True)"]},
+    {"id": "parity-tour", "kind": "parity", "title": "Parity / tour frames", "type": "command", "argv": ["python", "-c", "import time; print('parity start',flush=True); time.sleep(1.2); print('parity ok',flush=True)"]}
+  ]
+}

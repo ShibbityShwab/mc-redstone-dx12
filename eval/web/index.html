@@ -1,0 +1,265 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#070b10">
+  <meta name="description" content="Redstone Mission Control — live evaluation telemetry, verification lanes and benchmark evidence in one command center.">
+  <title>REDSTONE // MISSION CONTROL</title>
+  <link rel="icon" type="image/svg+xml" href="/web/assets/favicon.svg">
+  <link rel="stylesheet" href="/web/styles.css">
+  <script type="module" src="/web/app.js"></script>
+</head>
+<body>
+  <a class="skip-link" href="#board">Skip to instrument board</a>
+
+  <div class="app" id="app">
+    <div class="app__backdrop" aria-hidden="true"></div>
+    <h1 class="sr-only">Redstone // Mission Control — evaluation command center</h1>
+
+    <header class="topbar" aria-label="Mission control header">
+      <div class="brand" role="img" aria-label="Redstone, mission control">
+        <svg class="brand__mark" viewBox="0 0 48 48" aria-hidden="true" focusable="false">
+          <defs>
+            <linearGradient id="brand-edge" x1="6" y1="4" x2="42" y2="44" gradientUnits="userSpaceOnUse">
+              <stop offset="0" stop-color="#ffc08a"/>
+              <stop offset=".45" stop-color="#ff6b35"/>
+              <stop offset="1" stop-color="#b63216"/>
+            </linearGradient>
+            <radialGradient id="brand-core" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(24 23) rotate(90) scale(8)">
+              <stop offset="0" stop-color="#ffe0bc"/>
+              <stop offset=".45" stop-color="#ff7a3d"/>
+              <stop offset="1" stop-color="#ff5a22" stop-opacity="0"/>
+            </radialGradient>
+          </defs>
+          <polygon points="24,2.5 43,13.5 43,34.5 24,45.5 5,34.5 5,13.5" fill="#0b1219" stroke="url(#brand-edge)" stroke-width="1.7"/>
+          <polygon points="24,8.5 38,16.5 38,31.5 24,39.5 10,31.5 10,16.5" fill="none" stroke="#ffb27a" stroke-opacity=".26" stroke-width="1"/>
+          <path d="M24 11.5 36 18.5v11.5L24 37 12 30V18.5Z" fill="none" stroke="#ffc59a" stroke-opacity=".58" stroke-width="1.3"/>
+          <path d="M24 11.5V24m0 0 12 6M24 24 12 30" fill="none" stroke="#ff7a43" stroke-width="1.9" stroke-linecap="round"/>
+          <circle cx="24" cy="24" r="9" fill="url(#brand-core)" opacity=".85"/>
+          <circle cx="24" cy="24" r="2.7" fill="#ffd8b3"/>
+          <path d="M24 2.5v4M43 13.5l-3.5 2M43 34.5 39.5 32.5M24 45.5v-4M5 34.5l3.5-2M5 13.5 8.5 15.5" stroke="#ff9b61" stroke-width="1.3" stroke-linecap="round" opacity=".8"/>
+        </svg>
+        <div class="brand__copy">
+          <div class="brand__kicker">REDSTONE <span aria-hidden="true">//</span> EVALUATION SYSTEMS</div>
+          <div class="brand__title">MISSION CONTROL</div>
+        </div>
+      </div>
+
+      <nav class="preset-tabs" aria-label="Layout presets">
+        <button class="preset-tab" type="button" data-preset="overview" aria-pressed="true" title="Overview layout — press 1">
+          <kbd>1</kbd><span>Overview</span>
+        </button>
+        <button class="preset-tab" type="button" data-preset="performance" aria-pressed="false" title="Performance layout — press 2">
+          <kbd>2</kbd><span>Performance</span>
+        </button>
+        <button class="preset-tab" type="button" data-preset="quality" aria-pressed="false" title="Quality layout — press 3">
+          <kbd>3</kbd><span>Quality</span>
+        </button>
+        <button class="preset-tab" type="button" data-preset="ops" aria-pressed="false" title="Ops layout — press 4">
+          <kbd>4</kbd><span>Ops</span>
+        </button>
+      </nav>
+
+      <div class="topbar__right">
+        <span class="demo-badge" id="demo-badge" hidden>
+          <span class="demo-badge__mark" aria-hidden="true"></span>DEMO PREVIEW
+        </span>
+
+        <div class="clock" aria-label="Local mission clock">
+          <span class="clock__time" id="clock-time">--:--:--</span>
+          <span class="clock__date" id="clock-date">SYNCING CLOCK</span>
+        </div>
+
+        <button class="conn conn--connecting" id="conn-pill" type="button" aria-label="Connection status: connecting. Activate to retry now." title="Polling the evaluation center every 1000 ms. Activate to retry now.">
+          <span class="conn__led" aria-hidden="true"></span>
+          <span class="conn__text" id="conn-text">SYNCING</span>
+        </button>
+
+        <div class="topbar__actions">
+          <button class="top-btn perf-hold" id="perf-hold-btn" type="button" aria-pressed="false" aria-label="Performance lock: open. Activate to hold new performance jobs." title="Hold new performance jobs at the gate (POST /api/settings)">
+            <span class="top-btn__icon" id="perf-hold-icon" aria-hidden="true"></span>
+            <span class="top-btn__label">Perf lock</span>
+            <span class="perf-hold__state" id="perf-hold-state">OPEN</span>
+          </button>
+          <button class="top-btn" id="layout-btn" type="button" aria-haspopup="dialog" aria-controls="layout-dialog" aria-label="Customize visible tiles" title="Show or hide instrument tiles">
+            <span class="top-btn__icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" focusable="false"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 10h18M9 10v10"/></svg>
+            </span>
+            <span class="top-btn__label">Layout</span>
+          </button>
+          <button class="top-btn" id="fullscreen-btn" type="button" aria-label="Enter fullscreen (F)" title="Toggle fullscreen (F)">
+            <span class="top-btn__icon" id="fullscreen-icon" aria-hidden="true"></span>
+            <span class="top-btn__label" id="fullscreen-label">Fullscreen</span>
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <section class="command-deck" aria-label="Mission brief and vital signs">
+      <div class="brief">
+        <span class="brief__bar" aria-hidden="true"></span>
+        <div class="brief__copy">
+          <div class="overline">MISSION BRIEF <span class="slash" aria-hidden="true">//</span> <span id="brief-code">ACQUIRING SIGNAL</span></div>
+          <p class="brief__title" id="brief-title">Bringing mission control online.</p>
+          <p class="brief__sub" id="brief-sub">Waiting for the first state snapshot from the evaluation center.</p>
+        </div>
+      </div>
+
+      <div class="vitals" role="group" aria-label="Evaluation run summary">
+        <div class="vital vital--running">
+          <span class="vital__label">Running</span>
+          <strong class="vital__value" id="vital-running">0</strong>
+          <span class="vital__meta">in flight</span>
+        </div>
+        <div class="vital vital--queued">
+          <span class="vital__label">Queued</span>
+          <strong class="vital__value" id="vital-queued">0</strong>
+          <span class="vital__meta">at the gate</span>
+        </div>
+        <div class="vital vital--passed">
+          <span class="vital__label">Passed</span>
+          <strong class="vital__value" id="vital-passed">0</strong>
+          <span class="vital__meta">checks cleared</span>
+        </div>
+        <div class="vital vital--failed">
+          <span class="vital__label">Failed</span>
+          <strong class="vital__value" id="vital-failed">0</strong>
+          <span class="vital__meta">need review</span>
+        </div>
+        <div class="vital vital--clients">
+          <span class="vital__label">Clients</span>
+          <strong class="vital__value" id="vital-clients">0</strong>
+          <span class="vital__meta">links live</span>
+        </div>
+      </div>
+
+      <div class="deck-actions">
+        <button class="btn btn--primary btn--launch" id="new-benchmark-btn" type="button" aria-haspopup="dialog" aria-controls="benchmark-dialog" title="Launch a safe demo or queue a quality benchmark">
+          <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 5v14M5 12h14"/></svg>
+          <span>New benchmark</span>
+        </button>
+        <span class="deck-actions__hint">Safe demo or quality profile</span>
+      </div>
+    </section>
+
+    <main class="board-wrap" id="main">
+      <div class="board" id="board" aria-label="Instrument board"></div>
+      <div class="board-empty" id="board-empty" hidden>
+        <span class="board-empty__reticle" aria-hidden="true"></span>
+        <div class="overline">INSTRUMENT BOARD <span class="slash" aria-hidden="true">//</span> STANDBY</div>
+        <h2>All tiles are hidden.</h2>
+        <p>Open Layout in the header to bring your instruments back onto the board.</p>
+        <button class="btn btn--quiet" type="button" data-action="open-layout">Open layout</button>
+      </div>
+    </main>
+
+    <footer class="statusbar" aria-label="System status and shortcuts">
+      <div class="statusbar__left">
+        <span class="statusbar__led" aria-hidden="true"></span>
+        <span class="statusbar__mono" id="repo-branch">EVAL-CENTER</span>
+        <span class="statusbar__dim" id="center-version"></span>
+      </div>
+      <div class="statusbar__keys" aria-label="Keyboard shortcuts">
+        <span><kbd>F</kbd> fullscreen</span>
+        <span><kbd>1</kbd>–<kbd>4</kbd> layout</span>
+        <span><kbd>Space</kbd> pause feed</span>
+        <span><kbd>Esc</kbd> restore</span>
+      </div>
+      <div class="statusbar__right">
+        <span id="uptime">UPTIME 00:00:00</span>
+        <span class="statusbar__dot" aria-hidden="true">·</span>
+        <span>UI v1.0.0</span>
+      </div>
+    </footer>
+  </div>
+
+  <div class="max-backdrop" id="max-backdrop" hidden></div>
+
+  <dialog class="modal layout-dialog" id="layout-dialog" aria-labelledby="layout-title">
+    <div class="modal__panel">
+      <header class="modal__head">
+        <div>
+          <div class="overline">CUSTOMIZE <span class="slash" aria-hidden="true">//</span> INSTRUMENT VISIBILITY</div>
+          <h2 id="layout-title">Board layout</h2>
+        </div>
+        <button class="icon-btn icon-btn--dialog" type="button" data-action="close-dialog" aria-label="Close layout menu">
+          <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m6 6 12 12M18 6 6 18"/></svg>
+        </button>
+      </header>
+      <p class="modal__lede">Choose which instruments stay on the board. Drag any tile grip to reorder; resize or maximize from each tile header.</p>
+      <div class="layout-list" id="layout-list"></div>
+      <footer class="modal__foot modal__foot--split">
+        <button class="btn btn--quiet btn--sm" type="button" data-action="show-all-tiles">Show all tiles</button>
+        <div class="modal__foot-right">
+          <button class="btn btn--quiet btn--sm" type="button" data-action="reset-layout">Reset to Overview</button>
+          <button class="btn btn--primary btn--sm" type="button" data-action="close-dialog">Done</button>
+        </div>
+      </footer>
+    </div>
+  </dialog>
+
+  <dialog class="modal benchmark-dialog" id="benchmark-dialog" aria-labelledby="benchmark-title">
+    <div class="modal__panel">
+      <header class="modal__head">
+        <div>
+          <div class="overline">LAUNCH CONTROL <span class="slash" aria-hidden="true">//</span> NEW BENCHMARK</div>
+          <h2 id="benchmark-title">Choose a flight profile</h2>
+        </div>
+        <button class="icon-btn icon-btn--dialog" type="button" data-action="close-dialog" aria-label="Close new benchmark dialog">
+          <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m6 6 12 12M18 6 6 18"/></svg>
+        </button>
+      </header>
+      <div class="launch-options" id="benchmark-options"></div>
+      <div class="launch-note" id="benchmark-note"></div>
+    </div>
+  </dialog>
+
+  <dialog class="lightbox-dialog" id="lightbox-dialog" aria-labelledby="lightbox-title">
+    <div class="lightbox">
+      <header class="lightbox__bar">
+        <div class="lightbox__heading">
+          <div class="overline">ARTIFACT <span class="slash" aria-hidden="true">//</span> FRAME INSPECTOR</div>
+          <h2 id="lightbox-title">Artifact preview</h2>
+        </div>
+        <div class="lightbox__tools">
+          <span class="lightbox__counter" id="lightbox-counter">01 / 01</span>
+          <a class="icon-btn" id="lightbox-open" href="#" target="_blank" rel="noopener" aria-label="Open the original artifact in a new tab" title="Open original artifact">
+            <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M14 5h5v5M19 5l-8 8M11 6H6a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-5"/></svg>
+          </a>
+          <button class="icon-btn" type="button" data-action="close-lightbox" aria-label="Close frame inspector">
+            <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m6 6 12 12M18 6 6 18"/></svg>
+          </button>
+        </div>
+      </header>
+      <div class="lightbox__stage" id="lightbox-stage">
+        <button class="lightbox__nav lightbox__nav--prev" type="button" data-action="lightbox-prev" aria-label="Previous artifact">
+          <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m15 5-7 7 7 7"/></svg>
+        </button>
+        <div class="lightbox__image-wrap" id="lightbox-image-wrap">
+          <span class="img-fallback">FRAME SIGNAL LOST</span>
+          <img id="lightbox-image" src="" alt="">
+        </div>
+        <button class="lightbox__nav lightbox__nav--next" type="button" data-action="lightbox-next" aria-label="Next artifact">
+          <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m9 5 7 7-7 7"/></svg>
+        </button>
+      </div>
+      <footer class="lightbox__caption">
+        <div class="lightbox__copy">
+          <div class="lightbox__source" id="lightbox-source"></div>
+          <p class="lightbox__meta" id="lightbox-meta"></p>
+        </div>
+        <div class="lightbox__hint"><kbd>←</kbd><kbd>→</kbd> browse <span aria-hidden="true">·</span> <kbd>Esc</kbd> close</div>
+      </footer>
+    </div>
+  </dialog>
+
+  <div class="toast-stack" id="toasts" aria-live="polite" aria-atomic="false"></div>
+  <div class="sr-only" id="sr-live" aria-live="polite" aria-atomic="true"></div>
+
+  <noscript>
+    <div class="noscript">REDSTONE // MISSION CONTROL requires JavaScript to connect to the evaluation center.</div>
+  </noscript>
+</body>
+</html>

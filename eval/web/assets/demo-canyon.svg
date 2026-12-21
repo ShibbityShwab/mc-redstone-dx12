@@ -1,0 +1,101 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="900" viewBox="0 0 1600 900" preserveAspectRatio="xMidYMid slice">
+  <defs>
+    <linearGradient id="r-sky" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#170c19"/>
+      <stop offset=".32" stop-color="#3a192a"/>
+      <stop offset=".58" stop-color="#8f3a35"/>
+      <stop offset=".76" stop-color="#ec7e4d"/>
+      <stop offset=".9" stop-color="#ffbb77"/>
+      <stop offset="1" stop-color="#934b3c"/>
+    </linearGradient>
+    <radialGradient id="r-sun" cx=".5" cy=".5" r=".5">
+      <stop offset="0" stop-color="#fff0cf" stop-opacity=".98"/>
+      <stop offset=".24" stop-color="#ffc987" stop-opacity=".6"/>
+      <stop offset=".66" stop-color="#ff8c50" stop-opacity=".16"/>
+      <stop offset="1" stop-color="#ff8c50" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="r-mesa" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#b95435"/>
+      <stop offset=".26" stop-color="#79301f"/>
+      <stop offset=".72" stop-color="#35181b"/>
+      <stop offset="1" stop-color="#1a0d14"/>
+    </linearGradient>
+    <linearGradient id="r-mesa2" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#e07d48"/>
+      <stop offset=".18" stop-color="#a54a2e"/>
+      <stop offset=".7" stop-color="#4d2021"/>
+      <stop offset="1" stop-color="#22111a"/>
+    </linearGradient>
+    <linearGradient id="r-near" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#582522"/>
+      <stop offset=".36" stop-color="#30151c"/>
+      <stop offset="1" stop-color="#140a11"/>
+    </linearGradient>
+    <linearGradient id="r-river" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffdb9e"/>
+      <stop offset=".22" stop-color="#ff9f62"/>
+      <stop offset=".58" stop-color="#cb5f44"/>
+      <stop offset="1" stop-color="#7c363a"/>
+    </linearGradient>
+    <radialGradient id="r-vignette" cx=".5" cy=".46" r=".72">
+      <stop offset=".48" stop-color="#000" stop-opacity="0"/>
+      <stop offset="1" stop-color="#000" stop-opacity=".55"/>
+    </radialGradient>
+    <pattern id="r-scan" width="4" height="4" patternUnits="userSpaceOnUse">
+      <rect width="4" height="1" fill="#fff" opacity=".04"/>
+      <rect y="2" width="4" height="1" fill="#000" opacity=".065"/>
+    </pattern>
+  </defs>
+
+  <rect width="1600" height="900" fill="url(#r-sky)"/>
+  <g fill="#ffe0bb">
+    <circle cx="150" cy="96" r="1.4" opacity=".55"/><circle cx="288" cy="164" r="1.1" opacity=".38"/>
+    <circle cx="470" cy="84" r="1.5" opacity=".5"/><circle cx="660" cy="142" r="1.1" opacity=".35"/>
+    <circle cx="1250" cy="76" r="1.3" opacity=".42"/><circle cx="1446" cy="130" r="1.5" opacity=".5"/>
+    <circle cx="1514" cy="54" r="1.1" opacity=".38"/>
+  </g>
+
+  <circle cx="790" cy="510" r="340" fill="url(#r-sun)"/>
+  <circle cx="790" cy="510" r="86" fill="#ffe3ae" opacity=".93"/>
+  <ellipse cx="380" cy="430" rx="330" ry="20" fill="#e98863" opacity=".2"/>
+  <ellipse cx="1170" cy="474" rx="360" ry="18" fill="#ffd198" opacity=".18"/>
+
+  <g fill="none" stroke="#4b1f26" stroke-width="3" stroke-linecap="round" opacity=".72">
+    <path d="M1090 240q16-14 32 0q16-14 32 0"/><path d="M1190 200q11-10 22 0q11-10 22 0"/>
+    <path d="M1288 270q9-8 18 0q9-8 18 0"/>
+  </g>
+
+  <path d="M0 552 150 506l110 22 100-38 120 32 130-54 130 48 116-28 136 42 120-34 150 44 132-26 116 36v82H0Z" fill="#602a2c" opacity=".82"/>
+  <path d="M0 598 174 558l126 14 130-42 144 38 126-18 142 34 124-28 142 30 140-16 124 30 120-18 108 24v60H0Z" fill="#351822" opacity=".95"/>
+
+  <path d="M0 900 0 596 122 580 210 552 330 548 420 574 532 590 650 640 720 724 760 838 772 900Z" fill="url(#r-mesa)"/>
+  <path d="M122 580 210 552 330 548 420 574 380 570 282 574 190 592 128 640 78 684Z" fill="#f09a5c" opacity=".34"/>
+  <path d="M150 624h228v5H150Zm38 34h170v5H188Zm68 38h130v5H256Z" fill="#f5a56c" opacity=".12"/>
+
+  <path d="M1600 900 1600 566 1500 546 1396 552 1300 526 1210 548 1132 586 1080 650 1052 730 1042 830 1036 900Z" fill="url(#r-mesa2)"/>
+  <path d="M1500 546 1396 552 1300 526 1210 548 1240 564 1346 552 1466 580 1542 610Z" fill="#ffc180" opacity=".36"/>
+  <path d="M1350 606h168v5h-168Zm-42 36h124v5h-124Zm72 42h92v5h-92Z" fill="#ffbf82" opacity=".12"/>
+
+  <path d="M690 900 C680 820 706 760 752 708 C798 656 870 628 856 582 C840 530 778 500 760 468 C746 444 760 420 790 404 L800 424 C778 440 768 456 780 474 C812 512 888 536 908 590 C930 648 862 684 818 730 C772 780 764 842 778 900Z" fill="url(#r-river)"/>
+  <path d="M780 476 C812 514 886 540 906 590" fill="none" stroke="#fff0ce" stroke-width="6" opacity=".5"/>
+  <path d="M716 900 C714 828 740 768 786 720 C822 682 862 654 872 606" fill="none" stroke="#fff0ce" stroke-width="3" opacity=".4"/>
+  <path d="M0 900 0 704 104 674 190 690 260 648 348 678 426 740 486 824 512 900Z" fill="url(#r-near)"/>
+  <path d="M1600 900 1600 676 1506 648 1426 678 1358 654 1282 700 1218 768 1192 838 1178 900Z" fill="url(#r-near)"/>
+  <path d="M104 674 190 690 260 648 220 668 152 686 82 706Z" fill="#ffad70" opacity=".25"/>
+  <path d="M1506 648 1426 678 1358 654 1398 676 1472 686 1540 660Z" fill="#ffad70" opacity=".22"/>
+
+  <g fill="#1d0e15">
+    <polygon points="248,652 268,570 288,652"/><polygon points="278,660 304,548 330,660"/>
+    <polygon points="1326,660 1348,578 1368,660"/><polygon points="1358,664 1382,560 1408,664"/>
+    <rect x="304" y="600" width="8" height="58"/><rect x="346" y="636" width="8" height="54"/>
+    <rect x="1298" y="584" width="8" height="72"/><rect x="1334" y="642" width="8" height="44"/>
+  </g>
+
+  <g fill="#ffd19c" opacity=".5">
+    <rect x="0" y="812" width="120" height="3"/><rect x="1482" y="808" width="118" height="3"/>
+    <rect x="392" y="858" width="70" height="3"/><rect x="1222" y="862" width="84" height="3"/>
+  </g>
+  <rect y="504" width="1600" height="90" fill="#ffbd80" opacity=".12"/>
+  <rect width="1600" height="900" fill="url(#r-scan)"/>
+  <rect width="1600" height="900" fill="url(#r-vignette)"/>
+</svg>
