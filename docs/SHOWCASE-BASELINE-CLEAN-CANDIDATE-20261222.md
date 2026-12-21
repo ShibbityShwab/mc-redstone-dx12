@@ -54,6 +54,14 @@ Only the factory instance's benchmark save was replaced; the user's save was not
   be promoted over this one.
 - Keep exact-pixel gating on static shots only; moving shots are tolerance-only due
   pose/crowd/frame timing.
+- **Banner state caution (round 28):** inspecting this `cleanctrl` candidate's Foundry/Vista
+  frames against a pack-enabled clean-world run showed the no-pack control rendered colored
+  standing banners **black** in those shots (whereas the pack arm rendered them colored);
+  earlier drifted-world `r20ctrl` no-pack rendered them colored. Banner rendering appears
+  order/cache dependent independent of the pack. **Do not promote this candidate as-is**;
+  first fix banner stability, then recapture a clean no-pack pass and regenerate the
+  envelope. The candidate remains useful drift/baseline evidence and its gate self-check
+  proves mechanical validity, not visual finality.
 - Do not base a baseline on a pack-enabled run: full RedstonePBR 1.1.0 still shows residual
   extra slabs/horizon geometry and a Horde settle warning on the clean world; minimal
   relocated+calibrated pack is the clean non-vanilla test vector (see

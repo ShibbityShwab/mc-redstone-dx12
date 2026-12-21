@@ -635,6 +635,36 @@ exit; the file has been re-aligned after this launch.
   rendered1281/presented2282, uplift **1.78×**, prepareOk1281/1281, guard released, HUD
   failures0; vanilla startup atlas sprites1332 flags0 size2048.
 
+## Round 28 addendum — canonical noenv-v3 clean-world 29-shot showcase + control banner anomaly
+
+- **Canonical `RedstonePBR-1.1.0-em1_32-relocated-noenv-v3.zip`** (`c1d16df8…`,8173910B,
+  entries14419, built with fixed helper `--factor0.03125 --relocate-sidecars
+  --strip-environment`) on freshly reset FrozenAB2 world vs clean-template no-pack
+  `cleanctrl-20261222`: **both arms29/29 capture OK,29/29 warnings[]**. MAE mean**5.04**,
+  min0.50, max16.62 (down from unmodified full/drifted max29.83; no Horde TLAS warning).
+  Per-scene: Atrium1.49/0.93/5.83/1.31/2.64; Forge1.11/4.38/6.15/13.08/1.73; Horde
+  0.50/6.08/2.33/3.84/10.54; Foundry0.95/16.62/12.49/6.78/12.94; Cavern
+  0.81/0.64/0.53/5.84/13.09; Vista8.17/0.98/3.69/0.71. Mean luma109.64→109.96,
+  p99220.55→220.51, luma≥220 2.716→2.574%, all≥245 .0085→.0114% (max.1476%), dark<8
+  .3888→.2472%. One-pass fps Atrium45.8/Forge44.4/Horde49.3/Foundry55.7/Cavern56.2/Vista57.0.
+  Pack arm visually clean all six: Horde pure sky no slabs, Foundry pure sky no horizon
+  hills/warnings, colored banners, faithful normal relief/calibrated emission.
+- **Control banner anomaly discovered:** cleanctrl no-pack arm rendered Foundry be-pan and
+  Vista banners **black** while the pack arm rendered them colored; earlier r20ctrl no-pack
+  on drifted world rendered colored. This inflates moving Foundry be-pan MAE12.49 and Vista
+  pan3.69; static heroes low. Banner color state appears order/cache-dependent independent
+  of pack. **Clean baseline candidate must be recaptured after dedicated banner-stability
+  fix and is not promotion-ready**; docs/evidence/parity updated. Evidence
+  `docs/evidence/pr110-pack-test-20261222/pr110v3-full-*.jsonl` (6), `pr110v3-paired-*.png`
+  (6), `pr110v3-paired-report.json`, updated summary. No code/default change this round;
+  GPU runs/docs only.
+- **Round-28 live hand-back:** canonical pack removed, factory world reset from template
+  (hash OK), `resourcePacks:[]`, clouds true/128, configs aligned. Tracked live client
+  **PID 14904** (owned48) is in-world at live-forest max-quality all-on on DLL `02877688…`:
+  launch row **55.4 fps**, masks **1.0000/1.0000**, capture yes; steady FG at t≈31.6 s:
+  rendered1234/presented2183, uplift **1.77×**, prepareOk1234/1234, guard released, HUD
+  failures0; vanilla startup atlas sprites1332 flags0 size2048.
+
 ## Round 24 addendum (goal round 23 continuation) — black-banner false lead corrected
 
 - **Root cause found: old calibration helper corrupted `particle/sga_s.png`.** Testing the

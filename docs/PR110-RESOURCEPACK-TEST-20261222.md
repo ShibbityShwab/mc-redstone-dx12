@@ -183,3 +183,32 @@ Artifacts: `pr110clean-full-*.jsonl`, `pr110clean-horde-hero-residual-slabs.png`
 - Evidence additions: `noenv-helper-foundry-hero{.jsonl,-clean.png}`,
   `noenv-manual-horde-hero{...}`, `noclouds-horde-hero{...}`, updated summary; helper test
   `test_strip_environment_removes_cloud_textures_but_keeps_full_payload`.
+
+### 8. Canonical clean-world 29-shot validation of noenv-v3 (round 28)
+
+Full `RedstonePBR-1.1.0-em1_32-relocated-noenv-v3.zip` (`c1d16df8…`) on a freshly reset
+FrozenAB2 world vs clean-template no-pack control `cleanctrl-20261222`:
+
+- **Both arms 29/29 captures OK, 29/29 `warnings=[]`.**
+- **MAE mean 5.04, min 0.50, max 16.62** (previous unmodified full/drifted max 29.83;
+  no Horde TLAS warning). Per scene: Atrium1.49/0.93/5.83/1.31/2.64;
+  Forge1.11/4.38/6.15/13.08/1.73; Horde**0.50**/6.08/2.33/3.84/10.54;
+  Foundry**0.95**/16.62/12.49/6.78/12.94; Cavern0.81/0.64/0.53/5.84/13.09;
+  Vista8.17/**0.98**/3.69/**0.71**.
+- Mean luma109.64→109.96, p99220.55→220.51, luma≥220 2.716→2.574%, all≥245
+  .0085→.0114% (max shot .1476%), dark<8 .3888→.2472%. One-pass fps: Atrium45.8, Forge44.4,
+  Horde49.3, Foundry55.7, Cavern56.2, Vista57.0.
+- Pack arm visually clean: Horde pure sky/no slabs, Foundry pure sky/no horizon hills and no
+  settle warning, colored banners, faithful normal relief/calibrated emission across all
+  six scenes.
+- **Control banner anomaly:** in this reset `cleanctrl` no-pack arm, Foundry be-pan and
+  Vista banners rendered black, while the pack arm rendered them colored. Earlier `r20ctrl`
+  no-pack on drifted world rendered them colored. That inflates moving Foundry be-pan
+  MAE12.49 and Vista pan3.69; static heroes remain low (Foundry0.95, Horde0.50). Banner color
+  state appears unstable/order-dependent independent of the pack, so the clean baseline
+  candidate must be recaptured after a dedicated banner-stability fix before promotion.
+
+Evidence: `pr110v3-full-<scene>.jsonl` six, `pr110v3-paired-<scene>.png` six,
+`pr110v3-paired-report.json`, updated summary in `docs/evidence/pr110-pack-test-20261222/`.
+Canonical current-main non-vanilla pack: full PR1.1.0 built with fixed helper
+`--factor 0.03125 --relocate-sidecars --strip-environment` (or minimal payload).

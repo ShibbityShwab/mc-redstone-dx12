@@ -212,7 +212,7 @@
     }
   },
   "world_state_note": "Same-session no-pack control r20ctrl-20261222 is authoritative for pack comparison. Old pinned-20261221 vs new control drift mean6.84 (max31.73) because current factory world has drifted (e.g., shared beige cloud/terrain shapes in Horde hero and horizon hills in Foundry hero appear in both pack and no-pack current runs). Baseline refresh candidate should be re-captured from clean world template before promotion.",
-  "conclusion": "RedstonePBR 1.1.0 needs fixed helper preprocessing: relocate sidecars, alpha1/32 (particle/sga_s untouched), and strip textures/environment (clouds.png) on current main. Minimal or full-minus-environment packs are clean on reset world: banners colored, Horde/Foundry hero warnings[] luma match, hero MAE0.73/1.67. Full unmodified v2full still triggers pack-provided clouds + Horde TLAS settle warning; not clean-validated.",
+  "conclusion": "Canonical current-main pack: full PR1.1.0 with fixed helper --factor0.03125 --relocate-sidecars --strip-environment (noenv-v3): clean-world full29 all29 capture OK/warnings[], MAE mean5.04 max16.62, static heroes0.50-1.49, pack renders colored banners/no pack clouds, no horizon hills/slabs. Minimal also clean. Unmodified full v2full still renders clouds and should not be used raw. Banner rendering shows control black-banner anomaly independent of pack; baseline candidate must be recaptured after banner state stabilizes.",
   "pr110v2_full_showcase": {
     "pack": "RedstonePBR-1.1.0-em1_32-relocated-v2full.zip sha256952c7494... full 14433 entries relocated+1/32 via fixed helper",
     "control": "r20ctrl-20261222 same-session no-pack cloud-pinned",
@@ -387,6 +387,84 @@
       },
       "noclouds_only": "skipping only clouds.png from v2full gives Horde hero luma142.9 warnings[] pure sky, confirming clouds.png is the trigger.",
       "recommendation": "Canonical full pack helper command should include --strip-environment (or strip clouds.png); minimal payload also excludes environment. Renderer should honor cloud pin regardless of pack-provided clouds texture."
+    }
+  },
+  "pr110v3_clean_full_showcase": {
+    "pack": "RedstonePBR-1.1.0-em1_32-relocated-noenv-v3.zip sha c1d16df8534d0c4f5d7aca20687cd216d01791d9ab8fbd00440a87706616d4ac 8173910B entries14419 relocated+1/32 fixed helper --strip-environment",
+    "world": "reset FrozenAB2 template each run; cleanctrl no-pack same session",
+    "shots": 29,
+    "captures_ok": true,
+    "warnings": 0,
+    "mae_mean": 5.04,
+    "mae_min": 0.496,
+    "mae_max": 16.62,
+    "per_scene_mae": {
+      "atrium": [
+        1.49,
+        0.93,
+        5.83,
+        1.31,
+        2.64
+      ],
+      "forge": [
+        1.11,
+        4.38,
+        6.15,
+        13.08,
+        1.73
+      ],
+      "horde": [
+        0.5,
+        6.08,
+        2.33,
+        3.84,
+        10.54
+      ],
+      "foundry": [
+        0.95,
+        16.62,
+        12.49,
+        6.78,
+        12.94
+      ],
+      "cavern": [
+        0.81,
+        0.64,
+        0.53,
+        5.84,
+        13.09
+      ],
+      "vista": [
+        8.17,
+        0.98,
+        3.69,
+        0.71
+      ]
+    },
+    "control_mean_luma_mean": 109.6448,
+    "pack_mean_luma_mean": 109.9597,
+    "pack_max_luma_mean": 186.13,
+    "control_mean_luma_p99": 220.5514,
+    "pack_mean_luma_p99": 220.5097,
+    "pack_max_luma_p99": 234.56,
+    "control_mean_ge220": 2.7161,
+    "pack_mean_ge220": 2.5744,
+    "pack_max_ge220": 20.981,
+    "control_mean_all_ge245": 0.0085,
+    "pack_mean_all_ge245": 0.0114,
+    "pack_max_all_ge245": 0.1476,
+    "control_mean_dark_lt8": 0.3888,
+    "pack_mean_dark_lt8": 0.2472,
+    "pack_max_dark_lt8": 1.5411,
+    "visual_review": "Pack arm all29 warnings[]: Horde pure sky no slabs, Foundry pure sky no horizon hills/warnings, banners colored; Vista/Cavern/Atrium/Forge faithful normal relief and calibrated emission. Control arm cleanctrl unexpectedly rendered Foundry/Vista banners black (while pack arm colored), inflating moving Foundry be-pan MAE12.49 and Vista pan3.69; static hero Foundry0.95, Horde0.50. Banner color state appears unstable/order-dependent independent of pack; clean baseline candidate should be recaptured after dedicated banner stability fix.",
+    "banner_control_anomaly": "cleanctrl no-pack run after reset shows black banners in Foundry be-pan and Vista static/pan; earlier r20ctrl no-pack on drifted world showed colored banners. Pack noenv-v3 shows colored banners. Do not promote cleanctrl-derived baseline candidate until banner rendering state is stable and re-captured.",
+    "one_pass_fps_context": {
+      "atrium": 45.8,
+      "forge": 44.4,
+      "horde": 49.3,
+      "foundry": 55.7,
+      "cavern": 56.2,
+      "vista": 57.0
     }
   }
 }
