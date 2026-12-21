@@ -382,6 +382,14 @@ exit; the file has been re-aligned after this launch.
   sidecar-only emission0 regression (Cavern palette must match control). Pack removed,
   options restored resourcePacks[]; doc `docs/LABPBR-SIDECAR-ISOLATION-20261221.md` +
   evidence `docs/evidence/labpbr-sidecar-isolation-20261221/`. No renderer/default change.
+- **Round-13 live hand-back (docs commit `e8ccf70`):** tracked client **PID 23356** (owned 48)
+  is live in-world at live-forest max-quality all-on on DLL `02877688…`: launch row **49.7 fps**
+  (still below earlier 60–65 fps rows after sustained runs), masks **1.0000/1.0000**, capture
+  yes; steady FG at t≈36.6 s: rendered 1220 / presented 2164, uplift **1.77×**, prepareOk
+  1220/1220, guard released, HUD failures 0. Sidecar test pack removed,
+  `resourcePacks:[]`, clouds true/128, configs aligned; startup log vanilla atlas
+  `sprites=1332 labpbr_s=0 labpbr_n=0 flags=0 size=2048x2048`. Code unchanged since
+  round-11 unit / round-9 smoke; round 13 added evidence/docs and GPU runs only.
 - **Round-12 live hand-back (docs commit `dbc73da`):** tracked client **PID 11236** (owned 48)
   is live in-world at live-forest max-quality all-on on DLL `02877688…`: launch row **48.6 fps**
   (lower than earlier 60–65 fps rows after sustained pack/showcase load), masks
