@@ -1089,3 +1089,26 @@ exit; the file has been re-aligned after this launch.
   capture yes; steady FG at t≈31.4 s: rendered1255/presented2231, uplift **1.78×**,
   prepareOk1255/1255, guard released, HUD failures0; vanilla startup atlas sprites1332
   flags0 size2048.
+
+## Round 42 addendum — second hardened parallel pass not clean; stability remains open
+
+- Re-ran full hardened two-client quality (`q-settle7`, final jar58698790, fresh reset):
+  58/58 captures OK, but **5 Horde warnings** `settle timeout (TLAS never stopped growing)`
+  (i1 crimson-herd-pan; i1/i2 crimson-balcony-dolly and crimson-lava-night; captures ok).
+  Max slot luma gap7.84, mean slot MAE5.74.
+- Vista wing stayed clean159.78/159.72 MAE0.98, rings0.60, pan5.67; Atrium/Forge/Foundry/
+  Horde heroes MAE0.90–1.23. But Cavern i2 was darker in reflection83.87/76.03 MAE23.86 and
+  tunnel77.04/72.14 MAE15.69 (similar to earlier q-settle2 outlier), Foundry flyover MAE
+  24.49 timing. No blurred/icon/wrong-palette frames observed.
+- Interpretation: original capture corruption defects remain fixed, but parallel lane has
+  **intermittent TLAS settle warnings and slot lighting/history divergence**; q-settle6
+  alone was not proof of full stability. Keep parallel diagnostic/quality-only; serial
+  matrix remains trusted. `fix-parallel-capture` reopened pending. Evidence `q-settle7-*`
+  12 JSONLs + stats under two-client-probe; summary/doc/parity updated.
+- **Round-42 live hand-back:** world reset from FrozenAB2 template (hash OK),
+  `resourcePacks:[]`, clouds true/128, configs aligned. Tracked live client **PID 9440**
+  (owned48) is in-world at live-forest max-quality all-on on DLL `02877688…` with jar
+  `58698790…`: launch row **60.0 fps**, masks **1.0000/1.0000**, capture yes; steady FG at
+  t≈31.4 s: rendered1190/presented2097, uplift **1.76×**, prepareOk1190/1190, guard
+  released, HUD failures0; vanilla startup atlas sprites1332 flags0 size2048. No code
+  change this round; round41 gates remain valid.
