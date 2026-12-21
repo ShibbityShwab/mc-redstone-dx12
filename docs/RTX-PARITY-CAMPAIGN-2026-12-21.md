@@ -933,3 +933,23 @@ exit; the file has been re-aligned after this launch.
   t≈32.1 s: rendered1241/presented2196, uplift **1.77×**, prepareOk1241/1241, guard released,
   HUD failures0; vanilla startup atlas sprites1332 flags0 size2048. No code/default change;
   GPU runs/docs only.
+
+## Round 35 addendum — parallel capture corruption persists with hud_native=0
+
+- Two-client parallel Vista quality job with **`hud_native=0`** (native HUD callback off,
+  vanilla HUD), `amd_fg=1`: 8 rows capture OK/warnings[], static frames visually valid, but
+  `vista-moving-pan-fg` still **corrupt in both slots**: i1 blurred icon/image-like frame
+  (luma151.0), i2 blurred cyan slabs + icon overlay (luma150.5), slot MAE67.28. So parallel
+  corruption is not native-HUD-only; persists FG on/off and HUD native on/off. Likely
+  swapchain/present-dump or GPU concurrency state. Evidence `q-nohud-vista-*` JSONLs/corrupt
+  PNGs under `docs/evidence/two-client-probe-20261222/`, updated summary, doc
+  `TWO-CLIENT-PARALLEL-PROBE-20261222.md`, parity row. Parallel lane remains diagnostic-only;
+  serial captures trusted. No code/default change this round; GPU runs/docs only.
+- **Round-35 live hand-back:** factory world reset from template (hash OK) before relaunch.
+  A leftover PrismLauncher console for `DX12-26.4-factory-p2` from our parallel probe was
+  untracked/blocking preflight; it had no javaw child and exited cleanly after graceful
+  CloseMainWindow requests (no game process killed). Relaunch succeeded. Tracked live client
+  **PID 15516** (owned48) is in-world at live-forest max-quality all-on on DLL `02877688…`
+  with fixed jar `9f97ad90…`: launch row **64.5 fps**, masks **1.0000/1.0000**, capture yes;
+  steady FG at t≈31.4 s: rendered1246/presented2214, uplift **1.78×**, prepareOk1246/1246,
+  guard released, HUD failures0; vanilla startup atlas sprites1332 flags0 size2048.

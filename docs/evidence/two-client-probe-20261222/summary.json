@@ -3,7 +3,10 @@
   "date": "2026-12-22",
   "harness": "deterministic deploy/cloud-pinned current build 5ae536f",
   "fgon_probe": {
-    "tags": ["showcase-quality-r19-forge", "showcase-quality-r19-vista"],
+    "tags": [
+      "showcase-quality-r19-forge",
+      "showcase-quality-r19-vista"
+    ],
     "forge": "all5 slot-consistent, MAE0.71-9.30",
     "vista": "moving-pan-fg corrupt both slots: i1 luma43.1 p9996.2 blurred red/purple texture + tiny icon; i2 luma197.7 p99206.6 sky/roof wrong frame; MAE153.38; other3 Vista shots MAE0.86-5.19"
   },
@@ -23,5 +26,14 @@
     ],
     "other_large_slot_diffs": "foundry lamp-flyover MAE29.15 (luma103.37 vs110.03,p99diff216), vista wing-waterfall MAE15.30, atrium reflection/apse MAE14.53/14.16, forge crane15.91, cavern reflection14.58; motion timing possible, visual suspect",
     "conclusion": "two-client parallel capture corruption persists with FG off and on current deterministic harness; all rows capture.ok/warnings empty. Not FG-specific. Serial matrix remains trusted."
+  },
+  "hud_native_off_probe_round35": {
+    "tag": "q-nohud-20261223-vista",
+    "settings": "parallel two-client Vista quality job with hud_native=0 (native HUD callback disabled, vanilla HUD), amd_fg=1, defaults otherwise",
+    "rows": 8,
+    "captures_ok": true,
+    "warnings": [],
+    "result": "static images visually valid but moving-pan-fg corrupt in BOTH slots: i1 blurred image/icon-like frame (luma151.0), i2 blurred cyan slabs/icon overlay (luma150.5), MAE67.28; avenue/rings/wings also large slot diffs likely timing/visual differences. Disabling native HUD does not fix parallel capture corruption.",
+    "conclusion": "Parallel corruption persists FG off and HUD native off; likely swapchain/present-dump or GPU concurrency state. Suite remains diagnostic-only."
   }
 }

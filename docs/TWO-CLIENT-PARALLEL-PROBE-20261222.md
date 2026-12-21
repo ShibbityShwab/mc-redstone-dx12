@@ -47,3 +47,13 @@ full FG-off 12 JSONLs, five visually inspected corrupt PNGs, per-shot stats, sum
   swapchain-dump path (e.g. whether slot 1/2 share a staged surface or capture lock lifetime).
 - Until fixed, use serial matrix/quality captures for visual acceptance; keep parallel suite
   diagnostic-only. Do not lower quality gates to accept these frames.
+
+## Round 35 follow-up — `hud_native=0` probe
+
+Parallel two-client Vista quality job with `hud_native=0` (native HUD callback disabled,
+vanilla HUD), `amd_fg=1`: 8 rows capture OK, warnings[]. Static frames looked valid, but
+`vista-moving-pan-fg` remained **corrupt in both slots**: i1 blurred icon/image-like frame
+(luma151.0), i2 blurred cyan slabs with icon-like overlay (luma150.5), MAE67.28. Disabling
+the native HUD does not fix parallel capture corruption. Evidence:
+`q-nohud-vista-i{1,2}.jsonl`, `q-nohud-vista-i{1,2}-moving-pan-corrupt.png`, updated summary.
+Parallel lane remains diagnostic-only; serial captures trusted.
