@@ -334,8 +334,15 @@ impl MaterialStore {
                     .splice(at..at, self.grids[&node].iter().copied());
                 self.snapshot.grid_sections = self.section_nodes.len() as u32;
                 self.snapshot.grid_cells = (self.section_nodes.len() * GRID_CELLS) as u32;
-                self.snapshot.section_hash_slots = SECTION_HASH_SLOTS as u32;
-                Self::rebuild_section_hash(&self.section_nodes, &mut self.snapshot.section_hash);
+                // The section hash is a power-of-two open-addressed table whose slot count is
+                // published in the snapshot (`sectionHashSlots`) and masked by the shaders. Grow
+                // it with the section count: a fixed 4096 slots filled up at 4096 live sections
+                // and the next section insertion spun forever (live client hung at section grids:
+                // 4096). Keeping the load factor <= 0.5 makes absence probes terminate too.
+                self.snapshot.section_hash_slots = Self::rebuild_section_hash(
+                    &self.section_nodes,
+                    &mut self.snapshot.section_hash,
+                );
             }
         }
         self.bump_revision();
@@ -362,7 +369,8 @@ impl MaterialStore {
             self.snapshot.section_hash.clear();
             self.snapshot.section_hash_slots = 0;
         } else {
-            Self::rebuild_section_hash(&self.section_nodes, &mut self.snapshot.section_hash);
+            self.snapshot.section_hash_slots =
+                Self::rebuild_section_hash(&self.section_nodes, &mut self.snapshot.section_hash);
         }
         self.bump_revision();
         redstone_diag::counter!("rt.material.rebuild.cells").add(GRID_CELLS as u64);
@@ -556,15 +564,21 @@ impl MaterialStore {
         self.bump_revision();
     }
 
-    /// Rebuild the section hash (`uint4` × [`SECTION_HASH_SLOTS`]) from the sorted section nodes.
-    fn rebuild_section_hash(nodes: &[i64], section_hash: &mut Vec<u32>) {
+    /// Rebuild the section hash from the sorted section nodes. Returns the power-of-two slot count
+    /// (>= [`SECTION_HASH_SLOTS`], at least twice the node count so a full table is impossible).
+    fn rebuild_section_hash(nodes: &[i64], section_hash: &mut Vec<u32>) -> u32 {
+        let mut slots = SECTION_HASH_SLOTS;
+        while slots < nodes.len().saturating_mul(2) {
+            slots = slots
+                .checked_mul(2)
+                .expect("material section hash slot count overflow");
+        }
         section_hash.clear();
-        section_hash.resize(SECTION_HASH_SLOTS * 4, 0);
+        section_hash.resize(slots * 4, 0);
         for (index, node) in nodes.iter().enumerate() {
             let lo = (*node as u64 & 0xFFFF_FFFF) as u32;
             let hi = (*node as u64 >> 32) as u32;
-            let mut slot =
-                (lo ^ hi.wrapping_mul(HASH_MULTIPLIER)) as usize & (SECTION_HASH_SLOTS - 1);
+            let mut slot = (lo ^ hi.wrapping_mul(HASH_MULTIPLIER)) as usize & (slots - 1);
             loop {
                 let entry = &mut section_hash[slot * 4..slot * 4 + 4];
                 if entry[3] == 0 {
@@ -574,9 +588,10 @@ impl MaterialStore {
                     entry[3] = 1;
                     break;
                 }
-                slot = (slot + 1) & (SECTION_HASH_SLOTS - 1);
+                slot = (slot + 1) & (slots - 1);
             }
         }
+        slots as u32
     }
 }
 
@@ -1125,6 +1140,69 @@ mod tests {
             store.snapshot().glass_rows,
             2,
             "glass rows are still bit-2 rows"
+        );
+    }
+
+    #[test]
+    fn section_hash_grows_past_the_old_4096_cap_instead_of_spinning() {
+        // Regression: live client reached "section grids: 4096" and then hung forever on the next
+        // unique section because the fixed 4096-slot open-addressed hash had no empty slot.
+        let mut store = MaterialStore::new();
+        assert!(store.set_table(&[7], &[0.5, 0.5, 0.5], &[0]));
+        for i in 0..4100i32 {
+            let node = section_node(i * 16, 0, 0);
+            assert!(store.set_grid(node, &ids_with(0, 7)), "insert section {i}");
+        }
+        assert_eq!(store.section_count(), 4100);
+        let snapshot = store.snapshot();
+        assert_eq!(snapshot.grid_sections, 4100);
+        assert!(snapshot.section_hash_slots >= 8192);
+        assert_eq!(
+            snapshot.section_hash.len(),
+            snapshot.section_hash_slots as usize * 4
+        );
+        let slots = snapshot.section_hash_slots as usize;
+        assert_eq!(
+            snapshot
+                .section_hash
+                .chunks(4)
+                .filter(|entry| entry[3] == 1)
+                .count(),
+            4100
+        );
+        // Both ends of the old capacity boundary remain findable through the shader's probe.
+        for i in [0i32, 4095, 4096, 4099] {
+            let node = section_node(i * 16, 0, 0);
+            let lo = node as u64 as u32;
+            let hi = (node as u64 >> 32) as u32;
+            let mut slot = (lo ^ hi.wrapping_mul(HASH_MULTIPLIER)) as usize & (slots - 1);
+            let mut found = None;
+            for _ in 0..slots {
+                let entry = &snapshot.section_hash[slot * 4..slot * 4 + 4];
+                if entry[3] == 0 {
+                    break;
+                }
+                if entry[0] == lo && entry[1] == hi {
+                    found = Some(entry[2]);
+                    break;
+                }
+                slot = (slot + 1) & (slots - 1);
+            }
+            assert_eq!(found, Some(i as u32), "section {i} hashed");
+            assert_eq!(store.material_at(i * 16, 0, 0), 7);
+        }
+        // Removal also rebuilds with the grown slot count and remains probeable.
+        assert!(store.remove_grid(section_node(4099 * 16, 0, 0)));
+        let after = store.snapshot();
+        assert_eq!(after.grid_sections, 4099);
+        assert!(after.section_hash_slots >= 8192);
+        assert_eq!(
+            after
+                .section_hash
+                .chunks(4)
+                .filter(|entry| entry[3] == 1)
+                .count(),
+            4099
         );
     }
 }
