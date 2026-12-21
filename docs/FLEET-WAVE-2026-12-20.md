@@ -1698,6 +1698,30 @@ geometry/particles/foliage and slowly accumulating path-trace/RR shading history
   masks raw/resolved 1.0000, capture ok; config aligned all-on (`amd_fg=1`), options restored;
   client left running for user movement confirmation.
 
+### Round 40 — garden static splotches resolved as normal vanilla crop/flower content (not a renderer bug)
+
+- `raster-cutout-fix` audited the cutout path: 26.4 `terrain.fsh` has `#ifdef ALPHA_CUTOUT … if
+  (color.a < ALPHA_CUTOUT) discard`; `RenderPipelines` supplies 0.5 for CUTOUT; `Dx12ShaderCompiler`
+  offline produced HLSL with `if (color.w < 0.5f) { discard; }`; live log confirms
+  `terrain_cutout_improved_fog COMPILE OK`. Atlas mip generation (`MipmapGenerator` DARK_CUTOUT)
+  preserves coverage in offline probes; a hypothesized atlas-mip alpha erosion would have been the
+  remaining suspect. Full write-up: `renderer/docs/GARDEN-SPLOTCH-DIAGNOSIS-2026-12-21.md`.
+- **Decisive runtime test:** set Minecraft `mipmapLevels:0` (was 4), captured garden pose with
+  all-on (`fleet-garden-mip0`), restored options. Capture
+  [evidence/garden-artifact-mip0-20261221.png](evidence/garden-artifact-mip0-20261221.png) shows the
+  **same yellow/white pixelated patches** (row 28.1 fps, masks raw0.926/resolved0.911 — lower mask
+  coverage at mip0 is expected from texture/guide sampling, not the issue). So not mip erosion.
+- Combined with particles:0 / proxies:0 / rt_path_trace:0 unchanged and zoomed crop showing golden
+  wheat stalks and white garden flowers in rows beside the stone planter, the conclusion is that
+  these are **normal vanilla pixelated crop/flower blocks in the user's garden**, not a renderer
+  artifact. Earlier “proxy artifact”, “raster cutout bug”, and “ambient particle splotches” labels
+  are retracted; the `proxy-artifact` leaf is closed as not-a-bug. The real reported issue remains
+  the motion-lagging overlay (FG guard mitigation live).
+- Client relaunched after the mip test: `fleet-round40-live`, garden pose, all-on (`amd_fg=1`, guard
+  default on), DLL `ef9b4e6f…`, 29.0 fps, masks raw/resolved 0.957/0.940, capture ok; config
+  aligned all-on, options restored (`mipmapLevels:4`, `resourcePacks:[]`), client left running for
+  the user's movement test.
+
 ## Goal round 17 — R-002 root cause fixed with dedicated RR-independent primary guide
 
 `guide-channel-fix` diagnosed round 16's sparse material guide:

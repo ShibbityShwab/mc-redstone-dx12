@@ -467,6 +467,16 @@ crossed-quad crop/foliage content (yellow/white pixelated quads at the planter) 
 bug to investigate. Live diagnostic noFG had no user guard-engaged events yet; client relaunched
 all-on with FG guard fleet-round39-live DLLef9b4e6f garden pose 26.4fps masks1.0 capture; config
 aligned all-on, options restored; awaiting user movement confirmation. Goal active.
+**Round 40 — garden static splotches are normal crops/flowers, not a bug:** raster-cutout audit
+(renderer/docs/GARDEN-SPLOTCH-DIAGNOSIS-2026-12-21.md): terrain.fsh ALPHA_CUTOUT discard survives
+translation offline; terrain_cutout pipeline compiled; mip probes preserve coverage. Runtime
+mipmapLevels:0 (was4) garden capture fleet-garden-mip0 shows same yellow/white patches (28.1fps,
+masks0.926/0.911) → not mip erosion/cutout bug. Combined with particles:0/proxies:0/path-off
+unchanged + zoom showing wheat stalks and white flowers in rows → normal vanilla garden content.
+Retract proxy/cutout/particle-artifact labels; proxy-artifact leaf closed not-a-bug. Client
+relaunched all-on FG guard fleet-round40-live garden pose DLLef9b4e6f 29.0fps masks0.957/0.940
+capture, config aligned all-on, options restored mipmapLevels4/resourcePacks[]. Real issue remains
+motion overlay; guard mitigation awaiting user movement test. Goal active.
 Default-hybrid no-regression: after pinning LOD off in the bench shipped-profile, a focused
 direct smoke measured 103.9 fps (p50 9.44 ms, p99 12.64 ms, windowFocused=true, masks within ~1.5%).
 Automated factory smoke rows were marked `windowFocused=false` by the new telemetry and were
