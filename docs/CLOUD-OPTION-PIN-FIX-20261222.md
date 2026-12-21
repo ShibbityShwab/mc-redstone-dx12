@@ -62,7 +62,11 @@ Same full calibrated pack retaining environment textures, corrected pin, fresh r
 tag `cloudfix2-20261223-horde`: all5 captures OK; luma142.9/92.5/107.4/121.5/59.9; hero/image
 clean pure sky. Warnings: **only crimson-crowd-sweep** `settle timeout (TLAS never stopped
 growing)`; the other four rows (hero, herd-pan, balcony-dolly, lava-night) warnings empty,
-versus first run's hero/herd-pan/crowd-sweep warnings. The full-payload settle warning is
-therefore **intermittent and scene/timing-dependent**, separate from cloud rendering.
+versus first run's hero/herd-pan/crowd-sweep warnings. **Pack diff check:** v2full and
+noenv-v3 contain identical files except the 14 environment textures (14,433 vs 14,419
+entries; zero changed common entries), so this is not a payload-size/loading penalty. The
+warning is the legacy built-count settle (`Dx12BenchEntrypoint` waits for built count to
+stop changing for >600 frames) on animated Horde mobs/particles; it is intermittent and
+also appeared in the two-client `q-settle7` run across arms. Separate from cloud rendering.
 Canonical `noenv-v3` (all29 warnings[] on final main `pr110final`) remains the recommended
 clean capture vector. Evidence `cloudfix2-v2full-horde-retry.jsonl`, updated summary.

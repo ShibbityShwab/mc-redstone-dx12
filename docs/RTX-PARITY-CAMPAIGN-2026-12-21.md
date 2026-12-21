@@ -1301,3 +1301,21 @@ exit; the file has been re-aligned after this launch.
   t≈31.8 s: rendered1262/presented2243, uplift **1.78×**, prepareOk1262/1262, guard
   released, HUD failures0; vanilla startup atlas sprites1332 flags0 size2048. No code
   change; round47 gates remain valid.
+
+## Round 52 addendum — Horde settle warning attributed to legacy built-count settle, not payload
+
+- ZIP diff check: `RedstonePBR-1.1.0-em1_32-relocated-v2full.zip` (14,433 entries) and
+  `…noenv-v3.zip` (14,419 entries) contain **identical files except the14 environment
+  textures** (zero changed common entries). Therefore the Horde settle warning difference
+  between cloudfix/retry and noenv runs is **not a payload-size/loading penalty**; earlier
+  "full-payload settle budget" attribution corrected in summary, cloud doc, owner brief,
+  parity row.
+- Actual mechanism from `Dx12BenchEntrypoint`: legacy settle waits for built count to stop
+  changing for >600 frames, otherwise warns `settle timeout (TLAS never stopped growing)`.
+  Animated Horde mobs/particles can keep built count changing; warning is intermittent
+  (hero/herd-pan/crowd-sweep first retry, only crowd-sweep second retry; also q-settle7),
+  separate from GPU corruption/cloud rendering. Stable-settle protocol could quantify it
+  in a future run; default bench behavior unchanged.
+- Documentation/evidence summary only; no code/GPU change. Live client PID17524 (owned48)
+  remains running canonical jar58698790/DLL02877688, world/profile unchanged, round47 gates
+  valid. Goal remains active; not complete.

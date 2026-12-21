@@ -882,7 +882,7 @@
   "cloud_status_pin_fix_round47": {
     "defect": "scripts/bench.ps1 pinned legacy options renderClouds:false/cloudRange:64, but MC26.4 reads cloudStatus(OFF/FAST/FANCY); renderClouds key ignored, so clouds were never actually pinned off. Resource packs supplying texture environment/clouds.png rendered clouds/slabs/hills in benchmark captures.",
     "fix": "cloud pin now also writes cloudStatus:\"false\" and restores original value, or removes key if originally absent; legacy renderClouds/cloudRange retained. Options after smoke run show original renderClouds:true only, no residual cloudStatus key.",
-    "test": "full calibrated relocated pack em1_32-relocated-v2full.zip (8,200,725B, environment textures retained) on Horde5 fresh reset, serial: all5 captures OK; crimson-hero image pure sky/no clouds/slabs/hills; luma142.6/92.6/107.5/121.7/59.5 (matches noenv clean142.6/92.8/107.3/121.8/59.9). First3 shots had settle timeout TLAS never stopped growing warnings (full payload slower/longer settle); balcony/lava-night warnings[]. Cloud option fix visually validated; warnings remain a separate full-pack settle budget concern.",
+    "test": "full calibrated relocated pack em1_32-relocated-v2full.zip (8,200,725B,14 environment textures retained; otherwise byte-identical to noenv-v3) on Horde5 fresh reset serial: all5 captures OK; crimson-hero pure sky/no clouds/slabs/hills; luma142.6/92.6/107.5/121.7/59.5. First3 shots had legacy settle timeout TLAS never stopped growing warnings; balcony/lava-night warnings[]. Pack difference is only14 environment textures, so warning is not payload-size loading; it is intermittent legacy built-count settle with animated Horde (also seen q-settle7), separate from cloud rendering.",
     "gates": "unit RUN-20261222-053507-8dc617 PASS23; smoke retry RUN-20261222-053840-7d192f PASS10:217.9fps +2.3%, maskRaw.303 -1.5%, maskResolved.300 -0.8%; packaged jar3033425B sha2de6fab26073735d (same canonical DLL02877688; jar metadata hash differs canonical58698790) CHECK PASS. First smoke attempt failed transient guard.world_install exit3221225786 before retry passed."
   },
   "cloudfix2_v2full_horde_retry": {
@@ -898,6 +898,6 @@
       121.5,
       59.9
     ],
-    "vs_first_cloudfix": "first run had warnings on hero/herd-pan/crowd-sweep; retry moved warning to crowd-sweep only (4/5 clean) -> full-payload settle warning intermittent, not cloud rendering; canonical noenv-v3 remains recommended (full29 warnings[] pr110final)."
+    "vs_first_cloudfix": "first run warned hero/herd-pan/crowd-sweep; retry warned crowd-sweep only (4/5 clean). v2full vs noenv differ only14 environment textures; warning is intermittent legacy built-count settle on animated Horde, separate from clouds and not a full-payload loading penalty. Canonical noenv-v3 all29 warnings[] pr110final remains recommended."
   }
 }

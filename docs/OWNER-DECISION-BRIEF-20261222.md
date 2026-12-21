@@ -61,7 +61,7 @@ python eval/labpbr_pack_calibrate.py .eval/packs/RedstonePBR-1.1.0-pr.zip <out.z
 - **Cloud pin fixed round47 (`scripts/bench.ps1`):** MC26.4 reads `cloudStatus`, not legacy
   `renderClouds`; benchmark now pins/restores `cloudStatus:"false"` too. Full calibrated
   v2full pack retaining environment textures renders pure sky/no slabs in Horde hero
-  (first3 shots had full-payload TLAS settle-timeout warnings). `--strip-environment` is no
+  (Horde showed intermittent legacy built-count TLAS settle-timeout warnings; v2full vs noenv differ only14 environment textures, so not payload loading). `--strip-environment` is no
   longer required for benchmark cleanliness; noenv-v3 remains validated recommended vector.
   Doc `docs/CLOUD-OPTION-PIN-FIX-20261222.md`.
 - Open material work: audit `docs/LABPBR-CHANNEL-DECODE-GAP-20261222.md` — roughness/F0/metal/emission/normal
