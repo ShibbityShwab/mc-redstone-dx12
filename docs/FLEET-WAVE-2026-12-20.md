@@ -2074,6 +2074,46 @@ attempts:
   build `0885eb99…` launched at29.9 fps; the run-built DLL differs only by non-reproducible build
   identity/no prod change since5846ebd+test9c973cb.) Client left running.
 
+### Round 100 — owner approval: factory gates refreshed and passing; merge to main
+
+User approved refreshing the owner-gated baseline/ABI pins and released the client, asking for
+this on `main` soon.
+
+- **ABI pins refreshed (`f34e0ab`)** in `factory/policy.json`: `w6.abiExports` 202→**210**,
+  `w6.abiJavaNatives` 200→**208**, `abiContract.javaNatives`→**208**, additions list from 3→**11**
+  (adds SetAtlasSrv, SetLabPbrAtlases, FfxSetProviderTuning, GpuTimingPoll, GpuTimingScope,
+  PathTraceGuideCopy, PathTraceEmissionCopy, PathTraceSpecularGuideCopy). `abiContract.exports`
+  remains 199 frozen exports; ABI generator check is green.
+- **Smoke fps baseline was not simply “stale by 79%” — the protocols differed.** Three baseline-
+  median runs with the standard matrix window gave t-09000 ≈118.3–119.9 fps (same as the old
+  baseline); `-Fast` uses warm-up600+600 measured frames/maxFps240 and reaches ~213 fps on the
+  same build. `scripts/baseline-median.ps1` also refused to write a matrix refresh because
+  current rt_denoise=1 rows intentionally omit `maskHand` (RR uses G-buffer); the signed matrix
+  baseline was left unchanged.
+- Added **`bench/baseline-smoke-fps.json`** (schema factory/smoke-fps-baseline/1): owner-approved
+  same-protocol baseline **213.0 fps** = median of six final-build launches from
+  RUN-20261221-155125-3932df ([200.0,213.9,227.8] and [210.2,217.8,212.1]), with protocol,
+  DLL hash, masks and evidence. `scripts/smoke-fps-lib.ps1` gained
+  `Get-SmokeBaselineFpsFromJson` (robust baseline first, malformed/nonpositive falls back to matrix
+  t-09000, no sources →0), tests extended to **43 checks PASS**. `scripts/check.ps1 -Fast` reads
+  the robust baseline for both the robust median summary and the numeric fps comparison while
+  still using matrix masks; standard non-Fast matrix comparison remains on `baseline-matrix.jsonl`.
+- **Factory unit tier `RUN-20261221-162438-c3c95f`: verdict PASS**, duration45.97 s; only advisory
+  `static.context_budget` warning (90018 chars > 80000). Evidence
+  `docs/evidence/factory-unit-pass-20261221.json`. All ABI pins, gfx scene clearance, GPU-probe
+  inventory, renderer workspace tests green.
+- **Factory smoke `RUN-20261221-163037-2679b9`: verdict PASS**, duration142.85 s, gateFailures[].
+  Attempt1 launches **219.1 / 164.3 / 182.6 fps**, median **182.6**, spread30.0% (launch2 slow
+  outlier), delta **−14.3%** vs same-protocol baseline213.0 (tolerance15%) PASS; maskRaw **0.315**
+  (+2.5%), maskResolved **0.307** (+1.4%) PASS; CHECK RESULT PASS. Guards: world reset (36 files,
+  sha eafb3de89ac8), save unchanged (59 files, 51480937 bytes), watcher28 samples max stall0s, no
+  freeze/device-lost/runaway, DRED3 creations0 removals, 0 device-removed lines.
+  Evidence `docs/evidence/factory-smoke-pass-20261221.json`, log
+  `docs/evidence/factory-smoke-pass-a1-20261221.log`. Note: spread30% is high; the robust median
+  still passed within tolerance, but future flakiness would suggest raising repeats or
+  investigating launch2's slow window.
+- Merge to `main` performed after committing evidence; live relaunched from final main tree.
+
 ## Goal round 17 — R-002 root cause fixed with dedicated RR-independent primary guide
 
 `guide-channel-fix` diagnosed round 16's sparse material guide:

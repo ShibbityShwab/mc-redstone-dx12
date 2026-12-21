@@ -1,0 +1,54 @@
+{
+  "runId": "RUN-20261221-163037-2679b9",
+  "tier": "smoke",
+  "verdict": "pass",
+  "durationSec": 142.85,
+  "gateFailures": [],
+  "commit": "f34e0ab",
+  "dllSha256": "de0fb5f03dc167802aeb394df59b435bea088ff24736a585a55865593500d9dd",
+  "robustBaselineFps": 213.0,
+  "attempt1": {
+    "fps": [
+      219.1,
+      164.3,
+      182.6
+    ],
+    "median": 182.6,
+    "spreadPct": 30.0,
+    "deltaPct": -14.3,
+    "maskRaw": 0.315,
+    "maskResolved": 0.307,
+    "result": "PASS"
+  },
+  "guards": {
+    "guard.world_install": {
+      "status": "pass",
+      "detail": "world reset from template (36 files, 9484368 bytes, sha eafb3de89ac8)"
+    },
+    "guard.client_watch_start": {
+      "status": "pass",
+      "detail": "watcher pid 19424 started"
+    },
+    "guard.save_before": {
+      "status": "pass",
+      "detail": "59 file(s), 51480937 bytes, treeSha256=8cf76fb2107f567c"
+    },
+    "guard.client_watch": {
+      "status": "pass",
+      "detail": "client watcher: 28 samples, max stall 0s, 3 screenshot(s), no freeze/device-lost/runaway"
+    },
+    "guard.device_hung": {
+      "status": "pass",
+      "detail": "no device-removal lines in this run's channels"
+    },
+    "runtime.dred.breadcrumbs": {
+      "status": "pass",
+      "detail": "DRED armed at 3 device creation(s); 0 removal(s), all with breadcrumbs"
+    },
+    "guard.save_after": {
+      "status": "pass",
+      "detail": "user save tree unchanged (59 file(s), 51480937 bytes)"
+    }
+  },
+  "notes": "First attempt passed both robust fps gate (-14.3% vs same-protocol baseline213.0, tolerance15%) and numeric mask gate (raw +2.5%, resolved +1.4%). Launch2 was a slow 164.3fps outlier (spread30%); median still passed. Baseline refreshed under explicit owner approval on 2026-12-21."
+}

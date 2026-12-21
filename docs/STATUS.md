@@ -583,6 +583,16 @@ DRED armed6 device creations0 removals; duration294.7s. Evidence docs/evidence/
 factory-smoke-final-20261221.json and a1/a2 logs. Baseline/ABI pins still owner-gated not edited.
 Live relaunched fleet-round52-live DLLde0fb5f0 + jar garden all-on incl rt_path_trace1 FG guard
 RR/NRC 24.9fps masks raw/resolved1.0/1.0 capture ok, config aligned; client running. Goal active.
+**Round 100 — owner-approved factory refresh PASSES:** policy pins updated to 210 total
+exports/208 Java natives, 11 additions (f34e0ab). Added bench/baseline-smoke-fps.json robust
+same-protocol baseline213.0fps (median six final-build launches) and Get-SmokeBaselineFpsFromJson;
+smoke lib tests43 checks PASS. Factory unit RUN-20261221-162438-c3c95f PASS 45.97s (only context
+budget warning). Factory smoke RUN-20261221-163037-2679b9 PASS 142.85s: launches219.1/164.3/182.6
+median182.6 spread30.0% delta−14.3% vs213 within15% PASS; masks raw.315 +2.5%/resolved.307 +1.4%
+PASS; guards world reset36 files/save unchanged59 files/watcher28 stall0s/DRED3 creations0
+removals/0 device removed. Evidence docs/evidence/factory-smoke-pass-20261221.json + a1 log,
+factory-unit-pass-20261221.json. Signed matrix baseline left untouched (different protocol and
+maskHand intentionally skipped for RR). Main merge follows; live restored from main.
 Default-hybrid no-regression: after pinning LOD off in the bench shipped-profile, a focused
 direct smoke measured 103.9 fps (p50 9.44 ms, p99 12.64 ms, windowFocused=true, masks within ~1.5%).
 Automated factory smoke rows were marked `windowFocused=false` by the new telemetry and were
