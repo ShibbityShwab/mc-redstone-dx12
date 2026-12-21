@@ -1,10 +1,14 @@
 # GPU pass timestamps — opt-in async ring (X-033 / INF-01)
 
-Status: **implemented and CPU-tested only**. This document describes exactly what was built,
-how to enable it, what the numbers mean, and what has **not** been validated on a GPU.
-X-033 follow-up adds the Java-emitted `world_raster` scope (the 26.4 main world render pass);
-it is CPU-tested and pinned against the deobfuscated 26.4 client bytecode, but has not yet been
-exercised in a live `-GpuTiming` run.
+Status: **implemented and CPU-tested; only the prior `world_raster` scope has live GPU evidence**.
+This document describes exactly what was built, how to enable it, what the numbers mean, and what
+has **not** been validated on a GPU. X-033 follow-up added the Java-emitted `world_raster` scope
+(the 26.4 main world render pass); a later slice appended the seven remaining LevelRenderer world
+frame-graph passes (`world_sky`, `world_clouds`, `world_water_mask`, `world_outline`,
+`world_see_through`, `world_always_on_top`, `world_always_on_top_depth`). `world_raster` has been
+observed in a live `-GpuTiming` run (`fleet-world-raster-timing`: n=75, mean 0.259 ms, anomalies=0,
+dropped=0/0/0). The seven appended labels are CPU-tested and pinned against the deobfuscated 26.4
+client bytecode, but have **not** been exercised in a live `-GpuTiming` run.
 
 Scope: an asynchronous timestamp ring in `redstone-gpu`
 (`renderer/crates/gpu/src/timing.rs`), pass-boundary instrumentation in
@@ -44,11 +48,12 @@ launches a client but prints the chosen gate.
 * **On path**: one timestamp heap and one readback buffer per device session. If heap/readback
   creation fails, a warning is logged and timing stays disabled for that session; the session
   itself never fails because of timing.
-* **Java-emitted world scope**: the encoder reads `DX12_GPU_TIMING` once
+* **Java-emitted world scopes**: the encoder reads `DX12_GPU_TIMING` once
   (`Dx12CommandEncoderBackend.GPU_TIMING_SCOPE_REQUESTED`, strict `"1"`). Off the default path
   makes no `dx12GpuTimingScope` JNI call, never evaluates the render-pass label supplier and
-  records nothing on the command list; on, the two calls per main world pass go through the
-  same `GpuPassTimers` ring.
+  records nothing on the command list; on, two calls per recognised world raster pass go through
+  the same `GpuPassTimers` ring with the pass's selector (1 for `world_raster`, 2..8 for the
+  appended labels).
 
 ## Mechanism
 
@@ -143,11 +148,12 @@ divides by 1000 and stores milliseconds rounded to six decimals.
   uploads on the same list), not just shader execution. If a pass is recorded more than once in a
   capture, its spans are summed for that capture. Spans are deliberately non-nested: each new
   boundary wraps a call that encloses none of the other instrumented calls listed below. The one
-  Java-emitted scope, `world_raster`, is the exception in *where* its timestamps come from (two
-  `dx12GpuTimingScope` calls around the main render pass instead of a native dispatch wrapper) but
-  not in what it measures: it brackets only the main world pass, and every other instrumented
-  stage is recorded after that native pass has closed, so `world_raster` is disjoint from the
-  other labels in the 26.4 frame order.
+  Java-emitted scopes (`world_raster` and the appended world frame-graph passes) are the exception
+  in *where* their timestamps come from (two `dx12GpuTimingScope` calls around each recognised
+  render pass instead of a native dispatch wrapper) but not in what they measure: each scope
+  brackets only its own render pass, and every other instrumented stage is recorded after that
+  native pass has closed, so the Java-emitted labels are disjoint from the native labels and from
+  each other in the 26.4 frame order.
 * **Whole capture** (`full_us` → row `gpuFrameMs`): first recorded timestamp in the capture to the
   frame-end timestamp written immediately before `ResolveQueryData`. It covers the whole command
   list from the first instrumented pass to the end of the list, including uninstrumented work in
@@ -175,6 +181,13 @@ divides by 1000 and stores milliseconds rounded to six decimals.
 | `fg_prepare` | FFX Frame Generation's `Prepare` recording on the app-queue list only: begin after the existing raw-list guard is obtained and immediately before `framegen.prepare(&inputs)`, end immediately after that call on the same list; generated/interpolated frames are not included | `framegen_prepare_frame` |
 | `rt_build` | the `dx12RtBuildScene` call's BLAS-build / TLAS-rebuild batch: begin immediately before `rt.build(device, &mut encoder.context)`, end immediately after it. Recorded only on an open app-queue list. When the scene has no pending BLAS and no dirty TLAS, the wrapped call records no build commands and the two adjacent timestamps yield a near-zero span; this is an empty batch, not CPU build time | `Bridge::rt_build_scene` |
 | `world_raster` | **the Java-emitted 26.4 main world render pass**: begin immediately after `dx12BeginRenderPass` returns for a pass whose descriptor label is `Solid` or `Main`, end immediately before the matching `dx12EndRenderPass` (including across a `nextSubpass` re-begin). Covers all world raster draws recorded inside that pass: sky, solid/cutout/translucent terrain, entities/block entities and other features emitted in the main pass, plus passes' scissor/viewport/binding state changes. Excludes the begin/end attachment transitions, clears and end-of-pass restore; excludes every separate pass (water mask, sky/cloud frame-graph passes, outline, see-through, always-on-top, OIT, LOD, shader pack, RT composite, FSR, HUD, GUI), the camera depth/MV capture, and all native RT/FFX/NRC dispatches, which 26.4 records after the main pass has closed. Emitted through `dx12GpuTimingScope(ctx, scope=1, begin)` only when `DX12_GPU_TIMING=1` at Java class initialization; the default-off path makes no JNI call and no command-list change | `Dx12CommandEncoderBackend.beginSubpassNative` / `submitRenderPass` / `Dx12RenderPassBackend.nextSubpass` |
+| `world_sky` | the Java-emitted 26.4 `Sky` render pass (`LevelRenderer.addSkyPass` label supplier): begin immediately after `dx12BeginRenderPass`, end immediately before the matching `dx12EndRenderPass` (and re-opened across a subpass transition). Covers only the sky pass recorded inside that native pass; attachment transitions, clears, end-of-pass restore and the `Blit sky` debug-group draw inside the main pass are excluded. Emitted through `dx12GpuTimingScope(ctx, scope=2, begin)` | same |
+| `world_clouds` | the Java-emitted 26.4 `Clouds` render pass (`LevelRenderer.addCloudsPass`): begin immediately after `dx12BeginRenderPass`, end immediately before the matching `dx12EndRenderPass`. Covers only the clouds pass; the `Blit clouds` debug group is not a separate pass and is excluded | same |
+| `world_water_mask` | the Java-emitted 26.4 `Water mask` pre-pass (`LevelRenderer.executeWaterMask`): begin immediately after `dx12BeginRenderPass`, end immediately before the matching `dx12EndRenderPass`. Covers the water-mask draw only; the frontend `WaterMaskSampler` uses in later passes are excluded | same |
+| `world_outline` | the Java-emitted 26.4 `Outline` pass (`LevelRenderer.executeOutline`): begin immediately after `dx12BeginRenderPass`, end immediately before the matching `dx12EndRenderPass` | same |
+| `world_see_through` | the Java-emitted 26.4 `See through features` pass (`LevelRenderer.executeSeeThrough`): begin immediately after `dx12BeginRenderPass`, end immediately before the matching `dx12EndRenderPass` | same |
+| `world_always_on_top` | the Java-emitted 26.4 `Always on top features` pass (`LevelRenderer.executeAlwaysOnTop`): begin immediately after `dx12BeginRenderPass`, end immediately before the matching `dx12EndRenderPass` | same |
+| `world_always_on_top_depth` | the Java-emitted 26.4 `Integrate always on top depth` pass (second `createRenderPass` in `LevelRenderer.executeAlwaysOnTop`): begin immediately after `dx12BeginRenderPass`, end immediately before the matching `dx12EndRenderPass` | same |
 
 The whole-capture span is automatic for every capture.
 
@@ -182,16 +195,20 @@ The whole-capture span is automatic for every capture.
 
 These remain open and are **absent**, not zero:
 
-* Java-emitted world raster passes other than the main pass: the 26.4 frame graph's separate
-  `Sky`/`Clouds` passes, the water-mask pre-pass, `Outline`, `See through features`,
-  `Always on top features` and the refused OIT layout (`Dx12CommandEncoderBackend` and the
-  Java-only LOD / shader-pack renderers). `world_raster` covers only `Main`/`Solid`; per-draw
-  timestamps are deliberately not recorded (they would overflow any bounded capture and are not
-  a per-pass measure);
-* Java-driven draws/pipelines outside the main world pass (recorded through generic
+* Java-emitted render passes outside the bounded world-raster label set: the refused OIT layout
+  (`Terrain`), the Java-only LOD / shader-pack renderers, GUI/HUD render passes created outside
+  the mapped labels, and every pass with an unknown or null descriptor label. `world_raster`
+  covers only `Main`/`Solid`; the appended scopes cover only the exact labels `Sky`, `Clouds`,
+  `Water mask`, `Outline`, `See through features`, `Always on top features` and
+  `Integrate always on top depth`. `Blit sky` / `Blit clouds` are debug groups inside the main
+  pass, not render passes, and `Entity Outline` is a texture-target name, not a descriptor label;
+  none of them is a scope. Per-draw timestamps are deliberately not recorded (they would overflow
+  any bounded capture and are not a per-pass measure);
+* Java-driven draws/pipelines outside the covered world passes (recorded through generic
   `dx12Draw*`/`dx12SetPipeline` exports in `exports/w2.rs`/`w6.rs` and `Dx12RenderPassBackend`),
   including the LOD and shader-pack passes. `dx12BeginRenderPass`/`dx12EndRenderPass` themselves
-  stay uninstrumented for every other pass because the ABI carries no label for them;
+  stay uninstrumented; the Java encoder emits `dx12GpuTimingScope` only for the mapped world
+  labels, so the native layer never needs a label string from the ABI;
 * the optional `DX12_RT_SURFACE_CLASS=1` classifier dispatch before the G-buffer pass, the
   FSR 4 capture MV/depth compute (`dlss_capture_frame`), and `fg_dlss` capture work unless listed
   above;
@@ -208,12 +225,14 @@ A capture is per command-list submission. If one Java frame submits several inst
 a list is submitted without any instrumented pass, the frame lines reflect submissions, not Java
 frames (a capture with no span produces no line).
 
-The ring has 16 distinct labels; `world_raster` (ordinal 15) is appended after the 15 landed
-labels so existing ordinals and report token order are unchanged. A capture holds at most 128
-timestamps, including the final frame-end timestamp; the `redstone-gpu` contract test asserts
-that two spans of every label plus the frame end fit (16 × 4 + 1 = 65). If extra repeated calls
-push a capture past 128 queries, the existing whole-capture overflow drop applies
-(`dropped_overflow`); no partial range is resolved.
+The ring has 23 distinct labels. `world_raster` keeps ordinal 15 and selector 1; the seven
+appended labels take ordinals 16..22 and selectors 2..8 in this order: `world_sky`,
+`world_clouds`, `world_water_mask`, `world_outline`, `world_see_through`, `world_always_on_top`,
+`world_always_on_top_depth`. Existing ordinals and report token order are unchanged. A capture
+holds at most 128 timestamps, including the final frame-end timestamp; the `redstone-gpu`
+contract test asserts that two spans of every label plus the frame end fit
+(23 × 4 + 1 = 93). If extra repeated calls push a capture past 128 queries, the existing
+whole-capture overflow drop applies (`dropped_overflow`); no partial range is resolved.
 
 ## ABI
 
@@ -223,16 +242,29 @@ push a capture past 128 queries, the existing whole-capture overflow drop applie
 ```java
 public static native String dx12GpuTimingPoll();
 public static final int GPU_TIMING_SCOPE_WORLD_RASTER = 1;
+public static final int GPU_TIMING_SCOPE_WORLD_SKY = 2;
+public static final int GPU_TIMING_SCOPE_WORLD_CLOUDS = 3;
+public static final int GPU_TIMING_SCOPE_WORLD_WATER_MASK = 4;
+public static final int GPU_TIMING_SCOPE_WORLD_OUTLINE = 5;
+public static final int GPU_TIMING_SCOPE_WORLD_SEE_THROUGH = 6;
+public static final int GPU_TIMING_SCOPE_WORLD_ALWAYS_ON_TOP = 7;
+public static final int GPU_TIMING_SCOPE_WORLD_ALWAYS_ON_TOP_DEPTH = 8;
 public static native void dx12GpuTimingScope(long ctx, int scope, boolean begin);
 ```
+
+The appended selectors are `static final int` constants only; the JNI method signature
+`dx12GpuTimingScope(long, int, boolean)` is unchanged, so no ABI signature or manifest change is
+needed.
 
 Native export: `renderer/crates/native/src/exports/w6.rs`
 (`Java_com_xgdt_dx12_dx12_Dx12Native_dx12GpuTimingPoll`) → `state::gpu_timing_poll()`. The export
 marshals the string itself; no `bridge.rs` change was made. The follow-up scope export
 (`Java_com_xgdt_dx12_dx12_Dx12Native_dx12GpuTimingScope`) → `state::gpu_timing_scope(ctx, scope,
-begin)` → `Bridge::gpu_timing_scope`: `scope = 1` resolves to `GpuPass::WorldRaster`
-(`GpuPass::from_timing_scope`); `0`, unknown ids, a missing/closed encoder, a disabled session or
-timing off are silent no-ops. It is `void` and never throws, submits or waits.
+begin)` → `Bridge::gpu_timing_scope`: `GpuPass::from_timing_scope` resolves `scope = 1` to
+`GpuPass::WorldRaster` and `scope = 2..8` to `WorldSky`, `WorldClouds`, `WorldWaterMask`,
+`WorldOutline`, `WorldSeeThrough`, `WorldAlwaysOnTop` and `WorldAlwaysOnTopDepth`; `0`, unknown
+ids, a missing/closed encoder, a disabled session or timing off are silent no-ops. It is `void`
+and never throws, submits or waits.
 
 Text format (`gpuTiming v1`), one header line then zero or more frame lines:
 
@@ -300,30 +332,36 @@ CPU-only (no GPU, no client, no deploy):
   slot; nested begin; a foreign encoder abandons an unresolved capture but cannot steal a planned
   one; tick conversion with queue frequency and backwards-tick clamping; absent passes omitted
   from the report format; every pass label covered once; the first seven labels/ordinals are
-  unchanged, the 16-label table is exact (with `world_raster` appended at ordinal 15), and two
-  spans of every label plus the frame end fit the 128-query slot. The follow-up adds
-  `timing_scope_selectors_are_explicit_and_world_raster_is_appended` (scope id `1` maps only to
-  `WorldRaster`; `0`, `2` and `u32::MAX` map to nothing; ordinal/label order pinned) and
-  `world_raster_report_row_is_bounded_and_ordered_after_landed_labels` (all 16 labels in one
-  capture produce 33 queries, `world_raster_us` is the last frame-line token and its span is
-  exactly the adjacent begin/end ticks).
+  unchanged and the 23-label table is exact (`world_raster` keeps ordinal 15; the seven appended
+  labels take ordinals 16..22). `timing_scope_selectors_are_explicit_and_world_pass_labels_are_appended`
+  pins selectors 1..8 and their pass/ordinal/label mapping (`0`, `9` and `u32::MAX` map to nothing;
+  the 15 native labels have no timing selector). `world_raster_report_row_is_bounded_and_ordered_after_landed_labels`
+  records the original 16 labels into 33 queries with `world_raster_us` last, and
+  `every_label_twice_still_fits_the_slot_and_appended_labels_report_in_order` records all 23
+  labels twice: 93 queries plus the frame-end timestamp fit the 128-query slot, every label sums
+  its two spans, and the appended labels report after `world_raster` in ordinal order.
 * `redstone-native --lib`: existing suite plus one CPU source-contract test
   (`gpu_timing_source_contract_labels_boundaries_and_docs`) that reads `state.rs` and this
   document, asserts every `GpuPass` label has a coverage-table row here, and asserts each new
-  label's begin/end site brackets its intended dispatch/recording call. For `world_raster` it
-  additionally pins the selector `1` on both sides, the Java `dx12GpuTimingScope` declaration,
-  the strict `DX12_GPU_TIMING` gate, the exact `Main`/`Solid` label predicate, and that Java
-  records the scope after `dx12BeginRenderPass` and before `dx12EndRenderPass` only for a
-  non-refused `Main`/`Solid` pass. The GPU `#[ignore]`d probes remain ignored.
+  label's begin/end site brackets its intended dispatch/recording call. For all eight Java-emitted
+  scopes it pins selectors 1..8 and the corresponding `GpuPass` variants on both sides, the Java
+  `GPU_TIMING_SCOPE_WORLD_*` constants and label-to-selector switch arms, the
+  `dx12GpuTimingScope` declaration, the strict `DX12_GPU_TIMING` gate, the exact `Main`/`Solid`
+  predicate, the refused-pass guard, and that Java records each scope after `dx12BeginRenderPass`
+  and before `dx12EndRenderPass` (and closes/re-opens it around a subpass transition). The GPU
+  `#[ignore]`d probes remain ignored.
 * Java (`Dx12BenchGpuTimingTest`, 9 tests): env gate; default-off row has only disabled markers;
   requested-but-native-disabled is not reported enabled; parsing four completed frames into
   per-pass and whole-capture summaries with exact count/mean/p50/p95/max/share; absent pass labels
   are not zero-filled; summary log line; warm-up drain keeps header facts; new window resets;
   malformed tokens ignored; bounded sample ring percentiles.
-* Java (`Dx12WorldRasterTimingScopeTest`, 4 tests): strict env gate; `Main`/`Solid` accepted and
-  the other 26.4 pass labels / case or whitespace variants rejected; scope selector `1` and the
-  native declaration pinned; source-contract order of the scope open/close around the native
-  render-pass calls, with the refused-pass guard and subpass transition covered.
+* Java (`Dx12WorldRasterTimingScopeTest`, 5 tests): strict env gate; `Main`/`Solid` accepted by
+  the world-raster predicate; all eight selectors `1..8` and their Java constants / native
+  declaration pinned; every mapped 26.4 label maps to its selector and unknown, case/whitespace
+  variant, refused OIT (`Terrain`), debug-group (`Blit sky`/`Blit clouds`), texture-target
+  (`Entity Outline`) and non-world (`GUI`/`HUD`/`LOD`) labels stay at `0`; source-contract order
+  of the scope open/close around the native render-pass calls, with the refused-pass guard and
+  subpass transition covered.
 * `python renderer/tools/abi/gen_abi.py --check` passes with the additive
   `dx12GpuTimingScope` entry alongside `dx12GpuTimingPoll` (and the existing additions).
 
@@ -331,28 +369,45 @@ Commands used are listed in the change report; all exited 0 except where noted.
 
 ## Runtime validation status (honest caveats)
 
-This change was produced under a no-client/no-deploy/no-GPU-test instruction. Therefore:
+### Previously landed scopes
 
-* No matrix run with `DX12_GPU_TIMING=1` has been executed. There is **no** measured
-  `gpuPassMs`/`gpuFrameMs` row, no A/B overhead measurement, and no determinism check across two
-  runs.
-* `world_raster` has not been observed in a live `-GpuTiming` run either: the label predicate is
-  pinned to the deobfuscated 26.4 client's `LevelRenderer.addMainPass` (`Main`/`Solid`), not to a
-  live capture. If a future client changes that label, `world_raster` will be **absent** from the
-  rows (never zero or mislabelled), and the Java source-contract test only guards the predicate
-  text, not the client's label string. Seeing a populated `world_raster_us` token in a
-  `-GpuTiming` row (and `anomalies=0`) is what settles it.
-* No D3D12 debug-layer run has exercised the ring, so "no query errors / ERROR 1319" and clean
-  teardown are argued from the state machine and the submit ordering, not observed. The CPU tests
-  cover the ordering rules; only a real run can confirm the runtime and driver behaviour.
-* The `-GpuTiming` switch was exercised only by `-DryRun` and a child-environment inheritance
-  probe in this change; it has not driven a live matrix run. No live run has confirmed the Java
-  `matrix gate: ... gpuTiming=on(...)` line or produced populated `gpuPassMs` rows.
+* The async ring and the 15 native labels have live `-GpuTiming` evidence from the 2026-12-20
+  round-6/follow-up runs (e.g. `fleet-gpu-timing2`, `fleet-nrc-update-perf`,
+  `fleet-rr-path-guides`): `gpuTimingEnabled=true`, 100 MHz, zero dropped slots/overflow/abandoned
+  and zero anomalies on those runs.
+* `world_raster` (selector 1) **has** been observed in a live `-GpuTiming` run
+  (`fleet-world-raster-timing`, 2026-12-21, max-quality all-on; evidence
+  `docs/evidence/fleet-world-raster-timing-20261221.jsonl`): `gpuTimingEnabled=true`, anomalies=0,
+  dropped=0/0/0, `world_raster` n=75 mean 0.259 ms, p95 0.295, max 0.330. The label predicate is
+  pinned to the deobfuscated 26.4 client's `LevelRenderer.addMainPass` (`Main`/`Solid`), and that
+  run confirms the Java->native scope path end to end for selector 1.
+
+### This slice (the seven appended world frame-graph labels)
+
+This slice was produced under a no-client/no-deploy/no-GPU-test instruction. Therefore:
+
+* **None of `world_sky`, `world_clouds`, `world_water_mask`, `world_outline`,
+  `world_see_through`, `world_always_on_top` or `world_always_on_top_depth` has been observed in a
+  live `-GpuTiming` run.** They are implemented and CPU-tested only. No measured `gpuPassMs` row
+  exists for them, and no A/B overhead or determinism check was run for this slice.
+* Their label strings and selectors are pinned to the deobfuscated 26.4 client bytecode
+  (`LevelRenderer.addSkyPass`, `addCloudsPass`, `executeWaterMask`, `executeOutline`,
+  `executeSeeThrough`, `executeAlwaysOnTop`) and to Java/native source-contract tests, not to a
+  live capture. If a future client renames a label, that label is **absent** from the rows (never
+  zero or misattributed); the tests guard only the predicate text, not the client's string at
+  runtime. A populated `<label>_us` token in a `-GpuTiming` row (with `anomalies=0` and
+  `dropped_overflow=0`) is what would settle each one.
+* The native `EndQuery`/`ResolveQueryData` ordering is unchanged: the new scopes only invoke the
+  existing `dx12GpuTimingScope` path with different selectors. No D3D12 debug-layer run has
+  exercised the new calls, so "no query errors / ERROR 1319" and clean teardown remain argued from
+  the state machine and the already-observed selector-1 path, not observed for the new labels.
 * No `bench_gpu_timing` config key exists; the bench switch sets the environment for the child,
-  and the bench still needs `bench_matrix=1` as before.
-* Expected residual risks once run on GPU: timestamp frequency/quantisation differs per GPU; an
-  enabled validation layer may report the `EndQuery`/`ResolveQueryData` calls if the engine's list
-  is in an unexpected state (it is outside render passes at submit by construction); `full_us`
-  undercounts uninstrumented work before the first pass; the draw-state cache is invalidated at
-  each pass boundary in timing-on runs, which is part of the timing-on overhead; FG-generated
-  frames and other queues are absent as described.
+  and the bench still needs `bench_matrix=1` as before. No bench script or config UI was changed
+  by this slice.
+* Residual risks once the new labels are run on GPU: the selector runs inside an already-open
+  command list at the same pass boundaries as `world_raster`; the draw-state cache is invalidated
+  at each instrumented pass boundary in timing-on runs (part of the timing-on overhead, and now
+  also at the seven additional pass boundaries); timestamp quantisation/overhead differs per GPU;
+  an over-full capture is still dropped whole (`dropped_overflow`, no partial resolve); `full_us`
+  still excludes uninstrumented work before the first recorded span, and FG-generated frames and
+  other queues remain absent as described above.

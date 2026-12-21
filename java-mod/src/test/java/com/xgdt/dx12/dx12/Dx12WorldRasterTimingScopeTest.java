@@ -101,66 +101,147 @@ final class Dx12WorldRasterTimingScopeTest {
     @Test
     void scopeSelectorAndNativeDeclarationArePinned() throws IOException {
         assertEquals(1, Dx12Native.GPU_TIMING_SCOPE_WORLD_RASTER);
+        assertEquals(2, Dx12Native.GPU_TIMING_SCOPE_WORLD_SKY);
+        assertEquals(3, Dx12Native.GPU_TIMING_SCOPE_WORLD_CLOUDS);
+        assertEquals(4, Dx12Native.GPU_TIMING_SCOPE_WORLD_WATER_MASK);
+        assertEquals(5, Dx12Native.GPU_TIMING_SCOPE_WORLD_OUTLINE);
+        assertEquals(6, Dx12Native.GPU_TIMING_SCOPE_WORLD_SEE_THROUGH);
+        assertEquals(7, Dx12Native.GPU_TIMING_SCOPE_WORLD_ALWAYS_ON_TOP);
+        assertEquals(8, Dx12Native.GPU_TIMING_SCOPE_WORLD_ALWAYS_ON_TOP_DEPTH);
         String nativeSource = read(NATIVE_RELATIVE);
         assertTrue(nativeSource.contains(
             "public static final int GPU_TIMING_SCOPE_WORLD_RASTER = 1;"));
+        assertTrue(nativeSource.contains(
+            "public static final int GPU_TIMING_SCOPE_WORLD_SKY = 2;"));
+        assertTrue(nativeSource.contains(
+            "public static final int GPU_TIMING_SCOPE_WORLD_CLOUDS = 3;"));
+        assertTrue(nativeSource.contains(
+            "public static final int GPU_TIMING_SCOPE_WORLD_WATER_MASK = 4;"));
+        assertTrue(nativeSource.contains(
+            "public static final int GPU_TIMING_SCOPE_WORLD_OUTLINE = 5;"));
+        assertTrue(nativeSource.contains(
+            "public static final int GPU_TIMING_SCOPE_WORLD_SEE_THROUGH = 6;"));
+        assertTrue(nativeSource.contains(
+            "public static final int GPU_TIMING_SCOPE_WORLD_ALWAYS_ON_TOP = 7;"));
+        assertTrue(nativeSource.contains(
+            "public static final int GPU_TIMING_SCOPE_WORLD_ALWAYS_ON_TOP_DEPTH = 8;"));
         assertTrue(nativeSource.contains(
             "public static native void dx12GpuTimingScope(long ctx, int scope, boolean begin);"));
     }
 
     @Test
-    void worldScopeOpensAfterBeginRenderPassAndClosesBeforeEndRenderPass() throws IOException {
+    void worldPassLabelsMapToContiguousSelectorsAndEverythingElseIsExcluded() {
+        assertEquals(Dx12Native.GPU_TIMING_SCOPE_WORLD_RASTER,
+            Dx12CommandEncoderBackend.timingScopeForPassLabel("Main"));
+        assertEquals(Dx12Native.GPU_TIMING_SCOPE_WORLD_RASTER,
+            Dx12CommandEncoderBackend.timingScopeForPassLabel("Solid"));
+        assertEquals(Dx12Native.GPU_TIMING_SCOPE_WORLD_SKY,
+            Dx12CommandEncoderBackend.timingScopeForPassLabel("Sky"));
+        assertEquals(Dx12Native.GPU_TIMING_SCOPE_WORLD_CLOUDS,
+            Dx12CommandEncoderBackend.timingScopeForPassLabel("Clouds"));
+        assertEquals(Dx12Native.GPU_TIMING_SCOPE_WORLD_WATER_MASK,
+            Dx12CommandEncoderBackend.timingScopeForPassLabel("Water mask"));
+        assertEquals(Dx12Native.GPU_TIMING_SCOPE_WORLD_OUTLINE,
+            Dx12CommandEncoderBackend.timingScopeForPassLabel("Outline"));
+        assertEquals(Dx12Native.GPU_TIMING_SCOPE_WORLD_SEE_THROUGH,
+            Dx12CommandEncoderBackend.timingScopeForPassLabel("See through features"));
+        assertEquals(Dx12Native.GPU_TIMING_SCOPE_WORLD_ALWAYS_ON_TOP,
+            Dx12CommandEncoderBackend.timingScopeForPassLabel("Always on top features"));
+        assertEquals(Dx12Native.GPU_TIMING_SCOPE_WORLD_ALWAYS_ON_TOP_DEPTH,
+            Dx12CommandEncoderBackend.timingScopeForPassLabel("Integrate always on top depth"));
+        // Exact match only: no case/whitespace folding and no prefix matching.
+        assertEquals(0, Dx12CommandEncoderBackend.timingScopeForPassLabel("sky"));
+        assertEquals(0, Dx12CommandEncoderBackend.timingScopeForPassLabel("Clouds "));
+        assertEquals(0, Dx12CommandEncoderBackend.timingScopeForPassLabel(" Water mask"));
+        assertEquals(0, Dx12CommandEncoderBackend.timingScopeForPassLabel("See through"));
+        assertEquals(0, Dx12CommandEncoderBackend.timingScopeForPassLabel(""));
+        assertEquals(0, Dx12CommandEncoderBackend.timingScopeForPassLabel(null));
+        // Refused OIT, debug-group names and non-world renderers stay outside the bounded slice.
+        assertEquals(0, Dx12CommandEncoderBackend.timingScopeForPassLabel("Terrain"));
+        assertEquals(0, Dx12CommandEncoderBackend.timingScopeForPassLabel("Blit sky"));
+        assertEquals(0, Dx12CommandEncoderBackend.timingScopeForPassLabel("Blit clouds"));
+        assertEquals(0, Dx12CommandEncoderBackend.timingScopeForPassLabel("Entity Outline"));
+        assertEquals(0, Dx12CommandEncoderBackend.timingScopeForPassLabel("GUI"));
+        assertEquals(0, Dx12CommandEncoderBackend.timingScopeForPassLabel("HUD"));
+        assertEquals(0, Dx12CommandEncoderBackend.timingScopeForPassLabel("LOD"));
+    }
+
+    @Test
+    void renderPassScopeOpensAfterBeginRenderPassAndClosesBeforeEndRenderPass() throws IOException {
         String encoder = read(ENCODER_RELATIVE);
 
         int beginNative = requireIndex(encoder,
             "Dx12Native.dx12BeginRenderPass(this.ctx, colorTextures, colorMips,",
             "Dx12CommandEncoderBackend.beginSubpassNative");
-        int openScope = requireIndex(encoder, "this.beginWorldRasterTimingScope(plan);",
+        int openScope = requireIndex(encoder, "this.beginRenderPassTimingScope(plan);",
             "Dx12CommandEncoderBackend.beginSubpassNative");
         assertTrue(beginNative < openScope,
-            "world_raster begin must be recorded after dx12BeginRenderPass (transitions/clears excluded)");
+            "pass scope begin must be recorded after dx12BeginRenderPass (transitions/clears excluded)");
 
         int beginHelper = requireIndex(encoder,
-            "void beginWorldRasterTimingScope(Dx12RenderPassPlan plan)", "scope helper");
-        int beginGate = requireIndex(encoder,
-            "GPU_TIMING_SCOPE_REQUESTED && isWorldRasterPassLabel(plan.label())", "scope helper");
-        int beginCall = requireIndex(encoder,
-            "Dx12Native.dx12GpuTimingScope(this.ctx,\n"
-                + "                Dx12Native.GPU_TIMING_SCOPE_WORLD_RASTER, true);",
+            "void beginRenderPassTimingScope(Dx12RenderPassPlan plan)", "scope helper");
+        int beginOffGate = requireIndex(encoder,
+            "void beginRenderPassTimingScope(Dx12RenderPassPlan plan) {\n"
+                + "        if (!GPU_TIMING_SCOPE_REQUESTED) {\n"
+                + "            return;\n"
+                + "        }\n"
+                + "        int scope = timingScopeForPassLabel(plan.label());",
             "scope helper");
-        assertTrue(beginHelper < beginGate && beginGate < beginCall);
+        int beginLookup = requireIndex(encoder,
+            "int scope = timingScopeForPassLabel(plan.label());", "scope helper");
+        int beginGate = requireIndex(encoder, "if (scope != 0) {", "scope helper");
+        int beginCall = requireIndex(encoder,
+            "Dx12Native.dx12GpuTimingScope(this.ctx, scope, true);",
+            "scope helper");
+        assertTrue(beginHelper <= beginOffGate && beginOffGate < beginLookup
+            && beginLookup < beginGate && beginGate < beginCall,
+            "the begin helper must gate off before evaluating the label supplier, then record the timestamp");
 
         int submit = requireIndex(encoder, "public void submitRenderPass()", "submitRenderPass");
-        int closesOnlyWorld = requireIndex(encoder,
-            "if (pass.usesWorldRasterTimingScope()) {\n"
-                + "                this.endWorldRasterTimingScope();",
+        int scopeLookup = requireIndex(encoder, "int timingScope = pass.timingScope();",
             "submitRenderPass");
-        int closeScope = requireIndex(encoder, "this.endWorldRasterTimingScope();", "submitRenderPass");
+        int closesOnlyInstrumented = requireIndex(encoder,
+            "if (timingScope != 0) {\n"
+                + "                this.endRenderPassTimingScope(timingScope);",
+            "submitRenderPass");
+        int closeScope = requireIndex(encoder, "this.endRenderPassTimingScope(timingScope);",
+            "submitRenderPass");
         int endNative = requireIndex(encoder, "Dx12Native.dx12EndRenderPass(this.ctx);", "submitRenderPass");
-        assertTrue(submit < closesOnlyWorld && closesOnlyWorld < closeScope && closeScope < endNative,
-            "world_raster end must be recorded immediately before dx12EndRenderPass and only for the world pass");
+        assertTrue(submit < scopeLookup && scopeLookup < closesOnlyInstrumented
+            && closesOnlyInstrumented < closeScope && closeScope < endNative,
+            "pass scope end must be recorded immediately before dx12EndRenderPass and only for an instrumented pass");
 
-        int endHelper = requireIndex(encoder, "void endWorldRasterTimingScope()", "scope helper");
-        int endCall = requireIndex(encoder,
-            "Dx12Native.dx12GpuTimingScope(this.ctx,\n"
-                + "                Dx12Native.GPU_TIMING_SCOPE_WORLD_RASTER, false);",
+        int endHelper = requireIndex(encoder, "void endRenderPassTimingScope(int scope)", "scope helper");
+        int endGate = requireIndex(encoder,
+            "void endRenderPassTimingScope(int scope) {\n"
+                + "        if (GPU_TIMING_SCOPE_REQUESTED && scope != 0) {",
             "scope helper");
-        assertTrue(endHelper < endCall, "the end helper must record the closing timestamp");
+        int endCall = requireIndex(encoder,
+            "Dx12Native.dx12GpuTimingScope(this.ctx, scope, false);",
+            "scope helper");
+        assertTrue(endHelper <= endGate && endGate < endCall,
+            "the end helper must gate and then record the closing timestamp with the same selector");
 
         String backend = read(BACKEND_RELATIVE);
-        assertTrue(backend.contains("boolean usesWorldRasterTimingScope() {\n"
-            + "        return Dx12CommandEncoderBackend.worldRasterTimingScopeRequested()\n"
-            + "            && !this.refused\n"
-            + "            && Dx12CommandEncoderBackend.isWorldRasterPassLabel(this.plan.label());"));
+        assertTrue(backend.contains("int timingScope() {\n"
+            + "        if (!Dx12CommandEncoderBackend.renderPassTimingScopeRequested() || this.refused) {\n"
+            + "            return 0;\n"
+            + "        }\n"
+            + "        return Dx12CommandEncoderBackend.timingScopeForPassLabel(this.plan.label());\n"
+            + "    }"));
         int nextSubpass = requireIndex(backend, "public void nextSubpass()", "nextSubpass");
         int endBefore = requireIndex(backend,
-            "if (this.usesWorldRasterTimingScope()) {\n"
-                + "            target.endWorldRasterTimingScope();\n"
+            "int timingScope = this.timingScope();\n"
+                + "        if (timingScope != 0) {\n"
+                + "            target.endRenderPassTimingScope(timingScope);\n"
                 + "        }\n"
                 + "        Dx12Native.dx12EndRenderPass(this.ctx);",
             "nextSubpass");
         assertTrue(nextSubpass < endBefore,
-            "a subpass transition must close the world scope before ending the native pass");
+            "a subpass transition must close the pass scope before ending the native pass");
+        int reopen = requireIndex(backend, "target.beginSubpassNative(this.plan);", "nextSubpass");
+        assertTrue(endBefore < reopen,
+            "a subpass transition must re-open the scope with the same selector after re-begin");
 
         String plan = read(PLAN_RELATIVE);
         assertTrue(plan.contains("descriptor.label()"), "the plan must capture the descriptor label");

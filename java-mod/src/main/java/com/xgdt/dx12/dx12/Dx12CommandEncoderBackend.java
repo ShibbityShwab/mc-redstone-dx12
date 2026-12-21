@@ -396,16 +396,16 @@ public class Dx12CommandEncoderBackend implements CommandEncoderBackend {
     }
 
     /**
-     * Strict opt-in gate for the Java-emitted {@code world_raster} timing scope: only the exact
-     * value {@code "1"} enables it, matching the native session and bench gate. Unset, {@code 0},
+     * Strict opt-in gate for the Java-emitted render-pass timing scopes: only the exact value
+     * {@code "1"} enables them, matching the native session and bench gate. Unset, {@code 0},
      * {@code true}, whitespace and every other value keep the zero-JNI default path.
      */
     static boolean gpuTimingScopeRequested(@Nullable String value) {
         return "1".equals(value);
     }
 
-    /** True when this process opted into the Java-emitted world timing scope (DX12_GPU_TIMING=1). */
-    static boolean worldRasterTimingScopeRequested() {
+    /** True when this process opted into the Java-emitted render-pass timing scopes. */
+    static boolean renderPassTimingScopeRequested() {
         return GPU_TIMING_SCOPE_REQUESTED;
     }
 
@@ -423,28 +423,63 @@ public class Dx12CommandEncoderBackend implements CommandEncoderBackend {
     }
 
     /**
-     * Open the opt-in {@code world_raster} GPU timestamp span for the 26.4 main world pass.
+     * Map a 26.4 render-pass descriptor label to its additive {@code dx12GpuTimingScope}
+     * selector, or {@code 0} for a pass that is not one of the bounded world-raster scopes.
+     *
+     * <p>{@code Main}/{@code Solid} keep selector {@code 1} ({@code world_raster}). The labels
+     * below are the remaining world frame-graph labels from 26.4 {@code LevelRenderer}
+     * ({@code addSkyPass}, {@code addCloudsPass}, {@code executeWaterMask}, {@code executeOutline},
+     * {@code executeSeeThrough}, {@code executeAlwaysOnTop}); they are case- and
+     * whitespace-exact. {@code Terrain} (the refused OIT layout), {@code Blit sky}/{@code Blit
+     * clouds} (debug groups inside another pass), GUI/HUD/LOD labels and every unknown or null
+     * label stay at {@code 0} and record nothing.
+     */
+    static int timingScopeForPassLabel(@Nullable String label) {
+        if (label == null) {
+            return 0;
+        }
+        if (isWorldRasterPassLabel(label)) {
+            return Dx12Native.GPU_TIMING_SCOPE_WORLD_RASTER;
+        }
+        return switch (label) {
+            case "Sky" -> Dx12Native.GPU_TIMING_SCOPE_WORLD_SKY;
+            case "Clouds" -> Dx12Native.GPU_TIMING_SCOPE_WORLD_CLOUDS;
+            case "Water mask" -> Dx12Native.GPU_TIMING_SCOPE_WORLD_WATER_MASK;
+            case "Outline" -> Dx12Native.GPU_TIMING_SCOPE_WORLD_OUTLINE;
+            case "See through features" -> Dx12Native.GPU_TIMING_SCOPE_WORLD_SEE_THROUGH;
+            case "Always on top features" -> Dx12Native.GPU_TIMING_SCOPE_WORLD_ALWAYS_ON_TOP;
+            case "Integrate always on top depth" ->
+                Dx12Native.GPU_TIMING_SCOPE_WORLD_ALWAYS_ON_TOP_DEPTH;
+            default -> 0;
+        };
+    }
+
+    /**
+     * Open the opt-in GPU timestamp span for the 26.4 world render pass described by {@code plan}.
      *
      * <p>Called immediately after {@code dx12BeginRenderPass} (so the pass-attachment transitions
      * and clears are excluded) and only when the pass was not refused. Default off: one boolean
      * test, no JNI call, no command-list change.
      */
-    void beginWorldRasterTimingScope(Dx12RenderPassPlan plan) {
-        if (GPU_TIMING_SCOPE_REQUESTED && isWorldRasterPassLabel(plan.label())) {
-            Dx12Native.dx12GpuTimingScope(this.ctx,
-                Dx12Native.GPU_TIMING_SCOPE_WORLD_RASTER, true);
+    void beginRenderPassTimingScope(Dx12RenderPassPlan plan) {
+        if (!GPU_TIMING_SCOPE_REQUESTED) {
+            return;
+        }
+        int scope = timingScopeForPassLabel(plan.label());
+        if (scope != 0) {
+            Dx12Native.dx12GpuTimingScope(this.ctx, scope, true);
         }
     }
 
     /**
-     * Close the opt-in {@code world_raster} span immediately before {@code dx12EndRenderPass} (so
-     * the end-of-pass attachment restore is excluded). The caller has already checked that the
-     * pass actually opened this scope.
+     * Close the render-pass timing span opened by {@link #beginRenderPassTimingScope} immediately
+     * before {@code dx12EndRenderPass} (so the end-of-pass attachment restore is excluded). The
+     * caller passes the selector returned by the render-pass backend, so begin and end always
+     * name the same scope; {@code 0} records nothing.
      */
-    void endWorldRasterTimingScope() {
-        if (GPU_TIMING_SCOPE_REQUESTED) {
-            Dx12Native.dx12GpuTimingScope(this.ctx,
-                Dx12Native.GPU_TIMING_SCOPE_WORLD_RASTER, false);
+    void endRenderPassTimingScope(int scope) {
+        if (GPU_TIMING_SCOPE_REQUESTED && scope != 0) {
+            Dx12Native.dx12GpuTimingScope(this.ctx, scope, false);
         }
     }
 
@@ -515,7 +550,7 @@ public class Dx12CommandEncoderBackend implements CommandEncoderBackend {
         Dx12Native.dx12BeginRenderPass(this.ctx, colorTextures, colorMips,
             colorClearFlags, clearColors, depthTexture, depthMip,
             depthClearFlag, depthClearValue, 0, 0, plan.width(), plan.height());
-        this.beginWorldRasterTimingScope(plan);
+        this.beginRenderPassTimingScope(plan);
         if (Dx12Native.LOG_VERBOSE || (plan.isMultiSubpass() && gSubpassTransitions < 8)) {
             System.err.println("[dx12-java] subpass-begin " + plan.describeSubpass()
                 + " clears=" + clearCount + " viewport=0,0 " + plan.width() + "x" + plan.height());
@@ -530,8 +565,9 @@ public class Dx12CommandEncoderBackend implements CommandEncoderBackend {
             // The indexed batch records its native draws at flush time; it must run before the
             // pass closes, otherwise queued terrain draws would be silently dropped.
             pass.flushIndexedBatch();
-            if (pass.usesWorldRasterTimingScope()) {
-                this.endWorldRasterTimingScope();
+            int timingScope = pass.timingScope();
+            if (timingScope != 0) {
+                this.endRenderPassTimingScope(timingScope);
             }
         }
         Dx12Native.dx12EndRenderPass(this.ctx);

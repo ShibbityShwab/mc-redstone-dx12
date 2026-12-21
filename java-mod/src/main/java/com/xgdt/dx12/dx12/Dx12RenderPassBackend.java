@@ -202,16 +202,22 @@ public class Dx12RenderPassBackend implements RenderPassBackend {
     }
 
     /**
-     * True when this backend pass is the 26.4 main world render pass and actually opened a native
-     * pass. Only that pass is bracketed by the opt-in {@code world_raster} GPU timing scope
-     * ({@link Dx12CommandEncoderBackend#beginWorldRasterTimingScope}); refused layouts and every
-     * other pass (sky, clouds, outline, see-through, always-on-top, water mask, shader-pack, RT,
-     * GUI, HUD) are excluded.
+     * The additive {@code dx12GpuTimingScope} selector for this backend pass, or {@code 0} when
+     * timing is off, the layout was refused, or the descriptor label is outside the bounded
+     * world-raster set. The selector is computed from the pass label, so a subpass re-begin
+     * closes and re-opens exactly the same scope.
+     *
+     * <p>Covered labels: the 26.4 main world pass ({@code Main}/{@code Solid}) and the separate
+     * world frame-graph passes {@code Sky}, {@code Clouds}, {@code Water mask}, {@code Outline},
+     * {@code See through features}, {@code Always on top features} and
+     * {@code Integrate always on top depth}. Shader-pack, RT, GUI, HUD, LOD and the refused OIT
+     * scene-format pass stay at {@code 0}.
      */
-    boolean usesWorldRasterTimingScope() {
-        return Dx12CommandEncoderBackend.worldRasterTimingScopeRequested()
-            && !this.refused
-            && Dx12CommandEncoderBackend.isWorldRasterPassLabel(this.plan.label());
+    int timingScope() {
+        if (!Dx12CommandEncoderBackend.renderPassTimingScopeRequested() || this.refused) {
+            return 0;
+        }
+        return Dx12CommandEncoderBackend.timingScopeForPassLabel(this.plan.label());
     }
 
     /** P27：本 pass 的 color[0] 纹理 native handle。 */
@@ -350,8 +356,9 @@ public class Dx12RenderPassBackend implements RenderPassBackend {
         this.uniforms.clear();
         this.textures.clear();
         this.hasDepth = this.plan.hasDepthAt(this.plan.currentSubpassIndex());
-        if (this.usesWorldRasterTimingScope()) {
-            target.endWorldRasterTimingScope();
+        int timingScope = this.timingScope();
+        if (timingScope != 0) {
+            target.endRenderPassTimingScope(timingScope);
         }
         Dx12Native.dx12EndRenderPass(this.ctx);
         target.beginSubpassNative(this.plan);

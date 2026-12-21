@@ -1372,6 +1372,19 @@ public final class Dx12Native {
     public static final int GPU_TIMING_SCOPE_WORLD_RASTER = 1;
 
     /**
+     * X-033 follow-up scope selectors for the remaining Java-emitted 26.4 world frame-graph
+     * render passes. Each numeric value is the Java/native contract matching a
+     * {@code TIMING_SCOPE_WORLD_*} constant in {@code renderer/crates/gpu/src/timing.rs}.
+     */
+    public static final int GPU_TIMING_SCOPE_WORLD_SKY = 2;
+    public static final int GPU_TIMING_SCOPE_WORLD_CLOUDS = 3;
+    public static final int GPU_TIMING_SCOPE_WORLD_WATER_MASK = 4;
+    public static final int GPU_TIMING_SCOPE_WORLD_OUTLINE = 5;
+    public static final int GPU_TIMING_SCOPE_WORLD_SEE_THROUGH = 6;
+    public static final int GPU_TIMING_SCOPE_WORLD_ALWAYS_ON_TOP = 7;
+    public static final int GPU_TIMING_SCOPE_WORLD_ALWAYS_ON_TOP_DEPTH = 8;
+
+    /**
      * Opt-in GPU timestamp scope around a Java-emitted render pass (X-033 follow-up, ABI v2
      * addition).
      *
@@ -1380,7 +1393,10 @@ public final class Dx12Native {
      * {@code begin=false} records the closing one; both are no-ops when the native session was
      * created without {@code DX12_GPU_TIMING=1}, for an unknown scope selector or for an
      * unknown/closed encoder. The export never submits, waits or throws. Scope {@code 1}
-     * ({@link #GPU_TIMING_SCOPE_WORLD_RASTER}) maps to the {@code world_raster} report label.
+     * ({@link #GPU_TIMING_SCOPE_WORLD_RASTER}) maps to the {@code world_raster} report label;
+     * scopes {@code 2}..{@code 8} map to {@code world_sky}, {@code world_clouds},
+     * {@code world_water_mask}, {@code world_outline}, {@code world_see_through},
+     * {@code world_always_on_top} and {@code world_always_on_top_depth}.
      */
     public static native void dx12GpuTimingScope(long ctx, int scope, boolean begin);
 

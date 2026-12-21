@@ -3695,8 +3695,10 @@ impl Bridge {
     }
 
     /// `dx12GpuTimingScope`: open/close one named opt-in GPU timestamp span on a Java-emitted
-    /// render pass (`scope` = [`redstone_gpu::TIMING_SCOPE_WORLD_RASTER`] for the 26.4 main world
-    /// pass).
+    /// render pass. `scope` 1 is the 26.4 main world pass (`world_raster`); selectors 2..=8 are
+    /// the appended world frame-graph passes (`world_sky`, `world_clouds`, `world_water_mask`,
+    /// `world_outline`, `world_see_through`, `world_always_on_top`,
+    /// `world_always_on_top_depth`).
     ///
     /// Diagnostic, opt-in and deliberately infallible: a missing session, timing off, an unknown
     /// scope id, an unknown encoder or a closed command list is a silent no-op because the export
@@ -10443,8 +10445,9 @@ pub(crate) fn gpu_timing_poll() -> String {
 
 /// `dx12GpuTimingScope`: begin/end an opt-in GPU timestamp span for a Java-emitted render pass.
 ///
-/// `scope` is the numeric selector shared with `Dx12Native.GPU_TIMING_SCOPE_WORLD_RASTER`
-/// (`1` = `world_raster`). Unknown selectors and a missing/disabled session are no-ops.
+/// `scope` is the numeric selector shared with the `Dx12Native.GPU_TIMING_SCOPE_WORLD_*`
+/// constants (`1` = `world_raster`, `2`..=`8` = the appended world frame-graph passes). Unknown
+/// selectors and a missing/disabled session are no-ops.
 pub(crate) fn gpu_timing_scope(handle: u64, scope: u32, begin: bool) {
     let _ = with_bridge(|bridge| {
         bridge.gpu_timing_scope(handle, scope, begin);
@@ -12161,11 +12164,12 @@ mod tests {
                 "GPU-TIMESTAMPS.md coverage table has no row for {}",
                 pass.label()
             );
-            if pass == GpuPass::WorldRaster {
-                // world_raster is the one Java-emitted scope: both boundaries go through the
-                // single dx12GpuTimingScope export and the shared CommandEncoder helper rather
-                // than two literal begin/end call sites in state.rs. Its anchors are pinned
-                // against the Java encoder below.
+            if pass.timing_scope().is_some() {
+                // Java-emitted scopes (`world_raster` and the appended world frame-graph
+                // passes) record both boundaries through the single dx12GpuTimingScope export
+                // and the shared CommandEncoder helpers rather than two literal begin/end call
+                // sites in state.rs. Their selectors and placements are pinned against the Java
+                // encoder below.
                 continue;
             }
             let variant = format!("GpuPass::{pass:?}");
@@ -12206,17 +12210,63 @@ mod tests {
         let present_blit = ["GpuPass::", "PresentBlit"].concat();
         assert_eq!(source.matches(&present_blit).count(), 8);
 
-        // world_raster (X-033 follow-up) scope contract: a numeric selector pinned on both sides,
-        // one infallible native scope export, and Java begin/end placements that bracket only the
-        // 26.4 main world render pass.
-        assert_eq!(redstone_gpu::TIMING_SCOPE_WORLD_RASTER, 1);
-        assert_eq!(
-            GpuPass::from_timing_scope(redstone_gpu::TIMING_SCOPE_WORLD_RASTER),
-            Some(GpuPass::WorldRaster)
-        );
+        // X-033 follow-up scope contract: contiguous numeric selectors appended in ordinal order
+        // and pinned on both sides, one infallible native scope export, and Java begin/end
+        // placements that bracket only the bounded 26.4 world render passes.
+        let scope_contract = [
+            (
+                "GPU_TIMING_SCOPE_WORLD_RASTER",
+                redstone_gpu::TIMING_SCOPE_WORLD_RASTER,
+                GpuPass::WorldRaster,
+            ),
+            (
+                "GPU_TIMING_SCOPE_WORLD_SKY",
+                redstone_gpu::TIMING_SCOPE_WORLD_SKY,
+                GpuPass::WorldSky,
+            ),
+            (
+                "GPU_TIMING_SCOPE_WORLD_CLOUDS",
+                redstone_gpu::TIMING_SCOPE_WORLD_CLOUDS,
+                GpuPass::WorldClouds,
+            ),
+            (
+                "GPU_TIMING_SCOPE_WORLD_WATER_MASK",
+                redstone_gpu::TIMING_SCOPE_WORLD_WATER_MASK,
+                GpuPass::WorldWaterMask,
+            ),
+            (
+                "GPU_TIMING_SCOPE_WORLD_OUTLINE",
+                redstone_gpu::TIMING_SCOPE_WORLD_OUTLINE,
+                GpuPass::WorldOutline,
+            ),
+            (
+                "GPU_TIMING_SCOPE_WORLD_SEE_THROUGH",
+                redstone_gpu::TIMING_SCOPE_WORLD_SEE_THROUGH,
+                GpuPass::WorldSeeThrough,
+            ),
+            (
+                "GPU_TIMING_SCOPE_WORLD_ALWAYS_ON_TOP",
+                redstone_gpu::TIMING_SCOPE_WORLD_ALWAYS_ON_TOP,
+                GpuPass::WorldAlwaysOnTop,
+            ),
+            (
+                "GPU_TIMING_SCOPE_WORLD_ALWAYS_ON_TOP_DEPTH",
+                redstone_gpu::TIMING_SCOPE_WORLD_ALWAYS_ON_TOP_DEPTH,
+                GpuPass::WorldAlwaysOnTopDepth,
+            ),
+        ];
+        for (index, (constant, selector, pass)) in scope_contract.into_iter().enumerate() {
+            assert_eq!(selector, index as u32 + 1);
+            assert_eq!(pass.timing_scope(), Some(selector));
+            assert_eq!(GpuPass::from_timing_scope(selector), Some(pass));
+            assert!(
+                java_native.contains(&format!("public static final int {constant} = {selector};"))
+            );
+        }
+        assert_eq!(GpuPass::from_timing_scope(0), None);
+        assert_eq!(GpuPass::from_timing_scope(9), None);
+        assert_eq!(GpuPass::from_timing_scope(u32::MAX), None);
         assert!(source.contains("GpuPass::from_timing_scope(scope)"));
-        assert!(source.contains("GpuPass::WorldRaster"));
-        assert!(java_native.contains("public static final int GPU_TIMING_SCOPE_WORLD_RASTER = 1;"));
         assert!(java_native.contains(
             "public static native void dx12GpuTimingScope(long ctx, int scope, boolean begin);"
         ));
@@ -12224,35 +12274,49 @@ mod tests {
             java_encoder.contains("gpuTimingScopeRequested(System.getenv(\"DX12_GPU_TIMING\"))")
         );
         assert!(java_encoder.contains("return \"Main\".equals(label) || \"Solid\".equals(label);"));
+        for (label, constant) in [
+            ("Sky", "GPU_TIMING_SCOPE_WORLD_SKY"),
+            ("Clouds", "GPU_TIMING_SCOPE_WORLD_CLOUDS"),
+            ("Water mask", "GPU_TIMING_SCOPE_WORLD_WATER_MASK"),
+            ("Outline", "GPU_TIMING_SCOPE_WORLD_OUTLINE"),
+            ("See through features", "GPU_TIMING_SCOPE_WORLD_SEE_THROUGH"),
+            (
+                "Always on top features",
+                "GPU_TIMING_SCOPE_WORLD_ALWAYS_ON_TOP",
+            ),
+        ] {
+            assert!(
+                java_encoder.contains(&format!("case \"{label}\" -> Dx12Native.{constant};")),
+                "Java scope mapping lost {label} -> {constant}"
+            );
+        }
+        assert!(java_encoder.contains("case \"Integrate always on top depth\" ->"));
+        assert!(java_encoder.contains("Dx12Native.GPU_TIMING_SCOPE_WORLD_ALWAYS_ON_TOP_DEPTH;"));
         let begin_render = java_encoder
             .find("Dx12Native.dx12BeginRenderPass(this.ctx, colorTextures, colorMips,")
             .expect("Java dx12BeginRenderPass call");
         let open_scope = java_encoder
-            .find("this.beginWorldRasterTimingScope(plan);")
-            .expect("Java world scope begin");
+            .find("this.beginRenderPassTimingScope(plan);")
+            .expect("Java render-pass scope begin");
         assert!(begin_render < open_scope);
         let close_scope = java_encoder
             .find(
-                "if (pass.usesWorldRasterTimingScope()) {\n\
-                 \x20               this.endWorldRasterTimingScope();\n\
+                "int timingScope = pass.timingScope();\n\
+                 \x20           if (timingScope != 0) {\n\
+                 \x20               this.endRenderPassTimingScope(timingScope);\n\
                  \x20           }\n\
                  \x20       }\n\
                  \x20       Dx12Native.dx12EndRenderPass(this.ctx);",
             )
-            .expect("Java world scope end immediately before dx12EndRenderPass");
+            .expect("Java render-pass scope end immediately before dx12EndRenderPass");
         assert!(open_scope < close_scope);
-        assert!(java_encoder.contains(
-            "Dx12Native.dx12GpuTimingScope(this.ctx,\n\
-             \x20               Dx12Native.GPU_TIMING_SCOPE_WORLD_RASTER, true);"
-        ));
-        assert!(java_encoder.contains(
-            "Dx12Native.dx12GpuTimingScope(this.ctx,\n\
-             \x20               Dx12Native.GPU_TIMING_SCOPE_WORLD_RASTER, false);"
+        assert!(java_encoder.contains("Dx12Native.dx12GpuTimingScope(this.ctx, scope, true);"));
+        assert!(java_encoder.contains("Dx12Native.dx12GpuTimingScope(this.ctx, scope, false);"));
+        assert!(java_backend.contains(
+            "if (!Dx12CommandEncoderBackend.renderPassTimingScopeRequested() || this.refused) {"
         ));
         assert!(java_backend.contains(
-            "return Dx12CommandEncoderBackend.worldRasterTimingScopeRequested()\n\
-             \x20           && !this.refused\n\
-             \x20           && Dx12CommandEncoderBackend.isWorldRasterPassLabel(this.plan.label());"
+            "return Dx12CommandEncoderBackend.timingScopeForPassLabel(this.plan.label());"
         ));
 
         // The bench switch owns the same exact environment gate the native session and Java bench

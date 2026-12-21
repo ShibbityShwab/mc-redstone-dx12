@@ -88,7 +88,7 @@ pub const TIMING_RING_SLOTS: usize = 8;
 
 /// Maximum number of timestamps one capture may record (two per pass span plus the frame end).
 ///
-/// 128 keeps the "two spans of every label plus the frame end" invariant (16 × 4 + 1 = 65)
+/// 128 keeps the "two spans of every label plus the frame end" invariant (23 × 4 + 1 = 93)
 /// comfortably inside one capture even if a frame records the world raster pass more than once.
 pub const TIMING_MAX_QUERIES_PER_SLOT: u32 = 128;
 
@@ -152,10 +152,31 @@ pub enum GpuPass {
     /// `Solid` or `Main` to the matching `dx12EndRenderPass`), marked through
     /// `dx12GpuTimingScope`.
     WorldRaster = 15,
+    /// Java-emitted 26.4 world frame-graph sky pass (descriptor label `Sky`), marked through
+    /// `dx12GpuTimingScope` with selector 2.
+    WorldSky = 16,
+    /// Java-emitted 26.4 world frame-graph clouds pass (descriptor label `Clouds`), marked through
+    /// `dx12GpuTimingScope` with selector 3.
+    WorldClouds = 17,
+    /// Java-emitted 26.4 world water-mask pre-pass (descriptor label `Water mask`), marked through
+    /// `dx12GpuTimingScope` with selector 4.
+    WorldWaterMask = 18,
+    /// Java-emitted 26.4 world outline pass (descriptor label `Outline`), marked through
+    /// `dx12GpuTimingScope` with selector 5.
+    WorldOutline = 19,
+    /// Java-emitted 26.4 world see-through feature pass (descriptor label `See through features`),
+    /// marked through `dx12GpuTimingScope` with selector 6.
+    WorldSeeThrough = 20,
+    /// Java-emitted 26.4 world always-on-top feature pass (descriptor label
+    /// `Always on top features`), marked through `dx12GpuTimingScope` with selector 7.
+    WorldAlwaysOnTop = 21,
+    /// Java-emitted 26.4 world always-on-top depth integration pass (descriptor label
+    /// `Integrate always on top depth`), marked through `dx12GpuTimingScope` with selector 8.
+    WorldAlwaysOnTopDepth = 22,
 }
 
 /// Number of distinct instrumented passes.
-pub const GPU_PASS_COUNT: usize = 16;
+pub const GPU_PASS_COUNT: usize = 23;
 
 /// Report labels indexed by pass ordinal (`<label>_us` is the frame-line token).
 pub const GPU_PASS_LABELS: [&str; GPU_PASS_COUNT] = [
@@ -175,14 +196,35 @@ pub const GPU_PASS_LABELS: [&str; GPU_PASS_COUNT] = [
     "fg_prepare",
     "rt_build",
     "world_raster",
+    "world_sky",
+    "world_clouds",
+    "world_water_mask",
+    "world_outline",
+    "world_see_through",
+    "world_always_on_top",
+    "world_always_on_top_depth",
 ];
 
-/// Scope selector accepted by `dx12GpuTimingScope` for the Java-emitted main world raster pass.
+/// Scope selectors accepted by `dx12GpuTimingScope` for the Java-emitted world render passes.
 ///
 /// The numeric values are the Java/native contract (pinned in
 /// `renderer/docs/GPU-TIMESTAMPS.md` and the source-contract tests); `0` and unknown ids are
 /// ignored by the native export.
 pub const TIMING_SCOPE_WORLD_RASTER: u32 = 1;
+/// Scope selector for the 26.4 `Sky` render pass.
+pub const TIMING_SCOPE_WORLD_SKY: u32 = 2;
+/// Scope selector for the 26.4 `Clouds` render pass.
+pub const TIMING_SCOPE_WORLD_CLOUDS: u32 = 3;
+/// Scope selector for the 26.4 `Water mask` render pass.
+pub const TIMING_SCOPE_WORLD_WATER_MASK: u32 = 4;
+/// Scope selector for the 26.4 `Outline` render pass.
+pub const TIMING_SCOPE_WORLD_OUTLINE: u32 = 5;
+/// Scope selector for the 26.4 `See through features` render pass.
+pub const TIMING_SCOPE_WORLD_SEE_THROUGH: u32 = 6;
+/// Scope selector for the 26.4 `Always on top features` render pass.
+pub const TIMING_SCOPE_WORLD_ALWAYS_ON_TOP: u32 = 7;
+/// Scope selector for the 26.4 `Integrate always on top depth` render pass.
+pub const TIMING_SCOPE_WORLD_ALWAYS_ON_TOP_DEPTH: u32 = 8;
 
 impl GpuPass {
     /// Every pass in ordinal order.
@@ -203,6 +245,13 @@ impl GpuPass {
         GpuPass::FgPrepare,
         GpuPass::RtBuild,
         GpuPass::WorldRaster,
+        GpuPass::WorldSky,
+        GpuPass::WorldClouds,
+        GpuPass::WorldWaterMask,
+        GpuPass::WorldOutline,
+        GpuPass::WorldSeeThrough,
+        GpuPass::WorldAlwaysOnTop,
+        GpuPass::WorldAlwaysOnTopDepth,
     ];
 
     /// Ordinal used by the ring's open-span table.
@@ -220,6 +269,29 @@ impl GpuPass {
     pub const fn from_timing_scope(scope: u32) -> Option<GpuPass> {
         match scope {
             TIMING_SCOPE_WORLD_RASTER => Some(GpuPass::WorldRaster),
+            TIMING_SCOPE_WORLD_SKY => Some(GpuPass::WorldSky),
+            TIMING_SCOPE_WORLD_CLOUDS => Some(GpuPass::WorldClouds),
+            TIMING_SCOPE_WORLD_WATER_MASK => Some(GpuPass::WorldWaterMask),
+            TIMING_SCOPE_WORLD_OUTLINE => Some(GpuPass::WorldOutline),
+            TIMING_SCOPE_WORLD_SEE_THROUGH => Some(GpuPass::WorldSeeThrough),
+            TIMING_SCOPE_WORLD_ALWAYS_ON_TOP => Some(GpuPass::WorldAlwaysOnTop),
+            TIMING_SCOPE_WORLD_ALWAYS_ON_TOP_DEPTH => Some(GpuPass::WorldAlwaysOnTopDepth),
+            _ => None,
+        }
+    }
+
+    /// Inverse of [`Self::from_timing_scope`]: the `dx12GpuTimingScope` selector for a
+    /// Java-emitted pass, or `None` for a pass recorded by a native bridge site.
+    pub const fn timing_scope(self) -> Option<u32> {
+        match self {
+            GpuPass::WorldRaster => Some(TIMING_SCOPE_WORLD_RASTER),
+            GpuPass::WorldSky => Some(TIMING_SCOPE_WORLD_SKY),
+            GpuPass::WorldClouds => Some(TIMING_SCOPE_WORLD_CLOUDS),
+            GpuPass::WorldWaterMask => Some(TIMING_SCOPE_WORLD_WATER_MASK),
+            GpuPass::WorldOutline => Some(TIMING_SCOPE_WORLD_OUTLINE),
+            GpuPass::WorldSeeThrough => Some(TIMING_SCOPE_WORLD_SEE_THROUGH),
+            GpuPass::WorldAlwaysOnTop => Some(TIMING_SCOPE_WORLD_ALWAYS_ON_TOP),
+            GpuPass::WorldAlwaysOnTopDepth => Some(TIMING_SCOPE_WORLD_ALWAYS_ON_TOP_DEPTH),
             _ => None,
         }
     }
@@ -1538,6 +1610,13 @@ mod tests {
                 "fg_prepare",
                 "rt_build",
                 "world_raster",
+                "world_sky",
+                "world_clouds",
+                "world_water_mask",
+                "world_outline",
+                "world_see_through",
+                "world_always_on_top",
+                "world_always_on_top_depth",
             ]
         );
         assert_eq!(GPU_PASS_LABELS.len(), GPU_PASS_COUNT);
@@ -1545,30 +1624,86 @@ mod tests {
         // One frame-end timestamp plus at least two spans of every label must fit inside the
         // capture slot; the ring still drops any capture that overruns at runtime.
         assert!(GPU_PASS_COUNT * 4 + 1 <= TIMING_MAX_QUERIES_PER_SLOT as usize);
-        assert_eq!(GPU_PASS_COUNT * 4 + 1, 65);
+        assert_eq!(GPU_PASS_COUNT * 4 + 1, 93);
     }
 
     #[test]
-    fn timing_scope_selectors_are_explicit_and_world_raster_is_appended() {
+    fn timing_scope_selectors_are_explicit_and_world_pass_labels_are_appended() {
         assert_eq!(TIMING_SCOPE_WORLD_RASTER, 1);
-        assert_eq!(
-            GpuPass::from_timing_scope(TIMING_SCOPE_WORLD_RASTER),
-            Some(GpuPass::WorldRaster)
-        );
+        let selectors = [
+            (
+                TIMING_SCOPE_WORLD_RASTER,
+                GpuPass::WorldRaster,
+                15,
+                "world_raster",
+            ),
+            (TIMING_SCOPE_WORLD_SKY, GpuPass::WorldSky, 16, "world_sky"),
+            (
+                TIMING_SCOPE_WORLD_CLOUDS,
+                GpuPass::WorldClouds,
+                17,
+                "world_clouds",
+            ),
+            (
+                TIMING_SCOPE_WORLD_WATER_MASK,
+                GpuPass::WorldWaterMask,
+                18,
+                "world_water_mask",
+            ),
+            (
+                TIMING_SCOPE_WORLD_OUTLINE,
+                GpuPass::WorldOutline,
+                19,
+                "world_outline",
+            ),
+            (
+                TIMING_SCOPE_WORLD_SEE_THROUGH,
+                GpuPass::WorldSeeThrough,
+                20,
+                "world_see_through",
+            ),
+            (
+                TIMING_SCOPE_WORLD_ALWAYS_ON_TOP,
+                GpuPass::WorldAlwaysOnTop,
+                21,
+                "world_always_on_top",
+            ),
+            (
+                TIMING_SCOPE_WORLD_ALWAYS_ON_TOP_DEPTH,
+                GpuPass::WorldAlwaysOnTopDepth,
+                22,
+                "world_always_on_top_depth",
+            ),
+        ];
+        for (index, (scope, pass, ordinal, label)) in selectors.into_iter().enumerate() {
+            assert_eq!(
+                scope,
+                index as u32 + 1,
+                "selector ids are contiguous from 1"
+            );
+            assert_eq!(GpuPass::from_timing_scope(scope), Some(pass));
+            assert_eq!(pass.timing_scope(), Some(scope));
+            assert_eq!(pass.ordinal(), ordinal);
+            assert_eq!(pass.label(), label);
+        }
         // Zero and unknown ids are ignored rather than mapped to an arbitrary pass.
         assert_eq!(GpuPass::from_timing_scope(0), None);
-        assert_eq!(GpuPass::from_timing_scope(2), None);
+        assert_eq!(GpuPass::from_timing_scope(9), None);
         assert_eq!(GpuPass::from_timing_scope(u32::MAX), None);
-        // The new label is appended after every landed label so existing ordinals and report
-        // token order stay stable for gpuPassMs consumers.
-        assert_eq!(GpuPass::WorldRaster.ordinal(), 15);
-        assert_eq!(GPU_PASS_LABELS.last(), Some(&"world_raster"));
+        // Only the Java-emitted scopes have a timing selector; native bridge labels do not.
+        for pass in GpuPass::ALL.into_iter().take(15) {
+            assert_eq!(pass.timing_scope(), None);
+        }
+        // New labels are appended after every landed label so existing ordinals and report token
+        // order stay stable for gpuPassMs consumers.
+        assert_eq!(GPU_PASS_LABELS.last(), Some(&"world_always_on_top_depth"));
     }
 
     #[test]
     fn world_raster_report_row_is_bounded_and_ordered_after_landed_labels() {
         let mut core = TimingRingCore::new();
-        for pass in GpuPass::ALL {
+        let landed = GpuPass::WorldRaster.ordinal() + 1;
+        for pass in GpuPass::ALL.into_iter().take(landed) {
             assert!(
                 core.begin_pass(21, pass).is_some(),
                 "begin {}",
@@ -1583,11 +1718,11 @@ mod tests {
         assert!(core.on_submitted(21, 5));
         let reaped = core.poll(5);
         assert_eq!(reaped.len(), 1);
-        assert_eq!(reaped[0].spans.len(), GPU_PASS_COUNT);
+        assert_eq!(reaped[0].spans.len(), landed);
         let ticks: Vec<u64> = (0..plan.query_count as u64).map(|i| i * 100).collect();
         let (frame, anomalies) = summarize_reaped(&reaped[0], &ticks, 10_000_000);
         assert_eq!(anomalies, 0);
-        assert_eq!(frame.passes.len(), GPU_PASS_COUNT);
+        assert_eq!(frame.passes.len(), landed);
         // Summary ordinals are ascending with world_raster last, its span is exactly the two
         // adjacent timestamps recorded by begin/end (10 us at 10 MHz / 100 ticks).
         let last = frame.passes.last().expect("world raster row");
@@ -1597,5 +1732,47 @@ mod tests {
         let frame_line = text.lines().nth(1).expect("frame line");
         assert!(frame_line.contains(" rt_build_us="));
         assert!(frame_line.ends_with(" world_raster_us=10.000"));
+    }
+
+    #[test]
+    fn every_label_twice_still_fits_the_slot_and_appended_labels_report_in_order() {
+        let mut core = TimingRingCore::new();
+        for _ in 0..2 {
+            for pass in GpuPass::ALL {
+                assert!(
+                    core.begin_pass(22, pass).is_some(),
+                    "begin {}",
+                    pass.label()
+                );
+                assert!(core.end_pass(22, pass).is_some(), "end {}", pass.label());
+            }
+        }
+        let plan = core.plan_resolve(22).expect("plan");
+        // 23 labels × two spans × two timestamps + the frame-end timestamp: 93 <= 128.
+        assert_eq!(plan.query_count, GPU_PASS_COUNT as u32 * 4 + 1);
+        assert!(plan.query_count <= TIMING_MAX_QUERIES_PER_SLOT);
+        assert!(core.on_submitted(22, 9));
+        let reaped = core.poll(9);
+        assert_eq!(reaped.len(), 1);
+        assert_eq!(reaped[0].spans.len(), GPU_PASS_COUNT * 2);
+        // Every timestamp step is 100 ticks at 10 MHz = 10 us. Consecutive begin/end pairs make
+        // each span exactly 10 us, and two spans per label sum to 20 us.
+        let ticks: Vec<u64> = (0..plan.query_count as u64).map(|i| i * 100).collect();
+        let (frame, anomalies) = summarize_reaped(&reaped[0], &ticks, 10_000_000);
+        assert_eq!(anomalies, 0);
+        assert_eq!(frame.passes.len(), GPU_PASS_COUNT);
+        for (index, (ordinal, us)) in frame.passes.iter().enumerate() {
+            assert_eq!(*ordinal, index);
+            assert!(
+                (*us - 20.0).abs() < 1.0e-9,
+                "{} sum",
+                GPU_PASS_LABELS[index]
+            );
+        }
+        let text = format_report(&TimingHeader::default(), &[frame]);
+        let frame_line = text.lines().nth(1).expect("frame line");
+        assert!(frame_line.contains(" world_raster_us=20.000 world_sky_us=20.000"));
+        assert!(frame_line.ends_with(" world_always_on_top_depth_us=20.000"));
+        assert_eq!(frame_line.matches("_us=").count(), GPU_PASS_COUNT + 1);
     }
 }
