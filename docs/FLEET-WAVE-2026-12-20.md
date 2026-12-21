@@ -1999,6 +1999,17 @@ and `=1` crossed with `PT_SPECULAR_SCALE=0.0f` and `0.2f` — **all four exit 0*
 -WX. Probe under ignored `renderer/target/tmp-test/pt-guided-mod-probe/`. Live left untouched
 (user active on window; background still at round55 clean). Goal active.
 
+### Round 58 — held-item proxy live acceptance observed (block-entity proxy leaf closed)
+
+Live `fleet-round50-live` logs at 15:19:01/19/37/55 with the user holding glow berries:
+`[rt-path-trace] entity proxies: entities=0 blockEntities=0 heldItems=1 particles=21..38
+boxes=22..39 cap=64`. Earlier garden logs had `blockEntities=3 particles=61 boxes=64` and
+`heldItems=0` (empty hand). Both non-particle proxy kinds are therefore observed in live capture
+without exceeding the 64-box budget; cell-AABB block-entity and camera-basis held-item bounds have
+unit coverage. The `block-entity-proxies` timeline leaf is closed; real skinned entity meshes
+remain outside the proxy slice. Factory unit rerun `RUN-20261221-151900-342c21`: only owner-gated
+ABI pins fail; gfx-scene safety and GPU-probe classification pass. Goal active.
+
 ## Goal round 17 — R-002 root cause fixed with dedicated RR-independent primary guide
 
 `guide-channel-fix` diagnosed round 16's sparse material guide:
