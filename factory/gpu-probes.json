@@ -746,6 +746,21 @@
       "file": "renderer/crates/rt/tests/path_trace_gpu.rs",
       "test": "path_trace_signals_cover_the_synthetic_scene",
       "reason": "Offscreen DXR path-trace R&D probe; run manually by the lead, not part of the 51-probe regression tier"
+    },
+    {
+      "file": "renderer/crates/rt/tests/path_trace_gpu.rs",
+      "test": "path_trace_cutout_card_alpha_is_sampled_by_the_anyhit_group",
+      "reason": "Offscreen DXR path-trace R&D probe for cutout any-hit sampling; run manually by the lead, not part of the regression tier"
+    },
+    {
+      "file": "renderer/crates/rt/tests/path_trace_gpu.rs",
+      "test": "path_trace_labpbr_sidecars_override_the_block_average_material",
+      "reason": "Offscreen DXR path-trace R&D probe for LabPBR sidecars; run manually by the lead, not part of the regression tier"
+    },
+    {
+      "file": "renderer/crates/rt/tests/path_trace_gpu.rs",
+      "test": "path_trace_labpbr_emissive_atlas_drives_primary_emission",
+      "reason": "Offscreen DXR path-trace R&D probe for emissive LabPBR atlas; run manually by the lead, not part of the regression tier"
     }
   ]
 }
