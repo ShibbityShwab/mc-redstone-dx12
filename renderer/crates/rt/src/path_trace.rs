@@ -5237,6 +5237,61 @@ mod tests {
     }
 
     #[test]
+    fn proxy_kind_contract_covers_block_entities_and_held_items_within_capacity() {
+        let source =
+            redstone_shaders::source(redstone_shaders::ShaderId::RtPathTrace).replace("\r\n", "\n");
+        // The shader kind codes mirror redstone_rt::accel (Java capture record kinds).
+        for (code, name, roughness) in [
+            (0u32, "ENTITY", "RT_PATH_PROXY_ROUGHNESS"),
+            (1u32, "ITEM", "RT_PATH_PROXY_ROUGHNESS"),
+            (2u32, "PARTICLE", "RT_PATH_PROXY_PARTICLE_ROUGHNESS"),
+            (3u32, "BLOCK_ENTITY", "RT_PATH_PROXY_BLOCK_ENTITY_ROUGHNESS"),
+            (4u32, "HELD_ITEM", "RT_PATH_PROXY_HELD_ITEM_ROUGHNESS"),
+        ] {
+            assert_eq!(
+                crate::accel::ENTITY_PROXY_KIND_MAX,
+                4,
+                "the shader kind table below must cover every CPU kind"
+            );
+            assert!(
+                source.contains(&format!("#define RT_PATH_PROXY_KIND_{name} {code}u")),
+                "shader missing kind define {name}={code}"
+            );
+            assert!(
+                source.contains(roughness),
+                "shader missing roughness define {roughness}"
+            );
+        }
+        // Block entities are rougher than the generic proxy, held items slightly smoother, and
+        // particles keep the existing roughest non-thin lobe.
+        assert!(source.contains(
+            "else if (attributes.kind == RT_PATH_PROXY_KIND_BLOCK_ENTITY)\n        roughness = RT_PATH_PROXY_BLOCK_ENTITY_ROUGHNESS;"
+        ));
+        assert!(source.contains(
+            "else if (attributes.kind == RT_PATH_PROXY_KIND_HELD_ITEM)\n        roughness = RT_PATH_PROXY_HELD_ITEM_ROUGHNESS;"
+        ));
+        // Capacity is shared across Java, the native `t6` upload buffer and the TLAS/hit-attribute
+        // path; the shader has no fixed-size proxy array that could silently clamp at 32.
+        assert_eq!(crate::accel::ENTITY_PROXY_CAPACITY, 64);
+        assert_eq!(
+            crate::accel::ENTITY_PROXY_CAPACITY as u32,
+            crate::rtpso::ENTITY_BOX_CAPACITY
+        );
+        assert_eq!(
+            crate::rtpso::ENTITY_BOX_BUFFER_BYTES,
+            (4 + 64 * 16) * 4,
+            "64 boxes of 16 floats behind one float4 count header"
+        );
+        assert!(!source.contains("EntityBoxes[32]"));
+        assert!(!source.contains("ProxyBoxes[32]"));
+        // The box index lives in the full 32-bit reserved instance-table word; no bit-packed
+        // slot index limits the new capacity below 64.
+        assert!(source.contains(
+            "uint reserved1;    // 0 for terrain; proxy box index for a dynamic proxy cube"
+        ));
+    }
+
+    #[test]
     fn entity_proxy_aabb_intersection_returns_nearest_front_hit_and_rejects_misses() {
         let origin = [0.0_f32, 0.0, -4.0];
         let min = [-1.0_f32, -1.0, -1.0];

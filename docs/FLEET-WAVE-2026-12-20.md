@@ -1215,6 +1215,114 @@ DLL `13cf6344…`, timing off, **32.5 fps**, masks raw/resolved **1.0000**, clea
 [evidence/fleet-round29-live-20261221.webp](evidence/fleet-round29-live-20261221.webp); client
 running max-quality all-on with config aligned.
 
+## Restart round 31 (post-30 extension) — goal resumed, fleet relaunched, smoke diagnosis, padding extrusion and 64-slot proxy capture
+
+User asked to restart the fleet and keep going. Goal `goal-bd5e861a-4aed-4352-8368-b639eaf81a03` was
+edited from maxGoalRounds 30 → **120** (objective extended with the factory-loop/fps/material/
+full-primary/NRC/geometry/timing remainder) and resumed active. Timeline was reweighted with new
+open leaves (`smoke-fps-gate`, `labpbr-padding`, `block-entity-proxies`, `nrc-fixed-ab`,
+`full-primary-quality`); the old 0.8 progress was replaced by **0.381**, reflecting remaining work
+rather than completed slices. Three workstreams ran in parallel: `smoke-fps` (bench/factory
+diagnosis), `labpbr-padding` (Java), `block-entity-proxies` (Java/native/shader).
+
+### Factory smoke fps gate — measurement-validity diagnosis, passing run reproduced
+
+`smoke-fps` full write-up: [evidence/SMOKE-FPS-DIAGNOSIS-2026-12-21.md](evidence/SMOKE-FPS-DIAGNOSIS-2026-12-21.md).
+
+- **Not config contamination / not a recent-code regression.** Failing `smoke_check-a2` JSONL
+  effectiveConfig: `render_scale=67, rt_path_trace=0, rt_denoise=1, amd_fg=1, rt_nrc=1, rt_samples=4,
+  lod_enabled=0, rtx_*=0, rt_lighting=0`; zero `[rt-path-trace]` lines, RR hybrid dispatch confirmed.
+  `bench.ps1` pins shipped profile every run.
+- **Single tiny window is unstable:** smoke is one 75-frame window (0.45–2.36 s) after a 120-frame
+  warm-up. Same DLL + same profile across 12 direct launches: **103.2, 46.8, 56.4, 178.5, 190.9,
+  70.7, 66.5, 31.8, 105.8, 119.2, 44.2, 88.8 fps** (~6× spread; ~50→119 within one launch);
+  p50 4.56–31.44 ms. Focus does not predict speed; `-MaxFps 240` not the cause. Historical rows
+  since 12/14 show same 26.7–110.3 spread. ADL PMLog showed ~1635–1655 MHz in both fast and slow
+  runs (one 2592 MHz transient), so GPU clock alone not proven; present pacing/DWM/CPU scheduler
+  remain candidates. `docs/PERFORMANCE-GUARDRAILS-2026-12-14.md` §1.4–1.5 already documented this.
+- **Stale baseline is real:** baseline DLL `57c15dcd` / jar `3a7ec822` from 12/14 lacks newer
+  fields (nrc_gain=25, no hand strength/lod/path_trace/sharpness); check.ps1 still gates fps
+  against its 118.8 even when marked invalidated.
+- **Passing run reproduced after stopping tracked client and gracefully closing an idle unowned
+  PrismLauncher GUI (no javaw):** `RUN-20261221-094706-0d82f9` **verdict pass** on attempt 1 —
+  **fps 103.2**, p50 9.40 ms, masks **0.3103/0.3030**, all guards pass, focus False/False.
+  Report copied [evidence/factory-smoke-restart-pass-20261221.json](evidence/factory-smoke-restart-pass-20261221.json).
+  That run's rebuilt DLL is **c8764acf57c55f667b455f1d281d9812e748d026b6d8e7b81cda96ad708185d8**,
+  byte-identical to the clean rebuild after integrating both sibling changes this round — so the
+  pass applies to the committed integrated content. **Caveat:** single-window variance means this
+  is not a stable gate; do not silently refresh the baseline. Recommended next: make `check.ps1
+  -Fast` take median of n≥3–5 same-DLL launches with ≥600–1800-frame warm-up, ≥2 s wall window,
+  `-MaxFps 240`, recording gfxclk/power/maxFps/vsync/focus and spread; only then record a new
+  canonical baseline with explicit owner permission.
+
+### LabPBR sidecar padding edge-extruded
+
+`labpbr-padding` updated `LabPbrAtlas`/`LabPbrAtlasLoader`: per-atlas painted bitsets; after all
+content blits, each `_s` and `_n` sprite's padding ring (up to the padded UV-basis rect) is filled
+by clamped edge replication into still-neutral/unpainted texels only; zero padding is a no-op;
+animation still first frame. Summary adds `uvPadExtruded=<n>`. Java tests: `LabPbrAtlasTest` 13,
+`LabPbrAtlasLoaderTest` 5; full Java suite **152 tests, 0 failures** (three agents' additions
+combined; `PathTraceEntityCaptureTest` 10).
+
+Runtime on integrated DLL `c8764acf…` with synthetic all-1322-block A=100 pack:
+`LabPBR sidecar atlases: sprites=3976 labpbr_s=1322 labpbr_n=1322 decodeFail=0 flags=3
+size=4096x4096 _s.emissiveTexels=3610624 _s.alpha255=0 uvOriginPadded=3976 uvOriginPadMax=16px
+uvPadExtruded=6117376 (2164 ms)` — thousands of ring texels per sprite extruded (ring now
+counted as painted). Alpha probe (`DX12_PT_LABPBR_DEBUG=alpha`, `EMISSION_DEBUG=1`): wall mean
+**79.11/255**, max **99**, p99 90, nonzero **93.4%**; grass mean 13.75, max 99, p99 91, nonzero
+94.6%; sky sentinel 35.33. Pre-padding alpha capture (`fleet-labpbr-alpha-fixed`) vs post-padding
+diff: full mean abs **5.1924/255**, p95 36, p99 88, max 101, **16.3% pixels >2**; wall mean
+75.79→79.11 (p99 diff 88), grass 15.61→13.75, sky identical. Mechanism + rim effect verified;
+extreme synthetic pack only, production pack look-dev still open. Capture
+[evidence/fleet-round31-padding-alpha-20261221.png](evidence/fleet-round31-padding-alpha-20261221.png)
+(row mask telemetry again flaked to 0.0/missing despite valid nonblank capture). Pack removed,
+options restored.
+
+### Proxy capture expanded to 64 slots with block-entity and held-item kinds
+
+`block-entity-proxies` changed Java `PathTraceEntityCapture`/`Dx12RtShadowDriver`, native
+`rtpso::ENTITY_BOX_CAPACITY`, RT `accel.rs`, `path_trace.rs`, shader kinds and docs
+`renderer/docs/P-021c-BLOCK-ENTITY-HELD-ITEM-PROXIES.md` (+ P-021b pointer):
+
+- Capacity **32 → 64** everywhere; t6 buffer `4 + 64×16 = 1028` floats = 4112 bytes (was 516
+  floats/2064 B); ABI signature unchanged; shader reads proxy slots dynamically (no fixed array).
+- Kinds: `0` entity, `1` dropped item, `2` particle, **`3` block entity**, **`4` held item**;
+  parser clamps to 4. Capture priority: entities ≤24 → block entities ≤32 → held items ≤2 →
+  particles fill remaining (≥6 slots stay for particles); entity/block-entity candidates sorted
+  nearest-first deterministic, particles keep queue order; same 48 XZ/32 Y radius; camera-box
+  overlap, invisible/spectator/removed skipped.
+- **Block entities:** MC 26.4 has no `BlockEntity.getRenderBoundingBox`; capture loaded full
+  chunks' `LevelChunk.getBlockEntities()`, bounds = 1×1×1 block cell AABB inflated 0.002; tint =
+  `BlockState.getMapColor(level,pos)` channels ×0.8 (neutral fallback); emission =
+  `getLightEmission()/15` (shader ×4 reaches LabPBR ceiling). Conservative cell AABB is not exact
+  for renderers extending multiple cells; flat proxy cubes, not meshes.
+- **Held item:** first-person main/off-hand non-empty stacks → up to 2 kind-4 boxes at camera
+  forward 0.72, right ±0.32, up −0.28, half extents 0.14×0.18×0.14; axis-aligned approximation
+  near camera; third-person none. It is an opaque main-TLAS instance (may cast a small box
+  shadow/reflection).
+- Shader roughness by kind (item 0.62 generic, block entity 0.68, held item 0.55, particle 0.80,
+  thin-box 0.90); all PRXY flat-opaque branch as before. Tests: `PathTraceEntityCaptureTest` 10,
+  redstone-rt **220**, native 88 (+22 ignored), shaders green; full Rust workspace green, ABI
+  check OK (`java=206 exports=199 manifest=208 unaccounted=0 additions=9`).
+- **Runtime proxy log on integrated DLL:** `[rt-path-trace] entity proxies: entities=0
+  blockEntities=0 heldItems=0 particles=64 boxes=64 cap=64` (both synthetic run and vanilla live)
+  — capacity 64 now exercised by particles (was capped at 32). At the template pose there were
+  no entities, no block entities in range and no held item in hand, so **blockEntities>0 and
+  heldItems>0 capture branches remain unit-tested only, not in-world observed**. Visual/fps
+  acceptance of those branches open; no regression at this pose.
+
+### Final state this round
+
+- Integrated build: release DLL **`c8764acf57c55f667b455f1d281d9812e748d026b6d8e7b81cda96ad708185d8`**;
+  jar with 152 Java tests; `cargo fmt --check` OK; full Rust workspace green; ABI check OK.
+- **Live `fleet-round31-live`:** vanilla factory instance, max-quality all-on, timing off,
+  **29.9 fps**, masks raw/resolved **1.0000**, clean live
+  [evidence/fleet-round31-live-20261221.webp](evidence/fleet-round31-live-20261221.webp); config
+  aligned; options `resourcePacks:[]`; client left running.
+- Goal remains **active** (rounds 31/120). Open leaves: robust smoke measurement/baseline,
+  in-world block-entity/held-item proxy acceptance, NRC fixed-frame A/B, full-primary quality,
+  realistic LabPBR look-dev/coloured F0, non-proxy meshes, world/raster timing labels, owner gates.
+
 ## Goal round 17 — R-002 root cause fixed with dedicated RR-independent primary guide
 
 `guide-channel-fix` diagnosed round 16's sparse material guide:

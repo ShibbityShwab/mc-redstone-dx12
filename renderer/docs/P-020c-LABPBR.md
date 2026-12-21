@@ -24,15 +24,19 @@ geometric normal path.
 ## 2. Java bridge and atlas builder
 
 * `LabPbrAtlas` (pure, no Minecraft/AWT): the 2048x2048 RGBA8 sidecar atlas pair, neutral fill,
-  nearest-scaled first-frame blit into a sprite rectangle, LabPBR 1.3 channel decode helpers.
-  (`LabPbrAtlasTest`, 6 JUnit tests: neutral fill/flags, specular rect placement, normal nearest
-  scaling, animated-strip first frame, out-of-bounds clipping, byte decode contract.)
+  nearest-scaled first-frame blit into a sprite rectangle, clamped-edge padding extrusion with
+  painted-texel ownership, LabPBR 1.3 channel decode helpers. (`LabPbrAtlasTest`, 13 JUnit tests:
+  neutral fill/flags, specular rect placement, normal nearest scaling, animated-strip first
+  frame, out-of-bounds clipping, seven extrusion/ownership cases, byte decode contract.)
 * `LabPbrAtlasLoader`: iterates the stitched atlas sprite list (private `TextureAtlas.sprites`
   via reflection with a resource-list + `TextureAtlas.getSprite` fallback), reads
-  `TextureAtlasSprite.getX()/getY()` and `SpriteContents.width()/height()`, resolves
+  `TextureAtlasSprite.getU0()/getV0()` (and `getX()/getY()` for padding) and
+  `SpriteContents.width()/height()`, resolves
   `<namespace>:textures/<path>_s.png` / `_n.png` from `ResourceManager.listResources("textures",
   ...)` (top pack wins), decodes with ImageIO and copies the first frame into the sprite rect.
-  Animation strips use the first `width x width` frame, matching `LabPbrSidecar.average`.
+  Animation strips use the first `width x width` frame, matching `LabPbrSidecar.average`. After
+  all content blits, each blitted sprite's UV-padding ring is extruded from its clamped content
+  edge (§11).
 * `Dx12RtShadowDriver.syncPathTraceLabPbrAtlases` runs on the render thread next to the existing
   atlas view lookup. It rebuilds only when the atlas object, Dx12 view handle or resource-manager
   identity changes (and skips while the atlas has 0 stitched sprites). It sends the two arrays
@@ -356,8 +360,9 @@ existing test or assertion was removed or skipped.
 ### Residual risk
 
 * Padding texels in the sidecar atlas stay at neutral fill (not extruded like the base atlas),
-  so bilinear taps just outside the content rect can still blend toward neutral at sprite
-  rims. Only the mip-0 sidecar exists; animated sprites contribute their first frame.
+  so bilinear taps just outside the content rect could still blend toward neutral at sprite
+  rims. **Closed by round 26 (§11): the padding ring is now edge-extruded.** Only the mip-0
+  sidecar exists; animated sprites contribute their first frame.
 * The fix assumes the GPU atlas texture width/height (`getWidth(0)/getHeight(0)`) equals the
   stitched dimensions used for `u0/v0` (true for the vanilla `minecraft:blocks` atlas).
 * Not GPU/in-world verified by this unit: the lead must rebuild/deploy (Java + jar only; no
@@ -432,3 +437,96 @@ assertion was replaced because alpha is emissive, not transparency, in LabPBR 1.
 * Stale prose outside this round's write scope (`docs/PATH-TRACE-STAGE-C-2026-12-14.md`,
   `docs/STATUS.md`, `LabPbrAtlas`'s javadoc note about historical block-average packing) still
   describes the old B-emissive contract.
+
+## 11. Round 26 — sidecar padding edge extrusion
+
+**Problem.** Round 24 moved the sidecar content to the UV-basis origin, but the reserved padding
+around every sprite remained neutral fill (`_s = (42,128,0,0)`, `_n = (128,128,255,255)`).
+Bilinear taps near a sprite rim could therefore blend content with neutral, producing a
+washed-out roughness/F0/normal/emissive fringe even when every content texel was correct.
+
+### Mechanism (Java only; no shader, Rust, ABI, descriptor, config, bench or script change)
+
+* **Padding geometry.** `LabPbrAtlasLoader.uvPadding(uvBasisOrigin, stitchOrigin)` returns
+  `abs(uvBasisOrigin - stitchOrigin)` per axis. `uvBasisOrigin(round(u0 * atlasSize))` is the
+  stitched content origin `getX() + padding`; Minecraft 26.4's `TextureAtlasSprite` computes
+  `u0=(x+padding)/W`, `u1=(x+padding+contents.width())/W` (and the same for V), and `Stitcher`
+  allocates `entry.width() + 2*padding` (and height) per sprite. The same P therefore extends
+  the content rect `(ox,oy,dw,dh)` on all four sides:
+  `[ox-padX, ox+dw+padX) x [oy-padY, oy+dh+padY)`, clipped to the atlas.
+* **Deferred extrusion.** While the loader loop decodes/blits content it records an
+  `ExtrudeRect(ox, oy, dw, dh, padX, padY)` for every successful `_s` and `_n` blit. Only after
+  every sprite has been processed (after the loop's catch) does it call
+  `out.extrudeSpecular(...)` for all `_s` rects, then `out.extrudeNormal(...)` for all `_n`
+  rects. No ring texel is written before all content exists, so a padding write can never
+  overwrite a later sprite's content.
+* **Clamped edge sampling.** `LabPbrAtlas` keeps one `BitSet` of painted texels per sidecar
+  atlas. Content blits mark their texels painted; each extrusion marks the ring texels it
+  writes. For every texel in the padded rect outside the content rect, the source coordinate is
+  clamped independently to `[contentLeft, contentRight-1]` and
+  `[contentTop, contentBottom-1]`: each side replicates its nearest edge texel, and each corner
+  replicates the nearest content corner. A ring texel is written only if it is **not painted**
+  and **still equals the neutral fill**; otherwise it is skipped. This preserves neighbouring
+  sprite content and earlier extrusion rings (first writer wins in the non-overlapping stitcher
+  cells; also safe if a test or future layout overlaps padded rects). Non-neutral pre-existing
+  ring texels are also left alone.
+* **No fabricated edges / no-op cases.** An extrusion with no blitted content in the rect is a
+  no-op and marks nothing (so it cannot bind flags or leak ownership); `padX == 0 && padY == 0`
+  leaves both byte arrays unchanged; an animated sidecar strip contributes only its first frame,
+  so its extruded rim is derived from that first frame too.
+* **Counters and log.** `BuildResult` adds `uvPadExtrudedTexels`; `summary()` appends
+  `uvPadExtruded=<n>` after `uvOriginPadMax=<n>px`. Expected runtime line:
+  `... _s.emissiveTexels=<n> _s.alpha255=<n> uvOriginPadded=<n> uvOriginPadMax=16px uvPadExtruded=<n> (<ms> ms)`.
+  `uvPadExtruded` is the total number of previously neutral/unpainted ring texels filled across
+  both atlases (for sprites with both sidecars, roughly twice the summed ring area). A positive
+  value proves extrusion ran; `0` with `labpbr_s/labpbr_n > 0` would mean the padding delta was
+  zero or no blit succeeded.
+
+### Tests run in this slice (CPU + compile; no GPU/client run by this unit)
+
+```
+JAVA_HOME=<temurin25 jre> GRADLE_USER_HOME=<repo>/.gradle TEMP=TMP=<repo>/renderer/target/tmp-test
+java-mod\gradlew.bat -p java-mod test --tests 'com.xgdt.dx12.dx12.LabPbrAtlasTest'
+  --tests 'com.xgdt.dx12.dx12.LabPbrAtlasLoaderTest' --offline --no-daemon
+  -> BUILD SUCCESSFUL (LabPbrAtlasTest 13 + LabPbrAtlasLoaderTest 5; 18 tests, 0 failed)
+java-mod\gradlew.bat -p java-mod build --offline --no-daemon
+  -> BUILD SUCCESSFUL (first complete round-26 run: 24 suites, 148 tests, 0 failures,
+     0 errors, 0 skipped; our two LabPbr classes contribute 18 tests)
+```
+
+The shared working tree was concurrently edited by another unit (`PathTraceEntityCaptureTest`
+gained 4 unrelated tests after the first complete run); a later full build in that tree reported
+24 suites, **152 tests, 0 failures, 0 errors, 0 skipped**, with `LabPbrAtlasTest=13` and
+`LabPbrAtlasLoaderTest=5`.
+
+Seven new `LabPbrAtlasTest` tests: `specularEdgeExtrusionReplicatesRimTexelsAndLeavesContentAndNeutralFillIntact`
+(unique 4x4 source; all 48 ring texels equal clamped edge/corner; content unchanged; outside
+stays neutral; `_n` unbound), `normalEdgeExtrusionUsesPerAxisPaddingAndLeavesSpecularUnbound`,
+`zeroPaddingExtrusionIsANoOpForBothSidecars` (byte-identical arrays, zero count),
+`extrusionPreservesNeighbourContentAndEarlierExtrudedRings` (two sprites with overlapping padded
+rects and exact 60/36 writer counts; both content rects unchanged; earlier ring preserved),
+`extrusionOnlyWritesRingTexelsThatAreStillNeutralAndUnpainted` (pre-existing raw non-neutral
+ring pixel untouched, count 31/32), `animatedStripExtrusionUsesOnlyTheFirstFrameEdge`, and
+`extrusionWithoutABlittedContentRectIsANoOpAndDoesNotLeakOwnership`.
+Two new `LabPbrAtlasLoaderTest` tests: `uvPaddingIsTheUvBasisOriginMinusRawStitchOriginForEachSpriteAndMip`
+(P=16/8/4/2/1 and a second sprite origin) and
+`loaderDefersClampedEdgeExtrusionUntilAfterAllContentBlitsAndReportsItsCount` (source pin:
+records both kinds, calls both extrusions only after both content blits and before
+`BuildResult`, prints `uvPadExtruded`). The previous 139 tests remain unchanged and green; no
+test or assertion was removed or skipped.
+
+### Residual risk
+
+* No GPU/in-world run by this unit: the effect still needs the lead to rebuild/deploy the jar
+  and re-run the rim/rim-emission probes. Extrusion covers exactly P texels around content; any
+  extra allocation-alignment gap in a stitcher cell beyond `dw + 2*padX` remains neutral, which
+  is outside the bilinear footprint of the sprite's own UV range.
+* Pad extension is clipped at atlas borders and never wraps: any part of the symmetric ring that
+  falls outside `[0,W) x [0,H)` is simply not written, because the atlas has no texels there.
+* `specularBytes()` / `normalBytes()` expose the raw arrays for upload; mutating content bytes
+  directly after a blit bypasses the painted `BitSet`. Normal API users (blit then extrude) are
+  covered; direct raw-byte edits are outside that contract.
+* The two `BitSet` maps cost about 4 MB total at 4096x4096, and the one-time build performs an
+  extra ring pass over both atlases (up to ~2x the painted content texel count for 16 px
+  padding). This is a resource-reload cost only, not per frame; runtime `buildNanos` should be
+  watched in the summary line.

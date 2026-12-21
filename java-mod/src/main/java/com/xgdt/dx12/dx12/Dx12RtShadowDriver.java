@@ -1693,10 +1693,14 @@ public final class Dx12RtShadowDriver {
     private boolean tryPathTrace(long ctx, Dx12GpuTexture color, int colorWidth, int colorHeight,
                                  int slot, Minecraft minecraft,
                                  Dx12GpuTexture sceneTex, Dx12GpuTextureView sceneView) {
-        // Scoped dynamic proxies for the path tracer only: nearby world entities/particles as
-        // bounded AABB proxies (primary visibility/direct light), uploaded before dispatch.
+        // Scoped dynamic proxies for the path tracer only: nearby world entities, block entities,
+        // first-person held items and particles as bounded AABB proxies (primary visibility/direct
+        // light), uploaded before dispatch. The path-trace camera basis places held-item proxies.
         PathTraceEntityCapture.update(this.uniformCameraX, this.uniformCameraY,
-            this.uniformCameraZ);
+            this.uniformCameraZ,
+            this.uniformCamRightX, this.uniformCamRightY, this.uniformCamRightZ,
+            this.uniformCamUpX, this.uniformCamUpY, this.uniformCamUpZ,
+            this.uniformCamFwdX, this.uniformCamFwdY, this.uniformCamFwdZ);
         try {
             Dx12PathTracePass.Frame pf = new Dx12PathTracePass.Frame();
             pf.width = colorWidth;

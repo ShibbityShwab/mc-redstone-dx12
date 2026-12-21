@@ -1,14 +1,19 @@
 package com.xgdt.dx12.dx12;
 
+import java.util.BitSet;
+
 /**
  * Pure, deterministic CPU contract for the per-texel LabPBR {@code _s}/{@code _n} sidecar
  * atlases (P-020c). Kept free of Minecraft/AWT types so it can be unit-tested from synthetic
  * pixels.
  *
  * <p>The atlas is a tightly packed RGBA8 row-major image matching the stitched block atlas
- * ({@code 2048x2048}); each sprite's pixels are copied into its atlas rectangle
- * ({@code TextureAtlasSprite.getX()/getY()}, {@code SpriteContents.width()/height()}) at the
- * same coordinates the base-colour atlas uses. Unfilled texels hold the neutral values below.
+ * ({@code 2048x2048}); each sprite's pixels are copied into its UV-basis atlas rectangle
+ * ({@code TextureAtlasSprite.getU0()/getV0()}, {@code SpriteContents.width()/height()}). The
+ * stitcher reserves padding around that content; {@link #extrudeSpecular} /
+ * {@link #extrudeNormal} replicate the clamped content edge into that padding after all content
+ * blits so bilinear taps at sprite rims do not blend toward the neutral fill. Unfilled texels
+ * hold the neutral values below.
  *
  * <p>Channel decode follows the LabPBR 1.3 standard and is mirrored byte-for-byte by the HLSL
  * in {@code rt_path_trace.hlsl} and the CPU test mirrors in {@code path_trace.rs}:
@@ -49,6 +54,10 @@ public final class LabPbrAtlas {
     private final int height;
     private final byte[] specular;
     private final byte[] normal;
+    private final BitSet specularPainted;
+    private final BitSet normalPainted;
+    private long specularExtrudedTexels;
+    private long normalExtrudedTexels;
     private boolean hasSpecular;
     private boolean hasNormal;
 
@@ -60,6 +69,8 @@ public final class LabPbrAtlas {
         this.height = height;
         this.specular = new byte[width * height * 4];
         this.normal = new byte[width * height * 4];
+        this.specularPainted = new BitSet(width * height);
+        this.normalPainted = new BitSet(width * height);
         fill(specular, NEUTRAL_SPECULAR);
         fill(normal, NEUTRAL_NORMAL);
     }
@@ -129,20 +140,20 @@ public final class LabPbrAtlas {
 
     /** Copy an ARGB {@code _s} image into the atlas rect {@code (dx,dy,dw,dh)} (nearest scale). */
     public void blitSpecular(int dx, int dy, int dw, int dh, int[] argb, int srcW, int srcH) {
-        if (blit(specular, dx, dy, dw, dh, argb, srcW, srcH)) {
+        if (blit(specular, specularPainted, dx, dy, dw, dh, argb, srcW, srcH)) {
             hasSpecular = true;
         }
     }
 
     /** Copy an ARGB {@code _n} image into the atlas rect {@code (dx,dy,dw,dh)} (nearest scale). */
     public void blitNormal(int dx, int dy, int dw, int dh, int[] argb, int srcW, int srcH) {
-        if (blit(normal, dx, dy, dw, dh, argb, srcW, srcH)) {
+        if (blit(normal, normalPainted, dx, dy, dw, dh, argb, srcW, srcH)) {
             hasNormal = true;
         }
     }
 
-    private boolean blit(byte[] dst, int dx, int dy, int dw, int dh, int[] argb, int srcW,
-                         int srcH) {
+    private boolean blit(byte[] dst, BitSet painted, int dx, int dy, int dw, int dh, int[] argb,
+                         int srcW, int srcH) {
         if (argb == null || dw <= 0 || dh <= 0 || srcW <= 0 || srcH <= 0
             || argb.length < srcW * srcH) {
             return false;
@@ -168,9 +179,115 @@ public final class LabPbrAtlas {
                 dst[offset + 1] = (byte) ((pixel >>> 8) & 0xFF);
                 dst[offset + 2] = (byte) (pixel & 0xFF);
                 dst[offset + 3] = (byte) ((pixel >>> 24) & 0xFF);
+                painted.set(ty * width + tx);
             }
         }
         return true;
+    }
+
+    /**
+     * Extrude a blitted {@code _s} sprite's clamped edge into its padding ring.
+     *
+     * <p>The content rectangle {@code (dx,dy,dw,dh)} must already have been written by
+     * {@link #blitSpecular}. The ring extends {@code padX} texels left and right and {@code padY}
+     * texels above and below that content, clipped to the atlas (the Minecraft stitcher allocates
+     * {@code padding} on every side of the content). A ring texel is written only when it is not
+     * painted and still holds the neutral fill, so neighbouring sprite content and earlier
+     * extrusion rings are preserved. Corner texels clamp to the nearest content corner.
+     *
+     * @return the number of previously unpainted neutral ring texels filled by this call
+     */
+    public long extrudeSpecular(int dx, int dy, int dw, int dh, int padX, int padY) {
+        final long count = extrude(specular, specularPainted, NEUTRAL_SPECULAR,
+            dx, dy, dw, dh, padX, padY);
+        specularExtrudedTexels += count;
+        return count;
+    }
+
+    /**
+     * Extrude a blitted {@code _n} sprite's clamped edge into its padding ring; same contract as
+     * {@link #extrudeSpecular}.
+     *
+     * @return the number of previously unpainted neutral ring texels filled by this call
+     */
+    public long extrudeNormal(int dx, int dy, int dw, int dh, int padX, int padY) {
+        final long count = extrude(normal, normalPainted, NEUTRAL_NORMAL,
+            dx, dy, dw, dh, padX, padY);
+        normalExtrudedTexels += count;
+        return count;
+    }
+
+    private long extrude(byte[] dst, BitSet painted, int neutral, int dx, int dy, int dw, int dh,
+                         int padX, int padY) {
+        if (dw <= 0 || dh <= 0 || padX < 0 || padY < 0) {
+            return 0L;
+        }
+        final int contentLeft = Math.max(0, dx);
+        final int contentTop = Math.max(0, dy);
+        final int contentRight = Math.min(width, dx + dw);
+        final int contentBottom = Math.min(height, dy + dh);
+        if (contentLeft >= contentRight || contentTop >= contentBottom) {
+            return 0L;
+        }
+        // Never fabricate an edge for a sprite that was not blitted: the bit is set by blit().
+        boolean hasContent = false;
+        for (int ty = contentTop; ty < contentBottom && !hasContent; ty++) {
+            for (int tx = contentLeft; tx < contentRight; tx++) {
+                if (painted.get(ty * width + tx)) {
+                    hasContent = true;
+                    break;
+                }
+            }
+        }
+        if (!hasContent) {
+            return 0L;
+        }
+        final int left = Math.max(0, dx - padX);
+        final int top = Math.max(0, dy - padY);
+        final int right = Math.min(width, dx + dw + padX);
+        final int bottom = Math.min(height, dy + dh + padY);
+        long count = 0L;
+        for (int ty = top; ty < bottom; ty++) {
+            final int sy = Math.max(contentTop, Math.min(contentBottom - 1, ty));
+            for (int tx = left; tx < right; tx++) {
+                if (tx >= contentLeft && tx < contentRight
+                    && ty >= contentTop && ty < contentBottom) {
+                    continue;
+                }
+                final int index = ty * width + tx;
+                if (painted.get(index)) {
+                    continue;
+                }
+                final int target = index * 4;
+                if (!isPixel(dst, target, neutral)) {
+                    continue;
+                }
+                final int sx = Math.max(contentLeft, Math.min(contentRight - 1, tx));
+                final int source = (sy * width + sx) * 4;
+                dst[target] = dst[source];
+                dst[target + 1] = dst[source + 1];
+                dst[target + 2] = dst[source + 2];
+                dst[target + 3] = dst[source + 3];
+                painted.set(index);
+                count++;
+            }
+        }
+        return count;
+    }
+
+    /** Total sidecar padding texels filled by clamped-edge extrusion across both atlases. */
+    public long extrudedTexelCount() {
+        return specularExtrudedTexels + normalExtrudedTexels;
+    }
+
+    /** Specular-atlas padding texels filled by {@link #extrudeSpecular}. */
+    public long specularExtrudedTexelCount() {
+        return specularExtrudedTexels;
+    }
+
+    /** Normal-atlas padding texels filled by {@link #extrudeNormal}. */
+    public long normalExtrudedTexelCount() {
+        return normalExtrudedTexels;
     }
 
     /** ARGB pixel at {@code (x,y)} of the {@code _s} atlas (for tests/diagnostics). */
@@ -242,6 +359,13 @@ public final class LabPbrAtlas {
             data[i + 2] = b;
             data[i + 3] = a;
         }
+    }
+
+    private static boolean isPixel(byte[] data, int offset, int argb) {
+        return data[offset] == (byte) ((argb >>> 16) & 0xFF)
+            && data[offset + 1] == (byte) ((argb >>> 8) & 0xFF)
+            && data[offset + 2] == (byte) (argb & 0xFF)
+            && data[offset + 3] == (byte) ((argb >>> 24) & 0xFF);
     }
 
     private static float clampByte(int value) {

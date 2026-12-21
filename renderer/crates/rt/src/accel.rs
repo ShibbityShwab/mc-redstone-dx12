@@ -127,15 +127,19 @@ pub const fn geometry_flags_for_key(key: RtKey) -> D3D12_RAYTRACING_GEOMETRY_FLA
 /// `(min.xyz, kind)`, `(max.xyz, reserved)`, `(rgb, emission)`, `(prevCentre.xyz, hasPrev)`.
 pub const ENTITY_PROXY_FLOATS: usize = 16;
 /// Maximum dynamic proxy boxes consumed per frame (mirrors `rtpso::ENTITY_BOX_CAPACITY`).
-pub const ENTITY_PROXY_CAPACITY: usize = 32;
+pub const ENTITY_PROXY_CAPACITY: usize = 64;
 /// Proxy kinds written by the Java capture record.
 pub const ENTITY_PROXY_KIND_ENTITY: u32 = 0;
 /// Dropped item entity proxy.
 pub const ENTITY_PROXY_KIND_ITEM: u32 = 1;
 /// Particle proxy.
 pub const ENTITY_PROXY_KIND_PARTICLE: u32 = 2;
+/// Block-entity proxy (chest, sign, bed, banner, campfire, ...; one block-cell AABB each).
+pub const ENTITY_PROXY_KIND_BLOCK_ENTITY: u32 = 3;
+/// First-person held-item proxy (one AABB per non-empty hand, camera-relative approximation).
+pub const ENTITY_PROXY_KIND_HELD_ITEM: u32 = 4;
 /// Highest proxy kind the shader understands; larger values clamp to `ENTITY`.
-pub const ENTITY_PROXY_KIND_MAX: u32 = ENTITY_PROXY_KIND_PARTICLE;
+pub const ENTITY_PROXY_KIND_MAX: u32 = ENTITY_PROXY_KIND_HELD_ITEM;
 /// `dx12RtBuildScene` calls without an entity-box upload after which the retained proxy cubes
 /// expire. While the opt-in path tracer is active Java calls `dx12RtPathTraceSetEntityBoxes`
 /// every second rendered frame; this keep-alive window lets the proxies disappear (and tears
@@ -204,11 +208,12 @@ pub struct EntityProxy {
     pub min: [f32; 3],
     /// World-space AABB maximum (strictly greater than `min` on every axis).
     pub max: [f32; 3],
-    /// Proxy kind (`0` entity, `1` item, `2` particle).
+    /// Proxy kind (`0` entity, `1` item, `2` particle, `3` block entity, `4` held item).
     pub kind: u32,
     /// Linear flat tint colour, clamped to `[0, 1]`.
     pub color: [f32; 3],
-    /// Emission strength from the capture record (`0` for entities/items, `0.10` particles).
+    /// Emission strength from the capture record (`0` for entities/items, `0.10` particles,
+    /// block-entity block-state light emission / 15, `0` for held items).
     pub emission: f32,
 }
 
@@ -2871,8 +2876,9 @@ mod tests {
         assert_eq!(fallback.kind, ENTITY_PROXY_KIND_ENTITY);
         assert_eq!(fallback.emission, 0.0);
 
-        // The flat parser caps at 32 boxes and preserves order, dropping invalid records.
-        let mut records: Vec<[f32; 16]> = (0..40)
+        // The flat parser caps at the shared capacity and preserves order, dropping invalid
+        // records.
+        let mut records: Vec<[f32; 16]> = (0..(ENTITY_PROXY_CAPACITY + 8))
             .map(|index| {
                 let x = index as f32;
                 box_record(
@@ -2893,7 +2899,58 @@ mod tests {
             parsed[1].min[0], 2.0,
             "the invalid record at index 1 is dropped"
         );
-        assert_eq!(parsed.last().expect("last").min[0], 31.0);
+        assert_eq!(
+            parsed.last().expect("last").min[0],
+            (ENTITY_PROXY_CAPACITY - 1) as f32
+        );
+    }
+
+    #[test]
+    fn entity_proxy_capacity_and_kind_codes_cover_block_entities_and_held_items() {
+        assert_eq!(ENTITY_PROXY_CAPACITY, 64);
+        assert_eq!(
+            ENTITY_PROXY_CAPACITY as u32,
+            crate::rtpso::ENTITY_BOX_CAPACITY
+        );
+        assert_eq!(ENTITY_PROXY_KIND_MAX, 4);
+        assert_eq!(ENTITY_PROXY_KIND_BLOCK_ENTITY, 3);
+        assert_eq!(ENTITY_PROXY_KIND_HELD_ITEM, 4);
+
+        // The two new capture kinds survive the record parser unchanged and do not fall into the
+        // legacy entity/particle buckets.
+        for kind in [ENTITY_PROXY_KIND_BLOCK_ENTITY, ENTITY_PROXY_KIND_HELD_ITEM] {
+            let record = box_record(
+                [1.0, 2.0, 3.0],
+                [2.0, 3.0, 4.0],
+                kind as f32,
+                [0.5, 0.4, 0.3],
+                0.2,
+                [0.0; 4],
+            );
+            let proxy = EntityProxy::from_record(&record).expect("new proxy kind");
+            assert_eq!(proxy.kind, kind);
+            assert_eq!(proxy.emission, 0.2);
+        }
+
+        // All 64 slots are usable in capture order; a 65th record is dropped, never wrapped.
+        let records: Vec<[f32; 16]> = (0..(ENTITY_PROXY_CAPACITY + 1))
+            .map(|index| {
+                let x = index as f32;
+                box_record(
+                    [x, 0.0, 0.0],
+                    [x + 0.5, 1.0, 1.0],
+                    (index % 5) as f32,
+                    [1.0; 3],
+                    0.0,
+                    [0.0; 4],
+                )
+            })
+            .collect();
+        let parsed = parse_entity_proxies(&flat(&records));
+        assert_eq!(parsed.len(), ENTITY_PROXY_CAPACITY);
+        assert_eq!(parsed[63].min[0], 63.0);
+        assert_eq!(parsed[63].kind, ENTITY_PROXY_KIND_BLOCK_ENTITY);
+        assert!(parsed.iter().all(|proxy| proxy.min[0] < 64.0));
     }
 
     #[test]

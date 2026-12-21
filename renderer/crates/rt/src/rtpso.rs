@@ -313,8 +313,9 @@ pub const PATH_TRACE_MATERIAL_BYTES: u64 =
 pub const PATH_TRACE_MATERIAL_HEADER_WORDS: usize = 12;
 /// Bytes of the empty LabPBR lookup header.
 pub const PATH_TRACE_MATERIAL_HEADER_BYTES: u64 = PATH_TRACE_MATERIAL_HEADER_WORDS as u64 * 4;
-/// Scoped dynamic entity/particle proxy capacity (Java uploads at most this many AABBs).
-pub const ENTITY_BOX_CAPACITY: u32 = 32;
+/// Scoped dynamic proxy capacity (Java uploads at most this many AABBs: entities, dropped
+/// items, particles, block entities and first-person held items share the 64 slots).
+pub const ENTITY_BOX_CAPACITY: u32 = 64;
 /// Floats per proxy box (min/kind, max/reserved, rgb/emission, reserved).
 pub const ENTITY_BOX_FLOATS: u32 = 16;
 /// Floats in the entity proxy buffer (header float4 plus all boxes).
@@ -2688,9 +2689,14 @@ mod tests {
             EntityBoxUploadKey::new(1, &[0.0; 16]),
             "revision change"
         );
-        let full = EntityBoxUploadKey::new(3, &vec![0.0; 32 * 16]);
-        assert_eq!(full.count, 32);
-        let over = EntityBoxUploadKey::new(3, &vec![0.0; 40 * 16]);
+        assert_eq!(ENTITY_BOX_CAPACITY, 64);
+        assert_eq!(
+            ENTITY_BOX_BUFFER_BYTES,
+            (4 + ENTITY_BOX_CAPACITY as u64 * ENTITY_BOX_FLOATS as u64) * 4
+        );
+        let full = EntityBoxUploadKey::new(3, &vec![0.0; 64 * 16]);
+        assert_eq!(full.count, 64);
+        let over = EntityBoxUploadKey::new(3, &vec![0.0; 80 * 16]);
         assert_eq!(over, full, "keys are clamped to the proxy capacity");
     }
 

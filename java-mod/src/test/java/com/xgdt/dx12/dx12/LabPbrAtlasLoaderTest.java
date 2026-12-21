@@ -114,4 +114,65 @@ final class LabPbrAtlasLoaderTest {
         assertTrue(loader.contains("+ \" uvOriginPadded=\" + paddedOriginSprites"));
         assertTrue(loader.contains("+ \" uvOriginPadMax=\" + maxOriginPadding + \"px\""));
     }
+
+    @Test
+    void uvPaddingIsTheUvBasisOriginMinusRawStitchOriginForEachSpriteAndMip() {
+        final int atlas = 4096;
+        // A 16 px sprite at raw stitch (100, 200) with mip padding P: u0 = (100 + P) / atlas.
+        for (int padding : new int[] {16, 8, 4, 2, 1}) {
+            final int ox = LabPbrAtlasLoader.uvBasisOrigin((100 + padding) / (float) atlas, atlas);
+            final int oy = LabPbrAtlasLoader.uvBasisOrigin((200 + padding) / (float) atlas, atlas);
+            assertEquals(100 + padding, ox);
+            assertEquals(200 + padding, oy);
+            assertEquals(padding, LabPbrAtlasLoader.uvPadding(ox, 100));
+            assertEquals(padding, LabPbrAtlasLoader.uvPadding(oy, 200));
+        }
+        // Another sprite in the same atlas gets its own origin; zero padding stays zero.
+        final int ox = LabPbrAtlasLoader.uvBasisOrigin((1536 + 16) / (float) atlas, atlas);
+        assertEquals(16, LabPbrAtlasLoader.uvPadding(ox, 1536));
+        assertEquals(0, LabPbrAtlasLoader.uvPadding(100, 100));
+    }
+
+    @Test
+    void loaderDefersClampedEdgeExtrusionUntilAfterAllContentBlitsAndReportsItsCount() throws Exception {
+        final String relative = "src/main/java/com/xgdt/dx12/dx12/LabPbrAtlasLoader.java";
+        Path source = Path.of("java-mod", relative);
+        if (!Files.isRegularFile(source)) {
+            source = Path.of(relative); // Gradle's working directory may already be java-mod/.
+        }
+        final String loader = Files.readString(source);
+        assertTrue(loader.contains("final List<ExtrudeRect> specularExtrusions = new ArrayList<>();"));
+        assertTrue(loader.contains("final List<ExtrudeRect> normalExtrusions = new ArrayList<>();"));
+        assertTrue(loader.contains("uvPadding(ox, sprite.getX())"));
+        assertTrue(loader.contains("uvPadding(oy, sprite.getY())"));
+        final String addSpecular =
+            "specularExtrusions.add(new ExtrudeRect(ox, oy, dw, dh, padX, padY));";
+        final String addNormal =
+            "normalExtrusions.add(new ExtrudeRect(ox, oy, dw, dh, padX, padY));";
+        final String blitSpecular =
+            "out.blitSpecular(ox, oy, dw, dh, image.argb, image.width, image.height);";
+        final String blitNormal =
+            "out.blitNormal(ox, oy, dw, dh, image.argb, image.width, image.height);";
+        final String extrudeSpecular =
+            "uvPadExtrudedTexels += out.extrudeSpecular(r.x, r.y, r.w, r.h, r.padX, r.padY);";
+        final String extrudeNormal =
+            "uvPadExtrudedTexels += out.extrudeNormal(r.x, r.y, r.w, r.h, r.padX, r.padY);";
+        final String result = "return new BuildResult(out, spriteCount, specularCount, normalCount";
+        for (String token : new String[] {addSpecular, addNormal, blitSpecular, blitNormal,
+            extrudeSpecular, extrudeNormal, result,
+            "+ \" uvPadExtruded=\" + uvPadExtrudedTexels"}) {
+            assertTrue(loader.contains(token), "missing loader wiring: " + token);
+        }
+        final int blitSpecularAt = loader.indexOf(blitSpecular);
+        final int blitNormalAt = loader.indexOf(blitNormal);
+        final int extrudeSpecularAt = loader.indexOf(extrudeSpecular);
+        final int extrudeNormalAt = loader.indexOf(extrudeNormal);
+        assertTrue(extrudeSpecularAt > blitSpecularAt && extrudeSpecularAt > blitNormalAt,
+            "both sidecar content blits must precede any _s extrusion");
+        assertTrue(extrudeNormalAt > blitSpecularAt && extrudeNormalAt > blitNormalAt,
+            "both sidecar content blits must precede any _n extrusion");
+        assertTrue(extrudeSpecularAt < loader.indexOf(result)
+            && extrudeNormalAt < loader.indexOf(result),
+            "extrusion counts must be computed before the BuildResult is returned");
+    }
 }

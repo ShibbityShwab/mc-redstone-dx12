@@ -5,9 +5,9 @@
 // executable contract for a path-traced replacement of the sun-mask/direct-
 // radiance + water-reflection passes:
 //
-//   * primary rays trace the EXISTING main TLAS (opaque terrain + dynamic entity/particle
-//     proxy cubes, P-021b) and water TLAS (layer-2 translucent terrain) and select the nearest
-//     hit;
+//   * primary rays trace the EXISTING main TLAS (opaque terrain + dynamic entity/item/particle/
+//     block-entity/held-item proxy cubes, P-021b/P-021c) and water TLAS (layer-2 translucent
+//     terrain) and select the nearest hit;
 //   * every hit is shaded with a block-grid geometric normal, a per-instance
 //     material row (albedo/roughness; F0 is dielectric), cosine/GGX sampling,
 //     NEE for the sun (soft cone) and the existing camera-centred block-light
@@ -61,9 +61,10 @@
 //   * normals prefer per-face hit attributes; without them they fall back to
 //     block-grid faces (wrong for arbitrary meshes);
 //   * materials come from the packed LabPBR block lookup, per-hit atlas UVs and the LabPBR
-//     sidecar atlases where bound; dynamic entity/particle proxies are flat/tinted 12-triangle
-//     AABB proxy cubes (no skinning, held-item/block-entity/item meshes, textured quads or UVs);
-//   * dynamic entity/particle proxy boxes are real main-TLAS instances of one shared unit-cube
+//     sidecar atlases where bound; dynamic proxies are flat/tinted 12-triangle AABB proxy cubes
+//     (no skinning, no held-item/block-entity/item meshes, no textured quads or UVs);
+//   * dynamic proxy boxes (entities, dropped items, particles, block entities, first-person held
+//     items) are real main-TLAS instances of one shared unit-cube
 //     BLAS (6 faces / 12 triangles), one per captured AABB with a scale+translate transform.
 //     Because they live in `Scene`, primary, shadow (NEE sun + block lights), GI, water
 //     reflection and transmission rays all see them. The closest-hit payload identifies a proxy
@@ -101,7 +102,8 @@
 //      (12-word header + table/table-hash/flags/grids/section-hash words; uploaded from the
 //      material store's current snapshot by the native bridge). Bits 4..7 of each row's
 //      flags carry the explicit optical class consumed by the primary dielectric branch.
-//   t6 EntityBoxes: StructuredBuffer<float4>, scoped dynamic entity/particle proxy AABB records
+//   t6 EntityBoxes: StructuredBuffer<float4>, scoped dynamic proxy AABB records (entities, items,
+//      particles, block entities, held items; header + 16 floats/box)
 //      (diagnostic mirror of the capture; the shader no longer intersects them analytically —
 //      the proxies are main-TLAS cube instances described by t7/t8 instead)
 //   t7 HitAttributes: StructuredBuffer<HitAttributeRecord>, main-TLAS 112 B per-face records
@@ -183,7 +185,7 @@
 // AnyHit has no legal derivative op in lib_6_3; its primary-ray mip hint approximates the
 // Minecraft atlas density as 16 mip-0 texels per world-unit block face.
 #define RT_PATH_ATLAS_TEXELS_PER_BLOCK 16.0
-// Dynamic entity/particle proxy cubes (P-021b). Every proxy box is one instance of the shared
+// Dynamic proxy cubes (P-021b/P-021c). Every proxy box is one instance of the shared
 // unit-cube BLAS in the main TLAS (scale+translate AABB transform, SOLID opaque hit group). Its
 // hit-attribute instance-table entry carries this tag in reserved[0] (terrain entries keep 0);
 // the value is ASCII "PRXY" little-endian and mirrors
@@ -192,8 +194,13 @@
 #define RT_PATH_PROXY_KIND_ENTITY 0u
 #define RT_PATH_PROXY_KIND_ITEM 1u
 #define RT_PATH_PROXY_KIND_PARTICLE 2u
-// Flat proxy micro-surface: neutral dielectric boxes, rougher particles, roughest thin cards.
+#define RT_PATH_PROXY_KIND_BLOCK_ENTITY 3u
+#define RT_PATH_PROXY_KIND_HELD_ITEM 4u
+// Flat proxy micro-surface: neutral dielectric boxes, rougher block entities, slightly smoother
+// held items, rougher particles, roughest thin cards.
 #define RT_PATH_PROXY_ROUGHNESS 0.62
+#define RT_PATH_PROXY_BLOCK_ENTITY_ROUGHNESS 0.68
+#define RT_PATH_PROXY_HELD_ITEM_ROUGHNESS 0.55
 #define RT_PATH_PROXY_PARTICLE_ROUGHNESS 0.80
 #define RT_PATH_PROXY_THIN_ROUGHNESS 0.90
 // Thin-box threshold on the smallest AABB extent (world units).
@@ -260,11 +267,12 @@ StructuredBuffer<float4> Materials : register(t2);
 StructuredBuffer<float4> LightData : register(t3);
 StructuredBuffer<uint> LightGrid : register(t4);
 StructuredBuffer<uint> MaterialData : register(t5);
-// Stage-C scoped dynamic proxies (entities / particles): header float4(count,0,0,0) followed by
-// 4 float4 per box: (min.xyz, kind), (max.xyz,0), (rgb, emission), reserved. P-021b: this is now
-// only the diagnostic mirror of the capture bound for the descriptor layout; the shader does not
-// read it. The proxy boxes are main-TLAS instances of the shared unit-cube BLAS (one per box,
-// scale+translate to the AABB) and are identified through the hit-attribute instance table below.
+// Stage-C scoped dynamic proxies (entities / items / particles / block entities / held items):
+// header float4(count,0,0,0) followed by 4 float4 per box: (min.xyz, kind), (max.xyz,0),
+// (rgb, emission), reserved. P-021b: this is now only the diagnostic mirror of the capture bound
+// for the descriptor layout; the shader does not read it. The proxy boxes are main-TLAS instances
+// of the shared unit-cube BLAS (one per box, scale+translate to the AABB) and are identified
+// through the hit-attribute instance table below.
 StructuredBuffer<float4> EntityBoxes : register(t6);
 // Per-face hit attributes (P-020b), owned and uploaded by redstone-rt::accel per TLAS slot.
 // 112 B record = seven float4 rows (uv01, uv23, lightmap01, lightmap23, brightness, rgb, normal);
@@ -1265,10 +1273,17 @@ void ResolveProxySurface(HitAttributesSample attributes, out float3 albedo, out 
                          out float3 f0, out float3 emission)
 {
     albedo = saturate(attributes.color);
-    // Neutral dielectric box. Particles get a rougher lobe; paper-thin boxes (particle sprites /
-    // tiny dropped items, smallest AABB extent below RT_PATH_PROXY_THIN_EXTENT) are rougher still.
-    roughness = (attributes.kind == RT_PATH_PROXY_KIND_PARTICLE)
-        ? RT_PATH_PROXY_PARTICLE_ROUGHNESS : RT_PATH_PROXY_ROUGHNESS;
+    // Neutral dielectric box. Particles get a rougher lobe, block entities slightly rougher than
+    // the generic entity proxy and held items slightly smoother; paper-thin boxes (particle
+    // sprites / tiny dropped items, smallest AABB extent below RT_PATH_PROXY_THIN_EXTENT) are
+    // rougher still.
+    roughness = RT_PATH_PROXY_ROUGHNESS;
+    if (attributes.kind == RT_PATH_PROXY_KIND_PARTICLE)
+        roughness = RT_PATH_PROXY_PARTICLE_ROUGHNESS;
+    else if (attributes.kind == RT_PATH_PROXY_KIND_BLOCK_ENTITY)
+        roughness = RT_PATH_PROXY_BLOCK_ENTITY_ROUGHNESS;
+    else if (attributes.kind == RT_PATH_PROXY_KIND_HELD_ITEM)
+        roughness = RT_PATH_PROXY_HELD_ITEM_ROUGHNESS;
     if (attributes.thickness > 0.0 && attributes.thickness < RT_PATH_PROXY_THIN_EXTENT)
         roughness = max(roughness, RT_PATH_PROXY_THIN_ROUGHNESS);
     f0 = float3(0.04, 0.04, 0.04);

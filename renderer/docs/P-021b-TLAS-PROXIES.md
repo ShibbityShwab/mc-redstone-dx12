@@ -1,5 +1,10 @@
 # P-021b — Dynamic entity/particle AABB proxies as real TLAS cube instances
 
+> **P-021c follow-up:** capacity is now 64 (was 32), the capture also covers block entities
+> (kind 3) and first-person held items (kind 4), and the proxy list is selected nearest-first
+> with entity/block-entity/held-item budgets. See `P-021c-BLOCK-ENTITY-HELD-ITEM-PROXIES.md`.
+> The 32-box statements below describe the P-021b slice as originally implemented.
+
 Status: implemented in the Rust/HLSL/Java working tree on branch `redstone-render` (not yet run
 live; `rt_path_trace=1` remains opt-in and default-off). This document records the mechanism, the
 data layouts, the tests that pin them, and exactly what the proxy slice still does not do.

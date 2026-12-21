@@ -1610,9 +1610,10 @@ pub(crate) struct Session {
     pub(crate) rt_path_trace: Option<redstone_rt::rtpso::PathTracePipeline>,
     /// Native-owned RGBA16F outputs for the four-signal path-trace RR dispatch, plus their size.
     pub(crate) rt_path_trace_rr_outputs: Option<([Texture; 4], u32, u32)>,
-    /// Scoped dynamic entity/particle proxy boxes uploaded by Java only while `rt_path_trace=1`.
-    /// Mirrored to the path-trace `t6` diagnostic buffer and handed to `rt` as main-TLAS proxy
-    /// cube instances (P-021b).
+    /// Scoped dynamic proxy boxes (entities, dropped items, particles, block entities, held
+    /// items; up to `rtpso::ENTITY_BOX_CAPACITY` = 64) uploaded by Java only while
+    /// `rt_path_trace=1`. Mirrored to the path-trace `t6` diagnostic buffer and handed to `rt`
+    /// as main-TLAS proxy cube instances (P-021b/P-021c).
     pub(crate) path_trace_entity_boxes: Vec<f32>,
     /// Content revision of `path_trace_entity_boxes`; bumped only when the sanitized packed
     /// proxy data actually changes so an unchanged per-frame push skips the GPU upload.
@@ -4101,8 +4102,9 @@ impl Bridge {
         }
     }
 
-    /// `dx12RtPathTraceSetEntityBoxes`: store scoped dynamic entity/particle AABB proxies for the
-    /// opt-in path tracer. Java calls this only while `rt_path_trace=1`; the buffer is mirrored
+    /// `dx12RtPathTraceSetEntityBoxes`: store scoped dynamic proxy AABB records (entities, dropped
+    /// items, particles, block entities, held items; capped at `ENTITY_BOX_CAPACITY` = 64 boxes)
+    /// for the opt-in path tracer. Java calls this only while `rt_path_trace=1`; the buffer is mirrored
     /// into the path-trace `t6` diagnostic buffer by the next `dx12RtDispatchPathTrace` and is
     /// NOT referenced by any shipped-default pass.
     ///

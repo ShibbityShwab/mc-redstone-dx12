@@ -345,6 +345,22 @@ timing/motion/smoke evidence and the open items that keep the goal active are in
 factory smoke fps gate, realistic LabPBR look-dev/coloured F0, full-primary production quality,
 NRC fixed-frame A/B, wider secondary media, real skinned/block-entity/held-item particle meshes,
 world-pass timing and owner gates remain open.
+**Restart round 31 (goal extended to 120 rounds, active):** fleet relaunched with three workstreams.
+(1) `smoke-fps` diagnosis in `docs/evidence/SMOKE-FPS-DIAGNOSIS-2026-12-21.md`: smoke fps failure is
+measurement-validity (single 75-frame window after 120 warm-up; same DLL/profile swings 31.8–190.9
+fps across launches, ~50–119 within one launch; clocks similar fast/slow; not config leak/recent
+regression; old baseline lacks new fields). After closing idle unowned PrismLauncher GUI, factory
+smoke `RUN-20261221-094706-0d82f9` **passed attempt 1: 103.2 fps, p50 9.40ms, masks 0.3103/0.3030,
+all guards pass** on DLL `c8764acf…` = clean integrated rebuild hash. Fragile single-window gate;
+recommend median of ≥3–5 runs/longer warm-up; baseline refresh owner-gated. (2) LabPBR sidecar
+padding edge-extrusion landed: runtime `uvPadExtruded=6117376`; alpha probe wall mean
+79.11/max99/p99 90/nonzero93.4%; pre/post diff mean abs5.1924/255,p99 88,16.3% pixels>2, sky
+identical. (3) Proxy capacity 32→64 with kinds 3 block-entity/4 held-item, nearest-first budgets
+(entities≤24, blockEntities≤32, heldItems≤2, particles rest); runtime particles=64 boxes=64
+cap=64 (blockEntities/heldItems 0 at template pose → unit-tested only, not in-world observed).
+Tests: Java **152**, redstone-rt **220**, native 88 (+22 ignored), shaders green, full workspace
+green, ABI OK. Build DLL `c8764acf57c55f667b455f1d281d9812e748d026b6d8e7b81cda96ad708185d8`;
+live `fleet-round31-live` 29.9 fps masks1.0 clean, config aligned; goal active 31/120.
 Default-hybrid no-regression: after pinning LOD off in the bench shipped-profile, a focused
 direct smoke measured 103.9 fps (p50 9.44 ms, p99 12.64 ms, windowFocused=true, masks within ~1.5%).
 Automated factory smoke rows were marked `windowFocused=false` by the new telemetry and were

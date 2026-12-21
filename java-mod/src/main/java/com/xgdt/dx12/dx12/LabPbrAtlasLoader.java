@@ -24,9 +24,13 @@ import net.minecraft.server.packs.resources.ResourceManager;
  * ({@code SpriteContents.width()/height()}), resolves the matching sidecar resource
  * {@code <namespace>:textures/<path>_s.png} / {@code _n.png} from the resource manager (top
  * pack wins, exactly like the base texture), decodes it and copies its first frame into that
- * rectangle with nearest scaling. Sprites without a sidecar keep the neutral fill, and when a
- * pack has no sidecar at all the resulting atlas has both bound flags clear (the native side
- * binds no texture and the shader keeps the exact block-average material path).
+ * rectangle with nearest scaling. After every content blit, each painted sprite's padding ring
+ * (up to its stitched cell boundary, derived from the UV-basis origin minus the raw stitch
+ * origin) is filled with clamped edge texels; only still-neutral, unpainted ring texels are
+ * written, so neighbouring content and earlier rings are preserved. Sprites without a sidecar
+ * keep the neutral fill, and when a pack has no sidecar at all the resulting atlas has both
+ * bound flags clear (the native side binds no texture and the shader keeps the exact
+ * block-average material path).
  *
  * <p>Called once per atlas rebuild on the render thread (atlas texture handle/generation
  * changes only on resource reload).
@@ -53,12 +57,14 @@ public final class LabPbrAtlasLoader {
         public final int paddedOriginSprites;
         /** Largest per-axis padding observed between the stitch origin and the UV basis (texels). */
         public final int maxOriginPadding;
+        /** Sidecar padding texels filled by clamped-edge extrusion across {@code _s} and {@code _n}. */
+        public final long uvPadExtrudedTexels;
         public final long buildNanos;
 
         BuildResult(LabPbrAtlas atlas, int spriteCount, int specularCount, int normalCount,
                     int sidecarDecodeFailures, long emissiveTexels,
                     long emissiveSentinelTexels, int paddedOriginSprites,
-                    int maxOriginPadding, long buildNanos) {
+                    int maxOriginPadding, long uvPadExtrudedTexels, long buildNanos) {
             this.atlas = atlas;
             this.spriteCount = spriteCount;
             this.specularCount = specularCount;
@@ -68,6 +74,7 @@ public final class LabPbrAtlasLoader {
             this.emissiveSentinelTexels = emissiveSentinelTexels;
             this.paddedOriginSprites = paddedOriginSprites;
             this.maxOriginPadding = maxOriginPadding;
+            this.uvPadExtrudedTexels = uvPadExtrudedTexels;
             this.buildNanos = buildNanos;
         }
 
@@ -79,6 +86,7 @@ public final class LabPbrAtlasLoader {
                 + " _s.alpha255=" + emissiveSentinelTexels
                 + " uvOriginPadded=" + paddedOriginSprites
                 + " uvOriginPadMax=" + maxOriginPadding + "px"
+                + " uvPadExtruded=" + uvPadExtrudedTexels
                 + " (" + (buildNanos / 1_000_000L) + " ms)";
         }
     }
@@ -104,6 +112,16 @@ public final class LabPbrAtlasLoader {
     }
 
     /**
+     * Padding P of one sprite on each axis: the UV-basis origin
+     * ({@code round(u0 * atlasSize)}, which rounds to {@code getX() + padding}) minus the raw
+     * stitch origin {@code getX()}. {@code Stitcher} allocates P texels around the content on
+     * every side, so the same delta extends the padding ring right/bottom as well.
+     */
+    static int uvPadding(int uvBasisOrigin, int stitchOrigin) {
+        return Math.abs(uvBasisOrigin - stitchOrigin);
+    }
+
+    /**
      * Build the sidecar atlases for {@code atlas}. Never throws: an unavailable atlas or resource
      * manager yields a neutral atlas with zero sprites/flags (the caller then keeps the
      * block-average fallback).
@@ -125,6 +143,8 @@ public final class LabPbrAtlasLoader {
             // default 2048x2048 (the stitched vanilla atlas size)
         }
         final LabPbrAtlas out = new LabPbrAtlas(width, height);
+        final List<ExtrudeRect> specularExtrusions = new ArrayList<>();
+        final List<ExtrudeRect> normalExtrusions = new ArrayList<>();
         int spriteCount = 0;
         int specularCount = 0;
         int normalCount = 0;
@@ -159,8 +179,8 @@ public final class LabPbrAtlasLoader {
                     continue;
                 }
                 spriteCount++;
-                final int padX = Math.abs(ox - sprite.getX());
-                final int padY = Math.abs(oy - sprite.getY());
+                final int padX = uvPadding(ox, sprite.getX());
+                final int padY = uvPadding(oy, sprite.getY());
                 if (padX != 0 || padY != 0) {
                     paddedOrigins++;
                     maxPadding = Math.max(maxPadding, Math.max(padX, padY));
@@ -178,6 +198,7 @@ public final class LabPbrAtlasLoader {
                     final DecodedImage image = readArgb(specular);
                     if (image != null) {
                         out.blitSpecular(ox, oy, dw, dh, image.argb, image.width, image.height);
+                        specularExtrusions.add(new ExtrudeRect(ox, oy, dw, dh, padX, padY));
                         specularCount++;
                     } else {
                         failures++;
@@ -190,6 +211,7 @@ public final class LabPbrAtlasLoader {
                     final DecodedImage image = readArgb(normal);
                     if (image != null) {
                         out.blitNormal(ox, oy, dw, dh, image.argb, image.width, image.height);
+                        normalExtrusions.add(new ExtrudeRect(ox, oy, dw, dh, padX, padY));
                         normalCount++;
                     } else {
                         failures++;
@@ -199,10 +221,38 @@ public final class LabPbrAtlasLoader {
         } catch (Throwable ignored) {
             // keep whatever was filled; the flags reflect only successfully copied sidecars
         }
+        // Extrude only after all content blits so a ring can never overwrite a later sprite's
+        // content. Each labpbr atlas keeps its own painted bitset, so _s and _n are independent.
+        long uvPadExtrudedTexels = 0L;
+        for (ExtrudeRect r : specularExtrusions) {
+            uvPadExtrudedTexels += out.extrudeSpecular(r.x, r.y, r.w, r.h, r.padX, r.padY);
+        }
+        for (ExtrudeRect r : normalExtrusions) {
+            uvPadExtrudedTexels += out.extrudeNormal(r.x, r.y, r.w, r.h, r.padX, r.padY);
+        }
         return new BuildResult(out, spriteCount, specularCount, normalCount, failures,
             out.emissiveTexelCount(), out.emissiveSentinelTexelCount(),
-            paddedOrigins, maxPadding,
+            paddedOrigins, maxPadding, uvPadExtrudedTexels,
             System.nanoTime() - start);
+    }
+
+    /** One successfully blitted sprite's content rect plus its UV-basis padding on each axis. */
+    private static final class ExtrudeRect {
+        final int x;
+        final int y;
+        final int w;
+        final int h;
+        final int padX;
+        final int padY;
+
+        ExtrudeRect(int x, int y, int w, int h, int padX, int padY) {
+            this.x = x;
+            this.y = y;
+            this.w = w;
+            this.h = h;
+            this.padX = padX;
+            this.padY = padY;
+        }
     }
 
     /** One decoded sidecar image (ARGB rows, top-left origin). */
