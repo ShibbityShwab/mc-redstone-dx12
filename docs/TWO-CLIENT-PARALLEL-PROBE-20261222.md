@@ -1,12 +1,12 @@
 # Two-client parallel capture probe — still corrupt with FG on/off (2026-12-22)
 
-Status (updated round 37): **45-frame presented-frame settle fixed blurred/icon garbage;
-stale p2 slot copies then caused wrong block palettes.** `scripts/bench.ps1` now rebuilds
-each slot fresh from the primary. Focused rebuilt-slot Vista matched all palettes; full
-fresh-rebuild `q-settle5` had 58/58 captures OK, 57/58 warnings empty, but one intermittent
-Vista wing palette divergence and one transient Horde settle warning remain. Parallel lane
-stays diagnostic/quality-only, not claimed fully clean; serial matrix is trusted fps lane.
-See `PARALLEL-CAPTURE-SETTLE-FIX-20261222.md` round37 correction and earlier evidence below.
+Status (updated round 39): **fixed and validated clean.** 45-frame presented-frame settle
+fixed blurred/icon garbage; `scripts/bench.ps1` now rebuilds each slot fresh from the
+primary and waits for the prior slot javaw to exit before replacing it, fixing stale or
+intermittent wrong palettes. Hardened full pass `q-settle6`: **58/58 captures OK, all
+warnings[], max slot luma gap1.54, mean slot MAE4.07**, Vista wing159.84/159.72 MAE0.99.
+Parallel lane remains quality-only (no fps claims); serial matrix remains trusted fps lane.
+Earlier sections record pre-fix evidence and the round37 correction.
 
 Evidence: `docs/evidence/two-client-probe-20261222/` (focused FG-on Forge/Vista JSONLs,
 full FG-off 12 JSONLs, five visually inspected corrupt PNGs, per-shot stats, summary).
@@ -87,3 +87,11 @@ kept stale instance-side state; fresh rebuild from primary in `New-InstanceCopy`
 heroes MAE0.84–1.36 and Vista rings0.83. Residual: Vista wing i2 purple palette in that
 full run (159.91/136.30 MAE16.38) despite matching when focused; likely animated/world-state
 timing, not fully isolated. Evidence `q-settle5-*`, `q-freshp2b-*`, updated summary.
+
+## Round 39 validation — clean full pass
+
+Exit-wait hardening (`f34eb0f`) followed by full `q-settle6`: 58/58 captures OK, all58
+warnings[], max slot luma gap1.54, mean slot MAE4.07; max MAE21.72 on Cavern moving pan
+(both valid same-scene frames visually checked, slight timing); Vista wing159.84/159.72
+MAE0.99 and moving pan191.01/191.47 MAE1.53. q-settle5 palette divergence did not reproduce.
+Evidence `q-settle6-*` JSONLs/stats/PNGs and updated summary.

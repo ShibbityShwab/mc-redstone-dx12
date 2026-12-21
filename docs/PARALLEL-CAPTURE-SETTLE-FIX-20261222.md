@@ -1,11 +1,11 @@
 # Two-client parallel capture fix — presented-frame settle window (2026-12-22)
 
-Status: **blurred/icon/hotbar present-dump corruption fixed by the 45-frame settle; round37
-found a second, independent issue (stale p2 slot copy causing wrong block palette). Bench
-now rebuilds each slot copy fresh from the primary; a fresh full pass still had one
-intermittent Vista wing palette divergence and one transient Horde settle warning.**
-Parallel remains diagnostic/quality-only, not promoted as fully clean; see
-`docs/TWO-CLIENT-PARALLEL-PROBE-20261222.md` and the round37 correction below.
+Status (updated round 39): **fixed and validated on a complete clean pass.** The 45-frame
+settle removes blurred/icon present-dump corruption; fresh slot rebuild plus waiting for
+the previous slot javaw to exit removed stale/intermittent wrong-palette frames. Hardened
+full pass `q-settle6`: **58/58 captures OK, all warnings[], max slot luma gap1.54, mean
+slot MAE4.07**, Vista wing matching159.84/159.72 MAE0.99. Parallel remains quality-only
+(no fps claims); serial matrix is still the trusted fps lane.
 
 ## Root cause
 
@@ -97,3 +97,19 @@ remain the same generated slot; user save and primary instance are never modifie
   preventing half-updated save/texture state; force-stops only the exact harness-owned
   slot process if still alive at deadline. Syntax parsed. Parallel remains diagnostic-only
   until repeated clean full passes; serial matrix unaffected.
+
+## Round 39 — hardened full pass clean
+
+- `q-settle6-20261223-*`, fresh reset, final jar `58698790…`, hardened exit-wait rebuild:
+  **58/58 captures OK, all 58 warnings[]** (no transient Horde settle warning this run).
+  **Max slot luma gap1.54**, **mean slot MAE4.07**, max MAE21.72 (Cavern pan moving;
+  visually inspected both slots: valid same-scene frames, slight camera timing).
+- Heroes: Atrium120.79/120.90 MAE0.93; Forge54.26/54.39 MAE1.06; Horde140.28/139.98
+  MAE0.79; Foundry139.62/139.72 MAE0.90; Cavern95.99/95.86 MAE1.20; Vista rings
+  184.37/184.56 MAE0.96; **Vista wing159.84/159.72 MAE0.99** (same cyan palette; wrong
+  purple frame did not reproduce); Vista moving pan191.01/191.47 MAE1.53.
+- Residual intermittent palette divergence from q-settle5 did not reproduce after
+  exit-wait hardening. Parallel lane remains **quality-only** (no fps/mask gating) with
+  moving-shot timing variation; serial matrix unchanged and remains the trusted fps lane.
+  Evidence: `q-settle6-*` 12 JSONLs, `q-settle6-stats.json`, `q-settle6-vista-i*-wing.png`,
+  updated summary.

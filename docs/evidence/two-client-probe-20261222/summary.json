@@ -95,10 +95,64 @@
       "status": "Blur/icon garbage fixed by 45-frame settle; stale slot palette mismatch fixed by fresh slot rebuild; residual intermittent Vista wing palette divergence in full-suite run remains. Parallel remains diagnostic/quality-only, not promoted as fully clean."
     }
   },
-  "conclusion_fix": "Parallel two-client corruption is fixed by a 45-frame presented-frame settle window before capture; initial focused Vista and full six-scene58-row pass all valid/warnings[]. Java bench-only change; serial matrix unaffected.",
+  "conclusion_fix": "Parallel two-client present-dump blur fixed by45-frame settle; stale slot palettes fixed by fresh slot rebuild and waiting previous slot javaw exit. q-settle6 final full pass:58/58 captures OK/warnings[], max slot luma gap1.54 meanMAE4.07. Diagnostic-only for parity/fps; serial matrix unchanged.",
   "round38_sequence_probe": {
     "suite": "q-seq-20261223 cavern then vista (fresh rebuilt slots, final jar58698790, reset template start)",
     "result": "both jobs passed/warnings empty; cavern hero95.8/95.9 MAE0.93, tunnel77.0/77.0 MAE1.18, pan76.8/76.9 MAE3.41; vista avenue178.2/178.3 MAE3.12, rings184.3/184.4 MAE0.58, pan190.7/190.9 MAE8.64, wing159.8/159.8 MAE0.86 (palette matches after preceding Cavern)",
     "interpretation": "Vista wing purple outlier in q-settle5 is intermittent, not deterministic from preceding Cavern. Added wait in New-InstanceCopy for previous slot javaw to exit before deleting/copying slot dir, to avoid half-updated files. Parallel remains diagnostic-only until repeated clean evidence."
+  },
+  "round39_clean_full_after_exit_wait": {
+    "suite": "q-settle6-20261223-* (hardened New-InstanceCopy waits previous slot javaw exit, final jar58698790, fresh reset)",
+    "shots": 29,
+    "rows": 58,
+    "captures_ok": true,
+    "warnings": 0,
+    "max_luma_gap": 1.54,
+    "max_mae": 21.72,
+    "mean_mae": 4.07,
+    "highlights": {
+      "atrium_hero": [
+        120.79,
+        120.9,
+        0.93
+      ],
+      "foundry_hero": [
+        139.62,
+        139.72,
+        0.9
+      ],
+      "horde_hero": [
+        140.28,
+        139.98,
+        0.79
+      ],
+      "cavern_hero": [
+        95.99,
+        95.86,
+        1.2
+      ],
+      "vista_rings": [
+        184.37,
+        184.56,
+        0.96
+      ],
+      "vista_wing": [
+        159.84,
+        159.72,
+        0.99
+      ],
+      "vista_pan": [
+        191.01,
+        191.47,
+        1.53
+      ],
+      "cavern_pan_worst_mae": [
+        76.45,
+        76.86,
+        21.72
+      ]
+    },
+    "visual": "worst-MAE cavern pan pair both valid same-scene frames, slight camera timing; Vista wing both same cyan palette; no blurred/icon/wrong-palette frames.",
+    "interpretation": "After waiting for prior slot javaw to exit before slot rebuild, a complete 58-row pass is fully clean: all captures OK, all warnings empty, max slot luma gap1.54, mean slot MAE4.07; residual intermittent palette divergence did not reproduce. Parallel remains quality-only (no fps); serial trusted fps."
   }
 }
