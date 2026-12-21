@@ -332,3 +332,12 @@ exit; the file has been re-aligned after this launch.
   `docs/LABPBR-PACK-CALIBRATION-20261221.md`. Pack removed from factory instance; options
   restored resourcePacks[]. Candidate only, not promoted; arbitrary-pack fix still preferred
   renderer-side.
+- **Round-11 gates/live hand-back (code commit `2fe36d8`):** factory unit
+  `RUN-20261221-235746-b4aba9` **PASS** (23 steps); full eval 123 tests/1 skipped pass
+  (3 new pack-calibration tests). No Java/Rust renderer/default change; round-9 smoke remains
+  latest smoke gate for the same renderer/deploy tree. Tracked live client **PID 27520**
+  (owned 48) is in-world at live-forest max-quality all-on on DLL `02877688…`: launch row
+  **60.3 fps**, masks **1.0000/1.0000**, capture yes; FG 1208 rendered / 2127 presented,
+  uplift **1.76×**, prepareOk 1208/1208, guard released, HUD failures 0. Calibrated test pack
+  removed from instance, `resourcePacks:[]`, clouds true/128, configs aligned; startup log
+  vanilla atlas `sprites=1332 labpbr_s=0 labpbr_n=0 flags=0 size=2048x2048`.
