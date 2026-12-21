@@ -432,6 +432,15 @@ exit; the file has been re-aligned after this launch.
   `docs/LABPBR-RELOCATED-SIDECARS-FIX-20261221.md`. Test packs removed, options restored
   resourcePacks[]. Pack remains candidate pending full six-scene relocated review; defaults
   unchanged; factory gates/live hand-back next.
+- **Round-15 gates/live hand-back (code commit `5ae536f`):** factory unit
+  `RUN-20261222-003809-5402e8` **PASS** (23 steps); smoke `RUN-20261222-003900-1bc109`
+  **PASS** (10 checks; **209.9 fps** −1.5%, masks raw **0.305** −0.7%, resolved **0.301**
+  −0.4%, no gate failures; packaged jar0f6c7468). Tracked live client **PID 4988** (owned48)
+  is in-world at live-forest max-quality all-on on DLL `02877688…`: launch row **43.7 fps**
+  (lower after sustained runs/load; no gate failure), masks **1.0000/1.0000**, capture yes;
+  steady FG at t≈37.4 s: rendered1259/presented2234, uplift **1.77×**, prepareOk1259/1259,
+  guard released, HUD failures0. Test packs removed, resourcePacks[], clouds true/128,
+  configs aligned; vanilla startup atlas sprites1332 flags0 size2048.
 - **Round-12 live hand-back (docs commit `dbc73da`):** tracked client **PID 11236** (owned 48)
   is live in-world at live-forest max-quality all-on on DLL `02877688…`: launch row **48.6 fps**
   (lower than earlier 60–65 fps rows after sustained pack/showcase load), masks

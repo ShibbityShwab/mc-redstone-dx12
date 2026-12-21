@@ -65,3 +65,10 @@ Evidence: `docs/evidence/labpbr-relocated-pack-fix-20261221/` (relocated zip, re
 sidecar-only/full JSONLs + PNGs, summary). Test pack removed from factory instance and
 options restored `resourcePacks:[]`. Calibrated/relocated pack remains a candidate for full
 six-scene review and owner decision; shipped default unchanged.
+
+## Build / gates
+
+- Isolated Java build worker `lead-r15`: **BUILD SUCCESSFUL** (196 tests including new
+  relocated/legacy sidecar lookup test); eval suite **124 tests, 1 skipped, PASS**.
+- Factory unit `RUN-20261222-003809-5402e8` **PASS** (23 steps); smoke
+  `RUN-20261222-003900-1bc109` **PASS** (10 checks; 209.9 fps −1.5%, masks .305/.301).
