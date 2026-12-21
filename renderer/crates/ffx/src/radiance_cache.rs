@@ -7659,7 +7659,9 @@ mod tests {
     /// test's own source text cannot satisfy the checks.
     #[test]
     fn closed_gate_inference_plan_is_wired_into_record_frame() {
-        let source = include_str!("radiance_cache.rs");
+        // Git on Windows checks this file out with CRLF; normalize before matching
+        // multi-line wiring markers so the pin is line-ending independent.
+        let source = include_str!("radiance_cache.rs").replace("\r\n", "\n");
         for marker in [
             ["let pass_plan = ", "provider_pass_plan("].concat(),
             [
@@ -7671,7 +7673,12 @@ mod tests {
             ["let outcome = if pass_plan.dispatch", " {"].concat(),
             [
                 "if pass_plan.inference {",
-                "\n            state.dispatch(&list, PSO_EMIT",
+                "\n            state.dispatch(&list, PSO_EMIT, state.grid_count.div_ceil(64), 1);",
+            ]
+            .concat(),
+            [
+                "if pass_plan.inference {",
+                "\n            state.dispatch(&list, PSO_METRIC, 1, 1);",
             ]
             .concat(),
             ["maxGate={closed_gate_max_gate:", ".4}"].concat(),
