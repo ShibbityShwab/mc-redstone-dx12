@@ -1191,3 +1191,31 @@ exit; the file has been re-aligned after this launch.
   rendered1193/presented2099, uplift**1.76×**, prepareOk1193/1193, guard released, HUD
   failures0; vanilla startup atlas sprites1332 flags0 size2048. No main code change; round41
   gates remain valid for canonical restored artifact.
+
+## Round 47 addendum — real MC26.4 cloudStatus pin fixes benchmark clouds with full pack
+
+- **Defect found:** `scripts/bench.ps1` pinned only legacy `renderClouds:"false"` plus
+  `cloudRange:64`; MC26.4 `Options` actually reads `cloudStatus` (`OFF/FAST/FANCY`). Clouds
+  were never pinned off, so packs bundling `textures/environment/clouds.png` rendered cloud
+  slabs/horizon hills in benchmark captures. Earlier attribution to a renderer option bug
+  was wrong; `--strip-environment` was a workaround.
+- **Fix:** cloud pin now saves/writes **`cloudStatus:"false"`** along with legacy keys;
+  restore removes `cloudStatus` if originally absent via new `Remove-KeyFile`, or restores
+  the saved value. Syntax parsed; no renderer/Java/default visual change.
+- **Verification:** full calibrated pack `em1_32-relocated-v2full.zip` (8,200,725 B,
+  environment textures retained) on Horde5 fresh reset serial: all5 captures OK;
+  `crimson-hero` image **pure sky/no clouds/slabs/hills**, luma142.6/92.6/107.5/121.7/59.5
+  matching noenv clean142.6/92.8/107.3/121.8/59.9. First3 Horde shots warned `settle
+  timeout (TLAS never stopped growing)` (full payload settle budget concern); balcony/
+  lava-night warnings[]. Options after smoke restored original renderClouds:true/
+  cloudRange:128, **no residual cloudStatus key**.
+- **Gates with fixed bench:** unit `RUN-20261222-053507-8dc617` **PASS23**; smoke retry
+  `RUN-20261222-053840-7d192f` **PASS10** — **217.9 fps (+2.3%)**, maskRaw **.303(−1.5%)**,
+  maskResolved **.300(−0.8%)**, jar3,033,425 B sha`2de6fab26073735d` (same canonical
+  embedded DLL02877688; jar metadata hash differs preserved deterministic build58698790),
+  CHECK PASS. First smoke attempt failed transient `guard.world_install` exit3221225786
+  before retry passed.
+- Evidence `cloudfix-v2full-horde.jsonl`, `cloudfix-v2full-horde-hero-pure-sky.png`, summary
+  key `cloud_status_pin_fix_round47`; new doc `docs/CLOUD-OPTION-PIN-FIX-20261222.md`,
+  parity Materials row/owner brief updated. `noenv-v3` remains validated canonical vector;
+  full pack clouds under enabled game option are expected game behaviour.

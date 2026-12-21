@@ -52,8 +52,13 @@ python eval/labpbr_pack_calibrate.py .eval/packs/RedstonePBR-1.1.0-pr.zip <out.z
   Atrium41.8/Forge43.7/Horde51.4/Foundry60.8/Cavern56.3/Vista62.4.
 - Full unmodified PR artifact is **not** clean/promotion-ready: renders pack clouds/horizon
   slabs and has1/32-alpha emission clipping issue; raw/full variants remain historical.
-- Open renderer work: respect cloud option so pack clouds need not be stripped; material
-  audit `docs/LABPBR-CHANNEL-DECODE-GAP-20261222.md` — roughness/F0/metal/emission/normal
+- **Cloud pin fixed round47 (`scripts/bench.ps1`):** MC26.4 reads `cloudStatus`, not legacy
+  `renderClouds`; benchmark now pins/restores `cloudStatus:"false"` too. Full calibrated
+  v2full pack retaining environment textures renders pure sky/no slabs in Horde hero
+  (first3 shots had full-payload TLAS settle-timeout warnings). `--strip-environment` is no
+  longer required for benchmark cleanliness; noenv-v3 remains validated recommended vector.
+  Doc `docs/CLOUD-OPTION-PIN-FIX-20261222.md`.
+- Open material work: audit `docs/LABPBR-CHANNEL-DECODE-GAP-20261222.md` — roughness/F0/metal/emission/normal
   relief consumed, but `_s.B` porosity is decoded-only (SSS>64 dropped), `_n.B` AO is
   decoded-only, height/parallax `_n.A` undecoded. New shading terms + GPU A/B + raw channel
   probe sweep still required.

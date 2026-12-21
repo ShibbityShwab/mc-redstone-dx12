@@ -276,6 +276,14 @@ function Set-KeyFile([string]$path, [string]$key, [string]$value, [string]$sep =
     [IO.File]::WriteAllLines($path, $lines, (New-Object Text.UTF8Encoding($false)))
 }
 
+function Remove-KeyFile([string]$path, [string]$key) {
+    if (-not (Test-Path $path)) { return }
+    $lines = [IO.File]::ReadAllLines($path)
+    $re = '^\s*' + [regex]::Escape($key) + '\s*[=:]'
+    $kept = @($lines | Where-Object { $_ -notmatch $re })
+    [IO.File]::WriteAllLines($path, $kept, (New-Object Text.UTF8Encoding($false)))
+}
+
 function Resolve-ConfigPath([string]$mcDir) {
     # The mod reads config\redstonerender.properties. On an instance that still only
     # has the pre-rebrand file, mirror it first (the mod performs the same one-time
@@ -351,13 +359,17 @@ function Set-Options([string]$mcDir, [int]$width, [int]$height, [int]$guiScale,
     # values at the end, like inactivityFpsLimit above.
     if (-not $NoCloudPin) {
         $cloudSaved = @{}
-        foreach ($cloudKey in @('renderClouds', 'cloudRange')) {
+        # MC 26.4 actually reads cloudStatus (OFF/FAST/FANCY); the legacy renderClouds
+        # key is ignored. Pin both so the intended no-cloud benchmark is real.
+        foreach ($cloudKey in @('renderClouds', 'cloudStatus', 'cloudRange')) {
             $cm = Select-String -Path $opt -Pattern ("^{0}:(.*)$" -f [regex]::Escape($cloudKey)) |
                 Select-Object -First 1
             if ($cm) { $cloudSaved[$cloudKey] = $cm.Matches[0].Groups[1].Value }
+            else { $cloudSaved[$cloudKey] = $null }
         }
-        if ($cloudSaved.Count -gt 0) { $script:origCloudOptions[$opt] = $cloudSaved }
+        $script:origCloudOptions[$opt] = $cloudSaved
         Set-KeyFile $opt 'renderClouds' '"false"' ':'
+        Set-KeyFile $opt 'cloudStatus' '"false"' ':'
         Set-KeyFile $opt 'cloudRange' '64' ':'
     }
     if ($audioOff) {
@@ -751,7 +763,9 @@ foreach ($k in $script:origInactivity.Keys) {
 }
 foreach ($opt in $script:origCloudOptions.Keys) {
     foreach ($cloudKey in $script:origCloudOptions[$opt].Keys) {
-        Set-KeyFile $opt $cloudKey $script:origCloudOptions[$opt][$cloudKey] ':'
+        $savedValue = $script:origCloudOptions[$opt][$cloudKey]
+        if ($null -eq $savedValue) { Remove-KeyFile $opt $cloudKey }
+        else { Set-KeyFile $opt $cloudKey $savedValue ':' }
     }
 }
 
