@@ -1319,3 +1319,15 @@ exit; the file has been re-aligned after this launch.
 - Documentation/evidence summary only; no code/GPU change. Live client PID17524 (owned48)
   remains running canonical jar58698790/DLL02877688, world/profile unchanged, round47 gates
   valid. Goal remains active; not complete.
+
+## Round 53 addendum — offline eval tests and clean5 gate rechecked green
+
+- Offline eval test suite on current main via `python -m unittest discover -s eval/tests -q`:
+  **Ran127 tests in40.5s, OK (skipped1)**, exit0. (`python -m pytest` unavailable in the
+  system Python — "No module named pytest"; not a test failure.)
+- Re-ran clean5 candidate gate self-check
+  `eval/showcase_gate.py --baseline docs/evidence/showcase-baseline-clean5-20261222-candidate --current bench --rows perf --tag-prefix clean5-20261223 --image-health --json`:
+  exit0 **PASS**, expected/checked/unique29/29/29, 245 checks/0 failures.
+- Owner brief bottom refreshed to current main `a0e4942` and these rechecks. No code/default/
+  GPU change; live client PID17524 (owned48) unchanged, canonical jar58698790/DLL02877688,
+  round47 factory gates remain valid. Goal active; not complete.

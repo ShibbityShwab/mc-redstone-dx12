@@ -122,7 +122,7 @@ rigid meshes and keep proxy cubes. Do not merge the branch as-is.
 
 ## Current stable handoff (end round49)
 
-- Main **`d54a094`** (pushed). Canonical known-good artifacts: jar **`58698790…`** (Java198
+- Main **`a0e4942`** (pushed; docs tip, code/bench unchanged through round52). Canonical known-good artifacts: jar **`58698790…`** (Java198
   tests), DLL **`02877688…`**; restored to factory, default DX12-26.4 instance and both
   deploy pick paths (`renderer/out/dx12_mc.dll`, `renderer/target/release/redstone_native.dll`).
 - Latest gates on fixed bench (round47; bench fix `78e1c3b`): unit
@@ -131,7 +131,8 @@ rigid meshes and keep proxy cubes. Do not merge the branch as-is.
   hash `2de6fab2…` embedding the same canonical DLL; `CHECK RESULT: PASS`.
 - Clean5 baseline candidate under real `cloudStatus` pin: `clean5` fresh-reset no-pack
   full29 **29/29 captures OK, 29/29 warnings[]**, envelope14,694B, gate self-check PASS
-  29/29, 245 checks/0 failures. Canonical `noenv-v3` pack full29 `pr110final`: 29/29 OK,
+  29/29, 245 checks/0 failures (rechecked round53 PASS). Offline eval tests on round53:
+  **127 tests OK, 1 skipped**. Canonical `noenv-v3` pack full29 `pr110final`: 29/29 OK,
   all warnings[], MAE mean5.17, static heroes0.69–1.19.
 - Factory world reset from FrozenAB2 template hash OK, no test pack, `resourcePacks:[]`,
   clouds true/128, no residual cloudStatus, playable profile aligned. Tracked live client
