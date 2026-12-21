@@ -113,11 +113,14 @@ The bench phase timeout defaults to 45 s, so a 4000-frame warm-up at 2560×1440 
 The driver therefore writes `bench_phase_timeout_sec=300` (the valid maximum) into the
 instance's `redstonerender.properties` for the run and restores the original file afterwards.
 If you run `bench.ps1` manually, seed that key yourself before launching. Other timing args:
-`-GpuTiming -FpsFrames 900 -Samples 5 -SampleStride 30 -StableSettle -SettleK 5
+`-GpuTiming -FpsFrames 480 -Samples 5 -SampleStride 30 -StableSettle -SettleK 5
 -SettleEpsilon 0 -SettleTimeoutFrames 900 -SettleWallSec 30 -NoBuild -PidScoped`. Scenario
 row `warmup: 4000` takes precedence over `-WarmupFrames 900` (the CLI fallback is clamped to
-900 and only applies when the scenario row has no positive warmup). `-FpsFrames 900` gives the
-GPU-timing/FPS window 900 samples rather than the 80 seen in short runs.
+900 and only applies when the scenario row has no positive warmup). `Dx12BenchEntrypoint`
+aborts the GPU-timing/FPS window at a fixed 8 s, so the original `-FpsFrames 900` could never
+complete at ~80 fps (r8 timed out at 641 frames and set `fpsValid=false`). The driver now uses
+480 frames, which fits 8 s at ≥60 fps rendered and still exceeds the timing-sample minimum
+(30); the warm-up and training horizon remain 4000 frames.
 
 ## 4. Running the protocol
 
@@ -544,7 +547,7 @@ inconclusive; CLI exit codes 0/1/2; paths-only CLI mode; plan arms/env/warmup/no
   8-bit/paired-frame envelope. A/B/A-C single stills can also fail due to launch differences;
   investigate rather than weaken thresholds silently.
 - **Flicker burst acquisition is manual/not automated here**; without it a pass is impossible.
-- **Timing evidence is aggregate harness statistics** (900-row window; mean/p50/p95/max),
+- **Timing evidence is aggregate harness statistics** (480-row window; mean/p50/p95/max),
   not a paired per-frame test with confidence intervals. The 25 %/3 % gates are practical
   effect thresholds; repeats are recommended before a production claim. `reportDropped` may
   be non-zero on long runs and is explicitly not a drop/anomaly gate.

@@ -85,3 +85,17 @@ Failures / inconclusive:
   `fpsValid=true` and zero geometry warnings; review of B closed-gate target-mode mismatch;
   finite training-metric reporting; and a temporal flicker burst (e.g. frames across a
   cadence boundary) for visual stability.
+
+## Follow-up harness fixes after r8 (not retroactive)
+
+- **Deterministic deploy packaging fixed.** Repeated deploys of the same base jar/DLL now
+  produce byte-identical jars (`1102bc5e…`, 3,033,083 bytes, 179 entries); see
+  `docs/DEPLOY-DETERMINISM-20261221.md`. Future NRC arms should record equal `jarSha256`;
+  r8 rows retain their old differing hashes.
+- **FPS window made achievable.** `Dx12BenchEntrypoint` stops the fps/GPU-timing window at a
+  fixed 8 s. The original driver `-FpsFrames 900` timed out at 641/763/780 frames on r8.
+  The planner/driver now uses `-FpsFrames 480` (fits 8 s at ≥60 fps rendered, still exceeds
+  the timing-sample minimum and leaves the 4000-frame warm-up unchanged).
+- Remaining r8 failures not yet resolved: scene-streaming/geometry warnings on the forest
+  pose, B closed-gate target-mode mismatch, non-finite training metrics / late-tail rise,
+  and temporal flicker-burst acquisition.

@@ -310,7 +310,7 @@ class PlanTests(unittest.TestCase):
             self.assertIn("-PidScoped", arm["commands"][-1])
             self.assertIn("-GpuTiming", arm["commands"][-1])
             self.assertIn("-StableSettle", arm["commands"][-1])
-            self.assertIn("-FpsFrames 900", arm["commands"][-1])
+            self.assertIn("-FpsFrames 480", arm["commands"][-1])
             self.assertIn("-NoBuild", arm["commands"][-1])
         self.assertEqual(len({a["tag"] for a in plan["arms"]}), 3)
 

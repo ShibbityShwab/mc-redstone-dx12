@@ -231,7 +231,7 @@ def _bench_command(repo_root: Path, scenario_path: Path, tag: str, dll_path: str
     bench_args = [
         "-Mode", "matrix", "-Scenarios", _ps_quote(str(scenario_path)), "-Tag", _ps_quote(tag),
         "-MaxFps", "240", "-WinWidth", "2560", "-WinHeight", "1440",
-        "-WarmupFrames", "900", "-FpsFrames", "900", "-Samples", "5", "-SampleStride", "30",
+        "-WarmupFrames", "900", "-FpsFrames", "480", "-Samples", "5", "-SampleStride", "30",
         "-StableSettle", "-SettleK", "5", "-SettleEpsilon", "0",
         "-SettleTimeoutFrames", "900", "-SettleWallSec", "30",
         "-GpuTiming", "-NoBuild", "-PidScoped", "-InstanceId", _ps_quote(instance_id),
@@ -242,7 +242,7 @@ def _bench_command(repo_root: Path, scenario_path: Path, tag: str, dll_path: str
     raw_args = [
         "-Mode", "matrix", "-Scenarios", str(scenario_path), "-Tag", tag,
         "-MaxFps", "240", "-WinWidth", "2560", "-WinHeight", "1440",
-        "-WarmupFrames", "900", "-FpsFrames", "900", "-Samples", "5", "-SampleStride", "30",
+        "-WarmupFrames", "900", "-FpsFrames", "480", "-Samples", "5", "-SampleStride", "30",
         "-StableSettle", "-SettleK", "5", "-SettleEpsilon", "0",
         "-SettleTimeoutFrames", "900", "-SettleWallSec", "30",
         "-GpuTiming", "-NoBuild", "-PidScoped", "-InstanceId", instance_id,
@@ -371,7 +371,7 @@ def build_plan(run_id: str = DEFAULT_RUN_ID, out_dir: str | None = None, include
             "Arm order is fixed A, B, C[, D]. Each arm is a fresh launch; env vars are read at process start, so they cannot be changed in-session.",
             "scripts/nrc-deadband-ab.ps1 sets bench_phase_timeout_sec=300 in the instance redstonerender.properties for the run (4000 frames exceed the default 45 s phase timeout; valid range 5..300) and restores the file afterwards.",
             "The driver pauses no other workload itself: own the client/GPU window (factory client lease) before -Execute.",
-            "Each arm uses -GpuTiming, -FpsFrames 900, -StableSettle, -NoBuild, -PidScoped; amd_fg=0 so rendered fps is the measured cadence; LOD is pinned off as in the playable all-on profile.",
+            "Each arm uses -GpuTiming, -FpsFrames 480, -StableSettle, -NoBuild, -PidScoped; amd_fg=0 so rendered fps is the measured cadence; LOD is pinned off as in the playable all-on profile. The 480-frame fps window fits the harness's fixed 8 s limit at >=60 fps rendered.",
             "DX12_NRC_PATH_BRIDGE=1 is pinned for every arm; A leaves cadence and max_gate unset, B/C/D pin them per the env table.",
         ],
         "arms": arms,

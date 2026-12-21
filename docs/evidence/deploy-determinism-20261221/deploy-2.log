@@ -1,0 +1,42 @@
+[dx12] instance : DX12-26.4
+[dx12] dll      : C:\Users\ShibbityShwab\Documents\deepseek-harness\default-workspace\mc-redstone-dx12\renderer\target\release\redstone_native.dll  [rust]  3868160 bytes  sha256=02877688ed83ea3b
+[dx12] ffx bundle: C:\Users\ShibbityShwab\Documents\deepseek-harness\default-workspace\mc-redstone-dx12\vendor\fidelityfx-sdk-2.4.0\signedbin  (not staged)
+ffx  pinned   amd_fidelityfx_dx12.dll                           39184 B  v2.3.0.4555   e2191d3c0828be45
+ffx  pinned   amd_fidelityfx_upscaler_dx12.dll               57664272 B  v4.1.2.4555   aad4fccccb29084a
+ffx  pinned   amd_fidelityfx_denoiser_dx12.dll                8993552 B  v1.2.1.4555   4ca5182d5c8a8554
+ffx  pinned   amd_fidelityfx_framegeneration_dx12.dll        29679376 B  v4.0.2.4555   e6843252f58b0341
+ffx  pinned   amd_fidelityfx_radiancecache_dx12.dll            800528 B  v0.9.0.4555   c87394ebf928e681
+ffx payload: 5/5 resolved, 97176912 bytes, 5 match the pinned manifest
+[dx12] jar      : redstonerender-1.6.jar -> redstonerender-1.6-ourDLL.jar
+mixins in config: 32
+jar packaged: 3033083 bytes  sha256=1102bc5e29c31275
+jar embedded dll: byte-identical to the selected DLL (sha256=02877688ed83ea3b); META-INF carries the AMD notice, licence, manifest, sums and the current LICENSE/NOTICE
+base jar embeds dx12_mc.dll sha256=f6c1b51e833c252c496ef8502548a591250b778d6d4b855266308cf85f006b3b (stale build): not shippable; publish redstonerender-1.6-ourDLL.jar only
+stage: mods\redstonerender-1.6-ourDLL.jar                        3033083 B  sha256=1102bc5e29c31275
+stage: dx12mod\dx12_mc.dll                                       3868160 B  sha256=02877688ed83ea3b
+stage: dx12mod\amd_fidelityfx_dx12.dll                             39184 B  sha256=e2191d3c0828be45
+stage: dx12mod\amd_fidelityfx_upscaler_dx12.dll                 57664272 B  sha256=aad4fccccb29084a
+stage: dx12mod\amd_fidelityfx_denoiser_dx12.dll                  8993552 B  sha256=4ca5182d5c8a8554
+stage: dx12mod\amd_fidelityfx_framegeneration_dx12.dll          29679376 B  sha256=e6843252f58b0341
+stage: dx12mod\amd_fidelityfx_radiancecache_dx12.dll              800528 B  sha256=c87394ebf928e681
+stage: dx12mod\AMD-FIDELITYFX-NOTICE.txt                            2480 B  sha256=b370bbad0fe3c643
+stage: dx12mod\LICENSE-FidelityFX-SDK.md                           66761 B  sha256=b8933184884f58f1
+stage: dx12mod\FIDELITYFX-MANIFEST.json                             3397 B  sha256=6be8cb05d5a6be2f
+stage: dx12mod\SHA256SUMS.txt                                        576 B  sha256=718c6ec6d22f6a89
+dx12mod: AMD notice, licence, manifest and SHA256SUMS staged (5/5 pinned DLLs)
+[dx12] fabric-api: already installed: C:\Users\ShibbityShwab\AppData\Roaming\PrismLauncher\instances\DX12-26.4\.minecraft\mods\fabric-api-0.169.2+26.4.jar
+[dx12] fabric-api: C:\Users\ShibbityShwab\AppData\Roaming\PrismLauncher\instances\DX12-26.4\.minecraft\mods\fabric-api-0.169.2+26.4.jar
+[dx12] install: committing 11 file(s) (11 replace, 0 remove) from C:\Users\ShibbityShwab\AppData\Roaming\PrismLauncher\instances\DX12-26.4\.minecraft\.dx12-install\staging
+installed: mods\redstonerender-1.6-ourDLL.jar (3033083 bytes, sha256=1102bc5e29c31275)
+installed: dx12mod\dx12_mc.dll (3868160 bytes, sha256=02877688ed83ea3b)
+installed: dx12mod\amd_fidelityfx_dx12.dll (39184 bytes, sha256=e2191d3c0828be45)
+installed: dx12mod\amd_fidelityfx_upscaler_dx12.dll (57664272 bytes, sha256=aad4fccccb29084a)
+installed: dx12mod\amd_fidelityfx_denoiser_dx12.dll (8993552 bytes, sha256=4ca5182d5c8a8554)
+installed: dx12mod\amd_fidelityfx_framegeneration_dx12.dll (29679376 bytes, sha256=e6843252f58b0341)
+installed: dx12mod\amd_fidelityfx_radiancecache_dx12.dll (800528 bytes, sha256=c87394ebf928e681)
+installed: dx12mod\AMD-FIDELITYFX-NOTICE.txt (2480 bytes, sha256=b370bbad0fe3c643)
+installed: dx12mod\LICENSE-FidelityFX-SDK.md (66761 bytes, sha256=b8933184884f58f1)
+installed: dx12mod\FIDELITYFX-MANIFEST.json (3397 bytes, sha256=6be8cb05d5a6be2f)
+installed: dx12mod\SHA256SUMS.txt (576 bytes, sha256=718c6ec6d22f6a89)
+install: verified 11 file(s) against the staged payload; 11 replaced, 0 removed
+[dx12] packaged and installed; -NoLaunch given

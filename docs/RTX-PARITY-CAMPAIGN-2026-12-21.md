@@ -258,3 +258,20 @@ exit; the file has been re-aligned after this launch.
   **60.7 fps**, masks **1.0000/1.0000**, capture yes; FG 1206 rendered / 2135 presented,
   uplift 1.77×, prepareOk 1206/1206, guard released, HUD failures 0; clouds retained
   true/128, `resourcePacks:[]`, configs aligned; driver-restored timeout/config verified.
+
+## Round 9 addendum (goal round 8 continuation)
+
+- **Deterministic deploy repack fixed** (`scripts/deploy-dx12-26.4.ps1`): created zip entries
+  use a fixed timestamp and both FidelityFX manifests use the DLL's `LastWriteTimeUtc`
+  provenance stamp instead of wall clock. Two consecutive `-SkipBuild -NoLaunch` deploys now
+  produce **byte-identical** jars: 3,033,083 bytes, 179 entries, SHA-256 `1102bc5e…` both;
+  staged/installed manifest hash `6be8cb05…` both. This removes the per-launch `jarSha256`
+  drift that failed r8 `comparability.build`; r8 itself remains FAIL/not retroactively
+  changed. Evidence `docs/DEPLOY-DETERMINISM-20261221.md` +
+  `docs/evidence/deploy-determinism-20261221/`.
+- **NRC fps window corrected for future runs:** harness aborts fps/GPU-timing window at a
+  fixed 8 s; planner/driver changed from `-FpsFrames 900` (timed out at 641/763/780 frames on
+  r8) to `-FpsFrames 480`, which fits 8 s at ≥60 fps rendered while leaving the 4000-frame
+  warm-up unchanged. Protocol/scenario docs updated.
+- **Tests:** new `eval/tests/test_deploy_reproducibility.py`; NRC 39 + deploy 1 = 40 targeted
+  pass; full eval suite **120 tests, 1 skipped, PASS**. No Java/Rust renderer/default change.

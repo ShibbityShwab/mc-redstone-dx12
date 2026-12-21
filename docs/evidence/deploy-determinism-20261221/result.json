@@ -1,0 +1,13 @@
+{
+  "schema": "redstone.deploy-determinism/1",
+  "jar1_sha256": "1102bc5e29c312758af8eecff60653e4c310bb8b82b946c1efaf988e0c9a3ca8",
+  "jar2_sha256": "1102bc5e29c312758af8eecff60653e4c310bb8b82b946c1efaf988e0c9a3ca8",
+  "bytes": 3033083,
+  "bytes_equal": true,
+  "entries": 179,
+  "manifest_generatedAtUtc": "2026-12-21T15:08:51Z",
+  "fixes": [
+    "created zip entries use fixed LastWriteTime 2026-12-21T00:00:00Z",
+    "FidelityFX manifests use DLL LastWriteTimeUtc provenance stamp instead of wall clock"
+  ]
+}

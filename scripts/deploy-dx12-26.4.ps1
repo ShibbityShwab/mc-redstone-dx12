@@ -112,6 +112,9 @@ if (-not (Test-Path -LiteralPath $DllPath)) {
 }
 $ourDll = (Resolve-Path -LiteralPath $DllPath).Path
 $ourDllFile = Get-Item -LiteralPath $ourDll
+# Reproducible provenance timestamp: repackaging the same DLL must produce the same manifests
+# (and therefore the same jar hash) across bench launches.
+$provenanceStamp = $ourDllFile.LastWriteTimeUtc.ToString('yyyy-MM-ddTHH:mm:ssZ')
 $ourDllSha = (Get-FileHash -LiteralPath $ourDll -Algorithm SHA256).Hash.ToLowerInvariant()
 $encNoBom = New-Object System.Text.UTF8Encoding($false)
 
@@ -260,7 +263,7 @@ if ($StageBundle) {
             sdkVersion     = [string]$ffxManifest.sdkVersion
             signer         = [string]$ffxManifest.signer
             payloadKind    = 'bundled-signed-amd-dlls'
-            generatedAtUtc = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+            generatedAtUtc = $provenanceStamp
             totalBytes     = $stagedBytes
             files          = @($ffxManifest.files | ForEach-Object {
                     [ordered]@{ target = $_.target; sdkName = $_.sdkName; version = $_.version; bytes = [int64]$_.bytes; sha256 = $_.sha256; role = $_.role }
@@ -357,7 +360,7 @@ $ffxInstallManifestJson = ([ordered]@{
         schema         = [string]$ffxManifest.schema
         sdk            = [string]$ffxManifest.sdk
         sdkVersion     = [string]$ffxManifest.sdkVersion
-        generatedAtUtc = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+        generatedAtUtc = $provenanceStamp
         product        = 'Redstone Render'
         dx12McDll      = [ordered]@{ file = 'dx12_mc.dll'; bytes = [int64]$ourDllFile.Length; sha256 = $ourDllSha; source = $DllSourceResolved }
         files          = @($ffxPayload | ForEach-Object {
@@ -409,6 +412,10 @@ Write-Dx12Step ("jar      : " + $baseJar.Name + " -> " + (Split-Path $outJar -Le
 # Package: update fabric.mod.json, replace dx12_mc.dll
 # ---------------------------------------------------------------------------
 Add-Type -AssemblyName System.IO.Compression.FileSystem
+# Deterministic repack stamp: newly created entries otherwise get the wall-clock time, so
+# every bench launch produces a different jar file hash for identical code (breaking
+# deadband/build comparability). Existing copied entries keep their base-jar timestamps.
+$jarEntryStamp = [DateTimeOffset]::new(2026, 12, 21, 0, 0, 0, [TimeSpan]::Zero)
 Copy-Item -LiteralPath $baseJar.FullName -Destination $outJar -Force
 $zip = [System.IO.Compression.ZipFile]::Open($outJar, 'Update')
 try {
@@ -419,7 +426,8 @@ try {
     $obj.depends.minecraft = '>=26.4'
     $newJson = $obj | ConvertTo-Json -Depth 12
     $null = $newJson | ConvertFrom-Json
-    $ne = $zip.CreateEntry('fabric.mod.json'); $sw = New-Object System.IO.StreamWriter($ne.Open()); $sw.Write($newJson); $sw.Close()
+    $ne = $zip.CreateEntry('fabric.mod.json'); $ne.LastWriteTime = $jarEntryStamp
+    $sw = New-Object System.IO.StreamWriter($ne.Open()); $sw.Write($newJson); $sw.Close()
 
     # All 33 mixins were audited against the 26.4 client jar (methods, fields, descriptors,
     # injection handler arity), so none are stripped here.
@@ -433,7 +441,8 @@ try {
     # Replace every embedded dx12_mc.dll (the Gradle resource is stale) with the
     # selected build, so the shipped jar/DLL pair is one artifact.
     foreach ($old in @($zip.Entries | Where-Object { $_.FullName -eq 'dx12_mc.dll' })) { $old.Delete() }
-    $ne2 = $zip.CreateEntry('dx12_mc.dll'); $fs = $ne2.Open()
+    $ne2 = $zip.CreateEntry('dx12_mc.dll'); $ne2.LastWriteTime = $jarEntryStamp
+    $fs = $ne2.Open()
     $b = [System.IO.File]::ReadAllBytes($ourDll); $fs.Write($b, 0, $b.Length); $fs.Close()
 
     # AMD notice/licence/manifest travel inside the jar; the AMD binaries never do.
@@ -445,7 +454,7 @@ try {
     }
     foreach ($metaName in $metaText.Keys) {
         foreach ($old in @($zip.Entries | Where-Object { $_.FullName -eq $metaName })) { $old.Delete() }
-        $metaEntry = $zip.CreateEntry($metaName)
+        $metaEntry = $zip.CreateEntry($metaName); $metaEntry.LastWriteTime = $jarEntryStamp
         $metaStream = $metaEntry.Open()
         $metaBytes = $encNoBom.GetBytes([string]$metaText[$metaName])
         $metaStream.Write($metaBytes, 0, $metaBytes.Length)
@@ -459,7 +468,7 @@ try {
             @{ Entry = 'META-INF/LICENSE'; Path = (Join-Path $repo 'LICENSE') },
             @{ Entry = 'META-INF/NOTICE'; Path = (Join-Path $repo 'NOTICE') })) {
         foreach ($old in @($zip.Entries | Where-Object { $_.FullName -eq $doc.Entry })) { $old.Delete() }
-        $docEntry = $zip.CreateEntry($doc.Entry)
+        $docEntry = $zip.CreateEntry($doc.Entry); $docEntry.LastWriteTime = $jarEntryStamp
         $docStream = $docEntry.Open()
         $docBytes = [System.IO.File]::ReadAllBytes($doc.Path)
         $docStream.Write($docBytes, 0, $docBytes.Length)
