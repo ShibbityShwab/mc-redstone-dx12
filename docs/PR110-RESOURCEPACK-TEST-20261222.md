@@ -281,3 +281,21 @@ updated summary.
   `bannerstability-bannerfix3-foundry-colored.png`,
   `bannerstability-clean3-foundry.jsonl`, updated summary. Next direction: native shadow-ray
   bias/self-proxy fix or broader proxy policy, not banner-only Java filter.
+
+### 12. Broader block-entity proxy opt-in fix verified (round 32)
+
+- `PathTraceEntityCapture` now skips **all** kind-3 block-entity proxy capture by default;
+  `DX12_PT_BLOCK_ENTITY_PROXIES=1` is diagnostic rollback. Entity/particle/held-item
+  proxies remain on. Java build **BUILD SUCCESSFUL**, **197 tests** (new
+  `blockEntityProxiesAreOptInToAvoidBannerSelfShadowing`); deployed jar **3,033,353 B**
+  SHA prefix `9f97ad9072f150a3`.
+- `nobeproxy-foundry` (fresh reset Foundry5): all5 warnings[], banners **colored**, log
+  `blockEntities=0`. `clean4-20261223` (fresh reset full29 no-pack): **29/29 captures OK,
+  29/29 warnings[]**, Foundry/Vista banners **colored**, Horde pure sky; particles still
+  proxied up to64. clean4 vs pack `pr110v3`: MAE mean6.03/min0.61/max17.04, mean luma
+  109.75→109.96; moving timing remains. Detail in `docs/BANNER-PROXY-OPTIN-FIX-20261222.md`.
+- Trade-off: kind-3 block-entity proxies (chests/signs/etc) removed from path-trace TLAS
+  all-ray approximation; hybrid raster still renders real block entities. Native shadow-ray
+  self-hit fix remains preferable long-term; this policy is measured/reversible. Evidence
+  `clean4-proxyoff-*.jsonl` six, colored be-pan/Vista PNGs, updated summary. Baseline
+  recapture is now unblocked (must still verify all banners colored in the baseline pass).

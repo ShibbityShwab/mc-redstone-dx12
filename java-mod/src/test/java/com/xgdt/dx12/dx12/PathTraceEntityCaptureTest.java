@@ -318,4 +318,11 @@ final class PathTraceEntityCaptureTest {
         }
         assertFalse(declaredOnSubclass, "fixture must inherit the field from its superclass");
     }
+
+    @Test
+    void blockEntityProxiesAreOptInToAvoidBannerSelfShadowing() {
+        boolean optIn = "1".equals(System.getenv("DX12_PT_BLOCK_ENTITY_PROXIES"));
+        assertEquals(optIn, PathTraceEntityCapture.blockEntityProxiesEnabled(),
+            "block-entity proxy AABBs self-shadow banners; default off, env opt-in for diagnostics");
+    }
 }

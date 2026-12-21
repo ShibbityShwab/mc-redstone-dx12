@@ -4,6 +4,12 @@ Status: **candidate prepared and self-validated; not promoted.** Original v1 bas
 `eval/showcase_gate.py` defaults, and the round-18 drifted-world candidate are unchanged;
 owner approval is required to promote this clean-template candidate.
 
+**Superseded (round 32):** this candidate's no-pack frames include black-banner Foundry/Vista
+states; use `docs/SHOWCASE-BASELINE-PROXYFIX-CANDIDATE-20261222.md` and
+`docs/evidence/showcase-baseline-proxyfix-20261222-candidate/` (clean4, proxy opt-in fix,
+29/29 warnings[], banners colored, gate PASS) instead. This directory remains historical
+evidence of the banner defect.
+
 Candidate directory: `docs/evidence/showcase-baseline-clean-20261222-candidate/`
 
 ## World reset

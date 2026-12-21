@@ -122,6 +122,8 @@ final class PathTraceEntityCapture {
     private static final Object HELD_OFFHAND_KEY = new Object();
     private static final MotionHistory MOTION = new MotionHistory();
     private static final boolean PROXIES_OFF = "0".equals(System.getenv("DX12_PT_PROXIES"));
+    private static final boolean BLOCK_ENTITY_PROXIES =
+        "1".equals(System.getenv("DX12_PT_BLOCK_ENTITY_PROXIES"));
     private static boolean offLogged;
     private static int lastCount;
     private static long tick;
@@ -285,6 +287,9 @@ final class PathTraceEntityCapture {
      */
     private static int captureBlockEntities(ClientLevel level, float cameraX, float cameraY,
             float cameraZ, int startCount) {
+        if (!blockEntityProxiesEnabled()) {
+            return 0;
+        }
         int added = 0;
         try {
             int minChunkX = (int) Math.floor((cameraX - ENTITY_RADIUS_XZ) / CHUNK_SIZE);
@@ -376,6 +381,16 @@ final class PathTraceEntityCapture {
             }
         }
         return added;
+    }
+
+    /**
+     * Block-entity proxy boxes are opt-in after the banner self-shadow defect: their 1x1x1
+     * AABBs coincide with rendered block-entity cells and blacken standing/wall banners in RT
+     * shadows. Entity/particle/held-item proxies remain on; set DX12_PT_BLOCK_ENTITY_PROXIES=1
+     * to restore the block-entity boxes for diagnostics or an eventual native self-hit fix.
+     */
+    static boolean blockEntityProxiesEnabled() {
+        return BLOCK_ENTITY_PROXIES;
     }
 
     /**

@@ -538,5 +538,67 @@
       "result_single_runs": "bannerfix2 single be-pan and bannerfix3 full Foundry5 rendered banners colored, warnings[], log banner proxy excluded BannerBlockEntity",
       "result_full_pass": "clean3 fresh full29 with experiment jar: all29 captures OK/warnings[] and exclusion logged, but Foundry be-pan banners STILL black; clean3 vs pack pr110v3 MAE mean5.66/min0.65/max19.25; Foundry hero1.96, Horde0.84, Vista static0.65/0.73. Conclusion: excluding only BannerBlockEntity proxies is insufficient/unreliable; other proxy kinds or shadow bias/state cause blackness. DX12_PT_PROXIES=0 (all proxies off) remains the clean colored control (all5 warnings[]). Experiment not merged."
     }
+  },
+  "block_entity_proxy_optin_fix": {
+    "code": "PathTraceEntityCapture: block-entity kind-3 proxy capture now opt-in via DX12_PT_BLOCK_ENTITY_PROXIES=1 (default off); entity/particle/held-item proxies remain on. Banner proxy exclusion alone was insufficient; disabling all block-entity proxies colored banners in Foundry5 and full29 clean4.",
+    "artifact_jar": "3033353 bytes sha256 9f97ad9072f150a3 (deployed)",
+    "clean4_full29": {
+      "shots": 29,
+      "captures_ok": true,
+      "warnings": 0,
+      "world": "fresh reset FrozenAB2, no pack",
+      "blocks_proxies_log": "entities=0 blockEntities=0 heldItems=0 particles up to64",
+      "visual": "Foundry be-pan banners colored, Vista banners colored, Horde pure sky, all scenes no black-banner artifact",
+      "vs_pr110v3_mae_mean": 6.03,
+      "vs_pr110v3_mae_min": 0.61,
+      "vs_pr110v3_mae_max": 17.041,
+      "per_scene_mae_vs_pack": {
+        "atrium": [
+          1.39,
+          1.23,
+          8.76,
+          1.27,
+          3.28
+        ],
+        "forge": [
+          1.26,
+          3.1,
+          8.44,
+          9.92,
+          1.96
+        ],
+        "horde": [
+          0.61,
+          9.64,
+          15.12,
+          5.24,
+          10.97
+        ],
+        "foundry": [
+          0.99,
+          17.04,
+          7.71,
+          10.62,
+          9.93
+        ],
+        "cavern": [
+          0.89,
+          1.0,
+          0.64,
+          5.2,
+          13.29
+        ],
+        "vista": [
+          6.99,
+          0.74,
+          16.65,
+          0.9
+        ]
+      },
+      "luma_clean4": 109.75,
+      "luma_pack": 109.96
+    },
+    "scope": "Removes all block-entity flat AABB proxies from path-trace TLAS; keeps entity/particle/held proxies. Eliminates banner blackness; trade-off: block-entity proxy GI/reflection/shadow contribution (chests/signs etc) no longer present. Clean4 vs clean2 static heroes mostly low MAE (Atrium0.47-0.89, Foundry hero1.07, Horde0.85, Cavern0.46-0.94, Vista0.62/0.84) with moving/timing higher.",
+    "tests": "Java build SUCCESSFUL, 197 tests including blockEntityProxiesAreOptInToAvoidBannerSelfShadowing"
   }
 }
