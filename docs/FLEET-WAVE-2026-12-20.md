@@ -2265,6 +2265,44 @@ User asked to continue and swarm more after the round-120 limit. Three disjoint 
   trial; launch row **44.3 fps** (masks raw/resolved 1.0000/1.0000, capture ok), up from 39.2 in the
   earlier LOD-off trial and 31.7–33.2 with LOD on. Main pushed (`608df90`).
 
+### Phase 2 rounds 137–138 — swarm: NRC closed-gate cadence (opt-in), full-primary gain pass (rejected), entity mesh plan
+
+User asked to update the goal and continue swarming. Old goal exhausted120 rounds; Phase 1 was
+closed as complete and a new Phase 2 goal created (max256 rounds). Three workers ran:
+
+1. **NRC inference-cost slice (`533b032`)** — `record_frame` previously ran full-grid inference +
+   emit every frame regardless of correction gate. New `provider_pass_plan`: default cadence1
+   identical full pass whenever training queued, gate positive, hybrid/debug or reset. Only an
+   exactly-closed gate with no queued training/reset skips provider/emit/metric (with shipped
+   train_every1 this is effectively unchanged). `DX12_NRC_CLOSED_GATE_INFERENCE_CADENCE=N`
+   experiment: closed-gate normal-view frames run full inference every Nth frame; other training
+   frames request provider TRAINING-only and skip emit/metric; any positive gate/debug/reset
+   immediately restores full inference; stale prediction readback suppressed. ffx tests **165
+   pass**. Runtime forest FG0 LOD-off DLL `66a7c7db…`: cadence1 fps44.65 GPU18.72 path6.35
+   nrc10.25; cadence16 fps55.89 GPU14.65 path4.59 nrc8.22, anomalies0, masks1.0. Counters at
+   frame780: `provider=infer+train cadence=16 inferPass=657 trainPass=780 skippedInfer=123
+   skippedIdle=0`. Gate eventually positive (0.0064 at720) → by design full inference every frame;
+   only123/780 frames skipped, so most fps delta is run/clock noise; no default gain claimed.
+   Cadence stays opt-in; held-out/training convergence at cadence16 not established in short run
+   (diag n=0/1); needs longer convergence A/B. Docs `NRC-INFERENCE-COST-2026-12-21.md`, evidence
+   `docs/evidence/fleet-phase2-nrc-fp-ab-20261221.json`.
+2. **Full-primary gain-pass slice (`f75da2b`, REJECTED and reverted `1e27d12`)** — worker added a
+   once-per-frame8×8 gain target, gain logging, opt-in EMA and history validation hooks; tests
+   passed and116 DXC variants compiled. Runtime A/B at forest pose FG0 LOD-off DLL `66a7c7db…`:
+   new gain pass capture **corrupted/blown-out**, image diff vs old meanAbs11.77/255 p99 142
+   max255 50.9% pixels>2; fps33.46 vs old35.44, GPU frame26.33 vs23.85ms. **Rejected and reverted;
+   cannot merge as an improvement.** Full-primary restored to previous per-pixel behavior.
+3. **Real entity geometry plan** (`docs/REAL-ENTITY-GEOMETRY-PLAN-2026-12-21.md`, committed) —
+   read-only audit: 26.4 `ModelFeatureRenderer.prepareModel`/BlockModelFeatureRenderer.Submit/
+   ItemFeatureRenderer.Submit expose final posed cuboids/quads; recommended first slice P-021d
+   geometry-only rigid block-entity meshes (chests/bells/enchanting tables), 96-byte world-space
+   triangle records, merged dynamic BLAS, MESH hit tag0x4853454D barycentric shading, box fallback
+   on overflow; later slices textures/skinned entities/items/particles. No code yet.
+- New DLL `66a7c7db86e46eb03a5cdaa5f6a125195805971b604f3b622756007b300dc6e8` includes NRC slice;
+  jar rebuilt from phase2-swarm after revert. Live restored after validation as
+  `fleet-round59-live-phase2`: garden pose all-on incl rt_path_trace1/NRC-only auto/FG guard/
+  full-grid NRC/HDR/100%, LOD off playable profile. Main merge/push and launch row after relaunch.
+
 ## Goal round 17 — R-002 root cause fixed with dedicated RR-independent primary guide
 
 `guide-channel-fix` diagnosed round 16's sparse material guide:

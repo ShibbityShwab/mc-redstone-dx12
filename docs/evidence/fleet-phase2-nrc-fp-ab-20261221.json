@@ -1,0 +1,65 @@
+{
+  "dll": "66a7c7db86e46eb03a5cdaa5f6a125195805971b604f3b622756007b300dc6e8",
+  "jar": "built from phase2-swarm after revert of full-primary gain slice",
+  "scenario": "bench/scenarios/live-forest-profile.json forest pose, amd_fg0 LOD-off, max all-on, -GpuTiming",
+  "nrc_closed_gate_cadence": {
+    "cadence1": {
+      "fps": 44.654494,
+      "gpuFrameMeanMs": 18.722585,
+      "pathTraceMeanMs": 6.348684,
+      "nrcUpdateMeanMs": 10.25177,
+      "masks": [
+        "734=1.000",
+        "734=1.000"
+      ],
+      "anomalies": 0,
+      "warnings": []
+    },
+    "cadence16": {
+      "fps": 55.892863,
+      "gpuFrameMeanMs": 14.653971,
+      "pathTraceMeanMs": 4.594043,
+      "nrcUpdateMeanMs": 8.224956,
+      "masks": [
+        "745=1.000",
+        "745=1.000"
+      ],
+      "anomalies": 0,
+      "warnings": []
+    },
+    "counterObservation": "cadence16 frame780: inferPass657 trainPass780 skippedInfer123 skippedIdle0. Gate becomes positive (e.g.0.0064 at frame720), after which full inference runs every frame by design (fresh inference on any positive gate). Runtime fps difference 44.65->55.89 appeared but only123/780 frames skipped inference, so most of delta is GPU clock/load noise; no default-on win claimed. Cadence stays opt-in env; default closed-gate skip only triggers when gate exactly zero AND no training queued; with train_every1 default unchanged. Provider accepted train-only dispatches (trainPass counts) without errors, but held-out/training convergence at cadence16 was not established (diagnostic n=0/1 during short run); requires longer convergence A/B."
+  },
+  "full_primary_gain_pass": {
+    "new_once_per_frame": {
+      "fps": 33.46151,
+      "gpuFrameMeanMs": 26.325044,
+      "pathTraceMeanMs": 8.091418,
+      "nrcUpdateMeanMs": 8.583618,
+      "masks": [
+        "730=1.000",
+        "730=1.000"
+      ],
+      "anomalies": 0,
+      "warnings": []
+    },
+    "old_per_pixel": {
+      "fps": 35.443372,
+      "gpuFrameMeanMs": 23.846164,
+      "pathTraceMeanMs": 6.900228,
+      "nrcUpdateMeanMs": 7.700339,
+      "masks": [
+        "775=1.000",
+        "775=1.000"
+      ],
+      "anomalies": 0,
+      "warnings": []
+    },
+    "imageDiff": {
+      "meanAbs": 11.7722,
+      "p99": 142.0,
+      "max": 255,
+      "pixels_gt2_pct": 50.93
+    },
+    "verdict": "REJECTED and reverted: new gain-pass capture corrupted/blown-out vs old normal full-primary; slower 33.46 vs35.44fps and GPU frame26.33 vs23.85ms. Full-primary restored to pre-slice behavior. No runtime improvement from this slice."
+  }
+}
