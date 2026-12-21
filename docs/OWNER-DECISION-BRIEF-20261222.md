@@ -52,8 +52,11 @@ python eval/labpbr_pack_calibrate.py .eval/packs/RedstonePBR-1.1.0-pr.zip <out.z
   Atrium41.8/Forge43.7/Horde51.4/Foundry60.8/Cavern56.3/Vista62.4.
 - Full unmodified PR artifact is **not** clean/promotion-ready: renders pack clouds/horizon
   slabs and has1/32-alpha emission clipping issue; raw/full variants remain historical.
-- Open renderer work: respect cloud option so pack clouds need not be stripped; decode
-  PR1.1.0 porosity/SSS/height/AO fully and validate channels.
+- Open renderer work: respect cloud option so pack clouds need not be stripped; material
+  audit `docs/LABPBR-CHANNEL-DECODE-GAP-20261222.md` — roughness/F0/metal/emission/normal
+  relief consumed, but `_s.B` porosity is decoded-only (SSS>64 dropped), `_n.B` AO is
+  decoded-only, height/parallax `_n.A` undecoded. New shading terms + GPU A/B + raw channel
+  probe sweep still required.
 - Docs: `docs/PR110-RESOURCEPACK-TEST-20261222.md`,
   `docs/LABPBR-PACK-CALIBRATION-20261221.md`; evidence
   `docs/evidence/pr110-pack-test-20261222/` (canonical/pr110fix-full-* JSONLs, retry,

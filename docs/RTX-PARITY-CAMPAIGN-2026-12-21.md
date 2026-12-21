@@ -1136,3 +1136,17 @@ exit; the file has been re-aligned after this launch.
   **1.0000/0.9990**, capture yes; steady FG at t≈31.4 s: rendered1266/presented2248, uplift
   **1.78×**, prepareOk1266/1266, guard released, HUD failures0; vanilla startup atlas
   sprites1332 flags0 size2048. No code change; round41 gates remain valid.
+
+## Round 44 addendum — LabPBR channel decode audit (documentation only)
+
+- Added `docs/LABPBR-CHANNEL-DECODE-GAP-20261222.md` from code inspection of
+  `rt_path_trace.hlsl`: consumed `_s.R` smoothness→roughness, `_s.G` F0/metal,
+  `_s.A` emissive (t14 derived atlas preferred), `_n.RG` normal relief with reconstructed Z
+  and35% blend cap. **Unused gaps:** `LabPbrTexel.porosity` filled for B≤64/255
+  (`B*255/64`), SSS>64 dropped, and `.porosity`/`.ao` appear only in struct/init/assignment
+  — no shading term consumes them; `_n.B` AO decoded but unused; height/parallax `_n.A` not
+  decoded. Emission visually exercised via clean pack renders but no raw per-channel probe
+  sweep yet.
+- Parity Materials row and owner brief section2 updated with this candid material-
+  completeness status. No code, defaults, or GPU runs this round; live playable client
+  from round43 remains running, world/profile unchanged, round41 gates remain valid.
