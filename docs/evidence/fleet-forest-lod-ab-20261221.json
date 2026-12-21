@@ -1,0 +1,44 @@
+{
+  "scenario": "bench/scenarios/live-forest-profile.json user forest pose, max-quality all-on + -GpuTiming, DLL ea778169, separate launches",
+  "lod_enabled_1": {
+    "fps": 41.840579,
+    "gpuFrameMeanMs": 18.556862,
+    "nrc_updateMeanMs": 8.480176,
+    "path_traceMeanMs": 8.04521,
+    "world_rasterMeanMs": 0.300758,
+    "masks": [
+      "713=1.000",
+      "713=1.000"
+    ],
+    "effective_lod": {
+      "lod_enabled": "1",
+      "lod_distance": "1024",
+      "lod_quality": "2",
+      "lod_cache": "1",
+      "amd_fg": "1",
+      "rt_path_trace": "1",
+      "rt_nrc": "1"
+    }
+  },
+  "lod_enabled_0": {
+    "fps": 51.371206,
+    "gpuFrameMeanMs": 18.175599,
+    "nrc_updateMeanMs": 8.420756,
+    "path_traceMeanMs": 7.736234,
+    "world_rasterMeanMs": 0.299562,
+    "masks": [
+      "717=1.000",
+      "717=1.000"
+    ],
+    "effective_lod": {
+      "lod_enabled": "0",
+      "lod_distance": "256",
+      "lod_quality": "1",
+      "lod_cache": "1",
+      "amd_fg": "1",
+      "rt_path_trace": "1",
+      "rt_nrc": "1"
+    }
+  },
+  "conclusion": "Disabling LOD raises forest static profile fps 41.84->51.37 (+22.8%) with essentially unchanged app GPU frame 18.56->18.18ms; LOD cost is outside timed GPU pass (worker rebuild queue/CPU/memory), explaining much of long-session live slowdown. Garden launch with LOD off trial fleet-round57-live-perf-nolod 39.2fps vs 31.7-33.2 with LOD on (+18-24%). LOD is a quality feature; no default change committed - live trial only."
+}

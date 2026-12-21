@@ -2205,6 +2205,17 @@ default `nrc_res_div=1` is kept; no quality tradeoff adopted. Evidence
 after the A/B. Remaining performance work needs the NRC-only path-signal fast mode or engine-level
 scheduling/FG contention analysis, not a resolution downgrade.
 
+### Round 104 — LOD identified as hidden live fps bottleneck; LOD-off live trial
+
+User still reported ~15–18 fps on the optimized build; live stats showed rendered ~17–19 fps even with FG guard released while the forest bench reached ~42 fps. Live logs showed continuous LOD rebuild queues (hundreds queued, 400k+ samples, 5.7 GB JVM working set). Forest-pose A/B (DLL `ea778169…`, all-on + `-GpuTiming`, separate launches):
+
+- LOD enabled (1024/quality2): fps **41.84**, GPU frame mean18.56 ms, nrc8.48, path8.05, raster0.30.
+- LOD disabled (`lod_enabled=0`, distance256 quality1): fps **51.37 (+22.8%)**, GPU frame mean **18.18 ms** (unchanged), nrc8.42, path7.74, raster0.30.
+
+LOD cost is **outside the timed app GPU frame** — worker rebuild queue/CPU/memory pressure explains much of the long-session live slowdown. Garden launch with LOD off trial: **39.2 fps** vs31.7–33.2 with LOD on (+18–24%). Evidence `docs/evidence/fleet-forest-lod-ab-20261221.json`.
+
+**Live trial `fleet-round57-live-perf-nolod`:** max-quality all-on including rt_path_trace=1/FG guard/RR bypass/NRC full grid/HDR/100% render scale, but **LOD off**; garden row39.2 fps, masks raw/resolved1.0000/1.0000, config aligned to this trial. No default change committed; user to judge gameplay fps/visuals. Recommendation: keep LOD off for playable fps or tune LOD distance/cadence (worker rebuild overhead) before re-enabling max-quality.
+
 ## Goal round 17 — R-002 root cause fixed with dedicated RR-independent primary guide
 
 `guide-channel-fix` diagnosed round 16's sparse material guide:
