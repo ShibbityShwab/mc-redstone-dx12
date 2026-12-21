@@ -1,5 +1,5 @@
 {
-  "_comment": "Translation-motion follow-up for the guided-preview ghost fix: inside the saved quartz flatbox, strafe sideways or walk toward the flat wall, then stop at capture. All renderer settings come from launch overrides (no scenario profile) so effectiveConfig records the real setting. Use with amd_fg=0 for rendered-frame captures, or default amd_fg=1 with the FG interactive guard on.",
+  "_comment": "Translation-motion follow-up for the guided-preview ghost fix: inside the saved quartz flatbox, strafe sideways or walk toward the flat wall, then stop at capture. All renderer settings come from launch overrides (no scenario profile) so effectiveConfig records the real setting. Use with amd_fg=0 for rendered-frame captures, or default amd_fg=1 with the FG interactive guard on. Warm-up/SAMPLE/FPS phases all advance motion until capture, so per-frame steps are scaled to keep the camera centred on the wall at capture.",
   "pose": [
     2401.5,
     100.62,
@@ -23,7 +23,7 @@
       "settle": "built",
       "capture": true,
       "motion": {
-        "dxPerFrame": -0.1
+        "dxPerFrame": -0.015
       },
       "motionDuringCapture": false
     },
@@ -42,7 +42,7 @@
       "settle": "built",
       "capture": true,
       "motion": {
-        "dzPerFrame": 0.07
+        "dzPerFrame": 0.02
       },
       "motionDuringCapture": false
     },
@@ -61,7 +61,7 @@
       "settle": "built",
       "capture": true,
       "motion": {
-        "dxPerFrame": -0.08
+        "dxPerFrame": -0.015
       },
       "motionDuringCapture": true
     }

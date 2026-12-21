@@ -294,3 +294,42 @@ After this audit, the lead patched `renderer/crates/shaders/hlsl/rt_path_trace.h
   mitigation and the opt-in RR bypass remain in place. Next: rebuild, then flatbox A/B default /
   `DX12_PT_GUIDED_MODULATION=1` / `+DX12_PT_RR_ALLOW=1` with the corrected inputs and compare
   RR-on block-mean gain structure against the 0.061 (RR on) / 0.011 (RR off) baseline.
+
+### Runtime verification (lead, 15:37–15:45; new DLL `0885eb99…` + jar)
+
+The release DLL was rebuilt with both the opt-in RR bypass and the shader fixes and tested in the
+**relocated quartz room at x=2400.5, z=2399** (>=564 blocks from every gfx arena pose):
+
+- **Relocated room builds and default is clean:** `fleet-flatbox2400-default` (amd_fg=0 for
+  rendered frames, rt_path_trace=1 rt_denoise=1 rt_nrc=1 effectiveConfig verified): static yaw0,
+  yaw28, pitch18 and slow/fast motion captures clean; 42.9/41.1/38.1/39.5/26.1 fps, masks
+  raw/resolved 1.0000/0.9990, warnings[]. Evidence
+  `docs/evidence/flatbox2400-default-clean-20261221.png`.
+- **Opt-in raw guided modulation works and is clean:** env `DX12_PT_GUIDED_MODULATION=1` with no
+  allow flag: native diag `[rt-denoise] path-trace 4-signal RR bypassed …`; Java
+  `guided modulation opt-in: path signals=raw (path-trace RR bypassed; DX12_PT_RR_ALLOW=1
+  re-enables RR)`; flatbox-loaded 55.1/60.9 fps, masks1.0, wall clean with bounded diffuse tint.
+  Evidence `docs/evidence/flatbox2400-modraw-clean-20261221.png`.
+- **RR still ghosts with corrected inputs:** env `DX12_PT_GUIDED_MODULATION=1
+  DX12_PT_RR_ALLOW=1`: native log `[rt-denoise] path-trace 4-signal dispatch ok … frame=204
+  reset=0 guides=path-primary` (RR active); wall shows the large panel/moiré ghost again
+  (40.8/45.2 fps, masks1.0). Evidence
+  `docs/evidence/flatbox2400-modrrfix-ghost-20261221.png`. **The two shader input defects are
+  physically correct fixes but are NOT the ghost cause.** The default mitigation (modulation off)
+  and opt-in raw-signals path remain required; diagnosing the provider's learned denoise response
+  to our low-spp four-signal input is still open.
+- **Scripted translation/stop regression on default build:** `fleet-flatbox2400-strafe2-default`,
+  amd_fg=0, rt_path_trace=1 rt_denoise=1 rt_nrc=1 verified, no env:
+  - `flatbox-strafe-stop` (strafe left-to-right while moving, then stop at capture; cam
+    x2400.93 after 125 motion frames): **clean flat quartz wall**, 38.3 fps, masks1.0, no pose
+    warnings. Evidence `docs/evidence/flatbox2400-strafe-stop-clean-20261221.png`.
+  - `flatbox-forward-stop` (forward then stop; cam z2399.64): 34.7 fps, masks1.0, capture ok.
+  - `flatbox-strafe-moving` (capture during strafe; cam x2401.10): **clean wall while moving**,
+    40.3 fps, masks1.0. Evidence `docs/evidence/flatbox2400-strafe-moving-clean-20261221.png`.
+  - Motion in bench advances through WARMUP/SAMPLE/FPS until capture, so per-frame steps were
+    scaled down (dx -0.015, dz +0.02) after the first attempt moved the camera past the wall edge;
+    rows confirm camera positions inside the room and warnings[].
+- **Live:** `fleet-round51-live` relaunched on final DLL `0885eb99e8ab1e3e733bb06a668b8eef5c3b15c8db7a5bcc6cf35a844e7ca601`
+  + new jar, garden pose, max-quality all-on incl. rt_path_trace=1 / amd_fg=1 + guard / RR / NRC,
+  **29.9 fps**, masks raw/resolved **1.0000/1.0000**, capture ok; config aligned all-on; client left
+  running. Java167 tests; ffx159; rt223; shaders green; DXC guided variants green.

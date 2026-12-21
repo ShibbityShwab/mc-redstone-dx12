@@ -562,6 +562,17 @@ rt_path_trace1 rt_denoise1 rt_nrc1 clean wall 41.8/47.7fps masks1.0. Live fleet-
 incl rt_path_trace1 new jar DLL47cb41a3 garden 30.0fps masks raw/resolved1.0/1.0 capture, config
 aligned all-on, client running. Separate latent hang fixed 5cada08 material section hash grows
 dynamically (4100-section regression; rt223); user's stop was internet loss. Goal active.
+**Round 65 — RR contract fixes built; scripted motion regression clean:** release DLL
+`0885eb99e8ab1e3e733bb06a668b8eef5c3b15c8db7a5bcc6cf35a844e7ca601` + jar includes miss-distance
+65504 sentinel, bounce-0 diffuse 1/(1-pSpec), raw-guided opt-in bypass (5846ebd). Relocated quartz
+room at x2400 built; fleet-flatbox2400-default clean 42.9/41.1/38.1/39.5/26.1fps masks1.0/0.999.
+Opt-in raw modulation clean 55.1/60.9fps masks1.0 with native bypass diag; opt-in + RR allow logs
+4-signal dispatch ok and ghost returns 40.8/45.2fps → shader input fixes not ghost cure, default
+off/raw bypass retained. Translation regression fleet-flatbox2400-strafe2-default effectiveConfig
+amd_fg0 rt_path_trace1 rt_denoise1 rt_nrc1: strafe-stop clean wall 38.3fps masks1.0 cam x2400.93;
+forward-stop 34.7fps masks1.0; strafe-moving clean 40.3fps masks1.0 cam x2401.10; warnings[].
+Live restored fleet-round51-live new DLL+jar garden all-on incl rt_path_trace1 amd_fg1+guard RR NRC
+29.9fps masks raw/resolved1.0/1.0 capture, config aligned; client running. Goal active.
 Default-hybrid no-regression: after pinning LOD off in the bench shipped-profile, a focused
 direct smoke measured 103.9 fps (p50 9.44 ms, p99 12.64 ms, windowFocused=true, masks within ~1.5%).
 Automated factory smoke rows were marked `windowFocused=false` by the new telemetry and were

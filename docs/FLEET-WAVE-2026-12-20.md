@@ -2010,6 +2010,40 @@ unit coverage. The `block-entity-proxies` timeline leaf is closed; real skinned 
 remain outside the proxy slice. Factory unit rerun `RUN-20261221-151900-342c21`: only owner-gated
 ABI pins fail; gfx-scene safety and GPU-probe classification pass. Goal active.
 
+### Round 65 — RR input fixes built and runtime-tested; scripted strafe/stop clean on relocated flatbox
+
+- New release DLL **`0885eb99e8ab1e3e733bb06a668b8eef5c3b15c8db7a5bcc6cf35a844e7ca601`** + jar
+  (`5846ebd` source) built. Client was taken after 18 min without movement events; live relaunched
+  afterward.
+- **GPU validation of opt-in raw guided preview:** `DX12_PT_GUIDED_MODULATION=1` logs native
+  `[rt-denoise] path-trace 4-signal RR bypassed …` + Java `path signals=raw …`; flatbox-loaded
+  55.1/60.9 fps, masks1.0; quartz wall clean with bounded diffuse tint. Evidence
+  `docs/evidence/flatbox2400-modraw-clean-20261221.png`.
+- **GPU validation of RR input fixes:** `DX12_PT_GUIDED_MODULATION=1 DX12_PT_RR_ALLOW=1` logs
+  `path-trace 4-signal dispatch ok … frame=204 reset=0 guides=path-primary` (RR active); ghost
+  panels return (40.8/45.2 fps, masks1.0). Evidence
+  `docs/evidence/flatbox2400-modrrfix-ghost-20261221.png`. **Miss-distance sentinel + bounce-0
+  diffuse 1/(1-pSpec) weight are contract-correct fixes but do not cure the ghost.** Default
+  modulation stays off; opt-in raw-signals bypass is the clean path.
+- **Relocated quartz room at x=2400 built**; `fleet-flatbox2400-default` static/motion rows clean
+  (42.9/41.1/38.1/39.5/26.1 fps, masks1.0/0.999, warnings[]). Evidence
+  `docs/evidence/flatbox2400-default-clean-20261221.png`.
+- **Scripted translation/stop regression, default build, effectiveConfig verified**
+  (`fleet-flatbox2400-strafe2-default`, amd_fg=0 for rendered frames, path trace/RR/NRC on):
+  - strafe then stop at capture (cam x2400.93, 125 motion frames): **clean quartz wall**, 38.3 fps,
+    masks1.0, no warnings; `docs/evidence/flatbox2400-strafe-stop-clean-20261221.png`.
+  - forward then stop (cam z2399.64): 34.7 fps, masks1.0, capture ok.
+  - strafe during capture (cam x2401.10): **clean while moving**, 40.3 fps, masks1.0;
+    `docs/evidence/flatbox2400-strafe-moving-clean-20261221.png`.
+  - First strafe attempt used too-large per-frame steps and left the wall at the frame edge; rows
+    showed motion advances through WARMUP/SAMPLE/FPS until capture. Scaled dx -0.015 / dz +0.02;
+    final rows all confirm views inside the room with warnings[].
+- **Live `fleet-round51-live`:** garden pose, max-quality all-on incl. rt_path_trace=1, amd_fg=1 +
+  guard, RR, NRC, shadows/reflections/sky/lights, HDR, LOD, 100%; new DLL `0885eb99…` + new jar;
+  **29.9 fps**, masks raw/resolved **1.0000/1.0000**, capture ok; config aligned all-on; client
+  left running. Motion-overlay mitigation now has static + moving + stop flatbox evidence and a
+  clean live capture; final user confirmation still welcome.
+
 ## Goal round 17 — R-002 root cause fixed with dedicated RR-independent primary guide
 
 `guide-channel-fix` diagnosed round 16's sparse material guide:
