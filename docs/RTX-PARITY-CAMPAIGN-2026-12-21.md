@@ -460,6 +460,12 @@ exit; the file has been re-aligned after this launch.
   report, summary). Pack candidate only, not promoted; defaults unchanged. Test pack removed,
   options restored resourcePacks[]; GPU runs/docs only this round (gates remain round15
   unit/smoke pass on code `5ae536f`).
+- **Round-16 live hand-back (docs commit `edbbef1`):** tracked client **PID 5340** (owned 48)
+  is live in-world at live-forest max-quality all-on on DLL `02877688…`: launch row **63.3 fps**
+  (recovered after sustained load), masks raw/resolved **0.9310/0.9200**, capture yes; steady
+  FG at t≈32.0 s: rendered1145/presented2008, uplift **1.75×**, prepareOk1145/1145, guard
+  released, HUD failures0. Relocated test pack removed, `resourcePacks:[]`, clouds true/128,
+  configs aligned; vanilla startup atlas sprites1332 flags0 size2048.
 - **Round-12 live hand-back (docs commit `dbc73da`):** tracked client **PID 11236** (owned 48)
   is live in-world at live-forest max-quality all-on on DLL `02877688…`: launch row **48.6 fps**
   (lower than earlier 60–65 fps rows after sustained pack/showcase load), masks
