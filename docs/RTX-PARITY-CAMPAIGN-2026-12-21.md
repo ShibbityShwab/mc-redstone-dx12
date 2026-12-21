@@ -577,6 +577,32 @@ exit; the file has been re-aligned after this launch.
   prepareOk1138/1138, guard released, HUD failures0; vanilla startup atlas sprites1332 flags0
   size2048.
 
+## Round 22 addendum (goal round 21 continuation)
+
+- **Pack calibration helper fixed and made canonical-pack reproducible (code `7fc85e4`).**
+  `_s.png` alpha calibration now accepts only specular sidecars under `textures/block/` or
+  `textures/labpbr/`, so `assets/minecraft/textures/particle/sga_s.png` is copied
+  byte-identical (old helper counted1323 specular PNGs and 8 sentinel255 from that particle;
+  corrected PR1.1.0 full stats: specularPngs1322, sentinel255Preserved0, 58,118 non-sentinel
+  alpha texels changed at1/32). Added `--minimal` option: keeps only block textures,
+  relocated labpbr sidecars, `redstone_pbr/`, `pack.png`, and pack.mcmeta without atlas
+  filter. Command
+  `python eval/labpbr_pack_calibrate.py <PR1.1.0-zip> <out.zip> --factor 0.03125 --relocate-sidecars --minimal --json`
+  reproduces the archived canonical minimal pack payload/meta exactly: entries original
+  14,433 / kept 4,075 / skipped 10,358, relocatedSidecars2,644, specularPngs1,322,
+  nonSentinelAlphaChanged58,118, alphaZeroPreserved493,818; generated zip 3,396,090 B sha256
+  `45bd6dce81b669ba…` (payload/meta byte-identical to archived manual minimal pack, container
+  metadata differs). Tests: new `test_particle_suffix_is_not_treated_as_a_specular_sidecar`
+  and `test_minimal_strips_bundled_assets_and_filter_but_keeps_pbr_payload`; pack-helper
+  **6 tests PASS**; full eval suite **126 tests, 1 skipped, PASS**; factory unit
+  `RUN-20261222-015057-61bcc8` **PASS**, 23 steps on `7fc85e4`. No Java/native/DLL change;
+  round15 smoke remains valid for renderer/jar `5ae536f`.
+- **Round-22 live hand-back:** tracked live client **PID 17532** (owned48) is in-world at
+  live-forest max-quality all-on on DLL `02877688…`: launch row **52.1 fps**, masks
+  **1.0000/1.0000**, capture yes; steady FG at t≈36.5 s: rendered1216/presented2163, uplift
+  **1.78×**, prepareOk1216/1216, guard released, HUD failures0. `resourcePacks:[]`, clouds
+  true/128, configs aligned; vanilla startup atlas sprites1332 flags0 size2048.
+
 ## Round 16 addendum (goal round 15 continuation)
 
 - **Full 29-shot relocated calibrated-pack showcase completed → viable owner-review
