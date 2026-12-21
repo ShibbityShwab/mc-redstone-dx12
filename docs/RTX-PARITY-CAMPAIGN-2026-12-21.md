@@ -1112,3 +1112,27 @@ exit; the file has been re-aligned after this launch.
   t≈31.4 s: rendered1190/presented2097, uplift **1.76×**, prepareOk1190/1190, guard
   released, HUD failures0; vanilla startup atlas sprites1332 flags0 size2048. No code
   change this round; round41 gates remain valid.
+
+## Round 43 addendum — canonical noenv-v3 pack full29 clean on final hardened main
+
+- Canonical `RedstonePBR-1.1.0-em1_32-relocated-noenv-v3.zip` on final hardened main
+  (jar58698790, fresh reset FrozenAB2, full serial showcase `pr110final-20261223-*`):
+  **all29 captures OK, all29 warnings[]** — no Horde settle warning this run; proxies log
+  `entities=0 blockEntities=0 heldItems=0 particles=64 boxes=64`.
+- Pair vs `clean4` no-pack control: MAE mean**5.17**/min0.59/max22.40 (max moving Vista
+  pan timing); per scene Atrium1.13/0.59/6.05/1.37/2.21; Forge1.19/2.88/5.13/9.77/1.71;
+  Horde0.69/11.78/13.60/5.42/3.31; Foundry1.11/2.37/9.84/4.33/7.74; Cavern0.87/1.05/0.73/
+  9.44/14.71; Vista7.07/0.68/22.40/0.78. Static heroes ≤1.19 except Vista avenue moving.
+  Mean luma109.75→110.00; p99220.52→220.52; all≥245 mean **0.0082→0.0082%** (pack max
+  shot0.1274%); dark<8 .3034→.2847%. One-pass fps Atrium41.8/Forge43.7/Horde51.4/
+  Foundry60.8/Cavern56.3/Vista62.4. Banners colored/no pack clouds; strongest canonical
+  pack evidence to date, owner channel approval still pending.
+- Evidence `pr110final-full-*.jsonl` six under PR evidence folder, updated summary,
+  PR110 doc section14, parity Materials row, owner brief section2 refreshed.
+- **Round-43 live hand-back:** test pack removed, options restored, world reset from
+  template (hash OK), `resourcePacks:[]`, clouds true/128, configs aligned. Tracked live
+  client **PID 6672** (owned48) is in-world at live-forest max-quality all-on on DLL
+  `02877688…` with jar58698790: launch row **56.5 fps**, masks raw/resolved
+  **1.0000/0.9990**, capture yes; steady FG at t≈31.4 s: rendered1266/presented2248, uplift
+  **1.78×**, prepareOk1266/1266, guard released, HUD failures0; vanilla startup atlas
+  sprites1332 flags0 size2048. No code change; round41 gates remain valid.
