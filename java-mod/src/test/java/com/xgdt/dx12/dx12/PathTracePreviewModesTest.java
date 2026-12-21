@@ -331,4 +331,32 @@ final class PathTracePreviewModesTest {
         assertTrue(source.contains("preview mode=MATERIAL_DEBUG env="));
         assertTrue(source.contains("[rt-path-trace] Stage-B guided preview first dispatch ok: "));
     }
+
+    @Test
+    void guidedModulationAndAdditiveSpecularAreOptInAfterFlatboxGhosting() throws IOException {
+        // Flat-colour lab: RR-denoised path signals added as guided diffuse/ambient/specular
+        // modulation ghosted over flat walls/tents. Default is now a passthrough composite;
+        // the experimental modulation is restored only with DX12_PT_GUIDED_MODULATION=1.
+        assertFalse(Dx12PathTracePass.GUIDED_MODULATION);
+        assertEquals("#define PT_GUIDED_MODULATION 0\n",
+            Dx12PathTracePass.guidedModulationDefine());
+        assertEquals(0.0f, Dx12PathTracePass.GUIDED_SPECULAR_SCALE, 0.0f);
+        assertEquals(0.20f, Dx12PathTracePass.guidedSpecularScale("0.20"), 1e-6f);
+        assertEquals(2.0f, Dx12PathTracePass.guidedSpecularScale("99"), 0.0f);
+        assertEquals(0.0f, Dx12PathTracePass.guidedSpecularScale("-1"), 0.0f);
+        assertEquals(0.0f, Dx12PathTracePass.guidedSpecularScale("not-a-number"), 0.0f);
+        String source = norm(shader(source(), "COMPOSITE_PS"));
+        int modulation = source.indexOf("#if PT_GUIDED_MODULATION");
+        assertTrue(modulation >= 0);
+        int elseAt = source.indexOf("#else", modulation);
+        int endIf = source.indexOf("#endif", elseAt);
+        assertTrue(elseAt > modulation && endIf > elseAt);
+        int passthrough = source.indexOf("float3 outColor = sceneLinear;");
+        assertTrue(passthrough > elseAt && passthrough < endIf);
+        // The emission add stays outside the switch, so emissive surfaces still show by default.
+        int specularAdd = source.indexOf("outColor += clamp(specColor, 0.0, 2.0) * (specTone * PT_SPECULAR_SCALE);");
+        int emissionAdd = source.indexOf("outColor += AcesFitted(");
+        assertTrue(specularAdd >= 0 && specularAdd < endIf);
+        assertTrue(emissionAdd > endIf, "emission add must stay outside the guided switch");
+    }
 }

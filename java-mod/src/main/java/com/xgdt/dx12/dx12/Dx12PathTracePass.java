@@ -98,6 +98,22 @@ final class Dx12PathTracePass {
     static final String FULL_PRIMARY_TONEMAP_ENV = "DX12_PT_FULL_PRIMARY_TONEMAP";
     /** Full-primary 3x3 guide-edge-aware denoise strength in [0, 1] (default 1.0 = on). */
     static final String FULL_PRIMARY_DENOISE_ENV = "DX12_PT_FULL_PRIMARY_DENOISE";
+    /**
+     * Guided-preview additive specular weight (default 0.0 = off). The RR-denoised path
+     * specular bucket was added on top of the raster carrier at 0.20; on flat walls/tents the
+     * RR history reprojected that additive environment layer into large lagging ghost masks
+     * (flat-colour lab 2026-12-21). Default-off keeps the guided diffuse tint / ambient fill
+     * and leaves real specular to the opt-in full-primary preview; set to e.g. 0.20 to opt in.
+     */
+    static final String GUIDED_SPECULAR_ENV = "DX12_PT_GUIDED_SPECULAR";
+    /**
+     * Guided-preview modulation switch (default 0 = off). With modulation off the guided
+     * composite returns the raster carrier unchanged (plus optional additive emission); the
+     * path tracer, RR denoise and NRC bridge still run, and full-primary remains opt-in via
+     * {@code DX12_PT_FULL_PRIMARY=1}. Set to 1 to restore the experimental diffuse tint /
+     * ambient fill / specular composite.
+     */
+    static final String GUIDED_MODULATION_ENV = "DX12_PT_GUIDED_MODULATION";
 
     static final float FULL_PRIMARY_AUTO_KEY_DEFAULT = 0.10f;
     static final float FULL_PRIMARY_DENOISE_DEFAULT = 1.0f;
@@ -144,6 +160,9 @@ final class Dx12PathTracePass {
         tonemapMode(System.getenv(FULL_PRIMARY_TONEMAP_ENV));
     static final float FULL_PRIMARY_DENOISE_STRENGTH =
         denoiseStrength(System.getenv(FULL_PRIMARY_DENOISE_ENV));
+    static final float GUIDED_SPECULAR_SCALE = guidedSpecularScale(
+        System.getenv(GUIDED_SPECULAR_ENV));
+    static final boolean GUIDED_MODULATION = flag(System.getenv(GUIDED_MODULATION_ENV));
 
     private static final String COMPOSITE_PS = """
         Texture2D<float4> SceneColor : register(t0);
@@ -304,6 +323,7 @@ final class Dx12PathTracePass {
             // a near-zero diffuse signal (for example water, whose albedo is 0) leaves the hybrid
             // base unchanged instead of darkening it.
             const float GAIN_ANCHOR = 0.95;
+#if PT_GUIDED_MODULATION
             float diffuseGain = clamp(0.66 + GAIN_ANCHOR * diffuseLum, 0.78, 1.55);
             float diffuseConfidence = smoothstep(0.004, 0.06, diffuseLum);
             diffuseGain = lerp(1.0, diffuseGain, diffuseConfidence);
@@ -328,6 +348,12 @@ final class Dx12PathTracePass {
             float specTone = specLum / (1.0 + specLum);
             float3 specColor = specular / max(specLum, 0.01);
             outColor += clamp(specColor, 0.0, 2.0) * (specTone * PT_SPECULAR_SCALE);
+#else
+            // Guided modulation is experimental and off by default: RR-denoised path signals
+            // produced a lagging additive environment/ghost mask over flat walls and tents.
+            // Keep the raster carrier untouched; emission below and NRC/full-primary still run.
+            float3 outColor = sceneLinear;
+#endif
 
 #if PT_EMISSION_AVAILABLE
             // Additive primary emission is scene-linear HDR, while outColor is the display-linear
@@ -342,7 +368,9 @@ final class Dx12PathTracePass {
             // separate TONEMAP_PS applies exposure + ACES fit + sRGB encode.
             return float4(lerp(sceneLinear, NonNeg(outColor), coverage), 1.0);
         }
-        """;
+        """.replace("static const float PT_SPECULAR_SCALE = 0.20;",
+            "static const float PT_SPECULAR_SCALE = "
+                + guidedSpecularLiteral(GUIDED_SPECULAR_SCALE) + ";");
 
     /**
      * Stage-C history variant: blends the previous stabilized preview with the current one using
@@ -1091,6 +1119,24 @@ final class Dx12PathTracePass {
         }
     }
 
+    /** Guided-preview additive specular weight: 0 (default) .. 2; invalid/negative -> 0. */
+    static float guidedSpecularScale(String value) {
+        if (value == null || value.isBlank()) {
+            return 0.0f;
+        }
+        try {
+            float parsed = Float.parseFloat(value.trim());
+            return Float.isFinite(parsed) && parsed >= 0.0f ? Math.min(parsed, 2.0f) : 0.0f;
+        } catch (NumberFormatException ignored) {
+            return 0.0f;
+        }
+    }
+
+    /** HLSL float literal for the compile-time guided specular constant. */
+    static String guidedSpecularLiteral(float scale) {
+        return String.format(Locale.ROOT, "%.6ff", scale);
+    }
+
     /**
      * {@code DX12_PT_FULL_PRIMARY_AUTO_EXPOSURE}: default ON for the opt-in full-primary preview.
      * Only explicit off values disable it; unset/blank and on values (or an unrecognised value)
@@ -1564,6 +1610,13 @@ final class Dx12PathTracePass {
             : "#define PT_F0_GUIDE_DEDICATED 0\n";
     }
 
+    /** Compile-time switch for the experimental guided-preview modulation (default off). */
+    static String guidedModulationDefine() {
+        return GUIDED_MODULATION
+            ? "#define PT_GUIDED_MODULATION 1\n"
+            : "#define PT_GUIDED_MODULATION 0\n";
+    }
+
     private long compositePipeline(int formatOrdinal, boolean withHistory, boolean dedicated,
                                    boolean emission, boolean f0Guide) {
         final int mode = PREVIEW_MODE;
@@ -1588,7 +1641,7 @@ final class Dx12PathTracePass {
                 source = COMPOSITE_PS;
             }
             final String shader = guideDefine(dedicated) + emissionDefine(emission)
-                + specularGuideDefine(f0Guide) + source;
+                + specularGuideDefine(f0Guide) + guidedModulationDefine() + source;
             // Full-primary quality options are compiled only into the full-primary pipeline;
             // guided/default and the debug views keep their exact source.
             final String pipelineShader = mode == MODE_FULL_PRIMARY
@@ -1619,7 +1672,7 @@ final class Dx12PathTracePass {
             ? FULL_PRIMARY_HISTORY_PS
             : COMPOSITE_HISTORY_PS;
         final String shader = guideDefine(dedicated) + emissionDefine(emission)
-            + specularGuideDefine(f0Guide) + source;
+            + specularGuideDefine(f0Guide) + guidedModulationDefine() + source;
         final String pipelineShader = mode == MODE_FULL_PRIMARY
             ? fullPrimaryDefine() + shader : shader;
         long handle = Dx12ShaderPackRenderer.createPipeline(

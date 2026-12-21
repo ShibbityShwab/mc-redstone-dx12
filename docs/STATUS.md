@@ -8,6 +8,27 @@ Last verified: 2026-12-20 (Asia/Bangkok) on `redstone-render`. The earlier W7 ca
 branch. Detailed dated evidence below from 2026-12-14 is historical except where superseded by the
 2026-12-20 section.
 
+**2026-12-21 flatbox ghost — raster path audit (correction to Round 47, no product change):** the
+committed flatbox evidence does **not** establish an "all RT off / plain raster" ghost. Every row of
+`bench/matrix-fleet-flatbox-{rasteronly,notrace,nofg,nohud,nonc,quartz}.jsonl` records
+`rt_shadows=1 rt_denoise=1 rt_path_trace=1 rt_nrc=1 rtx_lights=1 rtx_sky=1 rtx_reflections=1
+amd_fg=1 hud_native=1`; only `nolod` actually applied an override (`lod_enabled=0`), so LOD is the
+only excluded subsystem. The yaw0 captures of allon5/nolod/nonc/rasteronly/notrace/nofg differ by
+only 1.5–4.9/255 mean RGB (run noise), and the HUD is still visible in the "nohud" capture. The
+quartz-run log shows path trace + NRC path bridge + RR + 0.65 Stage-C history active during the
+ghost. The `terrain_*_improved_fog` raster path itself is clean: an offline probe through the real
+`Dx12ShaderCompiler`/rebind gives bindings `ChunkSection,Globals,Projection,TerrainUniform,Fog,
+TerrainVertexBuffer(t5),Sampler2(t6),SkySampler(t7),Sampler0(t8)` with matching static samplers
+`s6..s8`; Java's 9/10-entry tables, the native push order and the live log agree, with zero
+unresolved/missing-sampler lines. The improved-fog `SkySampler.Load` branch cannot execute on the
+6–7-block lab wall (`chunkVisibility` is exactly 1 inside 16 blocks and normal fog is 0).
+Leading remaining suspect (outside this unit's write scope): the path-trace Stage-B guided preview's
+additive specular bucket `outColor += clamp(specColor,0,2)*(specTone*PT_SPECULAR_SCALE)` (0.20) over
+the raster carrier, and/or the NRC path-bridge correction, both live in the quartz log. A real A/B
+with the RT stack verifiably off (`effectiveConfig` zeros + no active path/NRC lines) is required
+before any fix. Full generated HLSL/binding table, evidence lines, experiments and residual risk:
+[FLATBOX-GHOST-RASTER-AUDIT-2026-12-21.md](../renderer/docs/FLATBOX-GHOST-RASTER-AUDIT-2026-12-21.md).
+
 **2026-12-21 FG interactive-stability guard (mitigation, not live-verified):** owner-reported
 seconds-long white/cloudy overlay during camera movement/turning pointed provisionally at AMD
 Frame Generation after clean `amd_fg=0` motion captures. The code audit found no single
@@ -529,6 +550,18 @@ light buffer misbound/stale in Dx12ShaderPackRenderer, overlaying ghost map on f
 matches user's SSR/shadow/light look and tent colour tint. Next: audit terrain improved_fog
 sampler/uniform bindings and generated HLSL in flatbox. Live restored fleet-round47-live all-on
 FG guard garden DLL04c1483e 29.0fps masks.930/.914 capture, config aligned all-on. Goal active.
+**Round 48 — CORRECTION + real fix:** prior flatbox ablation flags were overridden by scenario
+profile (only lod_enabled applied); retract rounds45-47 raster/NRC/FG/HUD/path exclusions. Real
+verified effectiveConfig A/B: amd_fg=0 ghost persists (not FG; guard also engaged trans=.386 blocks
+during user movement), rt_nrc=0 ghost persists (not NRC), rt_path_trace=0 clean quartz wall,
+rt_denoise=0 (RR off, path on) almost clean. Ghost = path guided preview additive diffuse/ambient/
+specular modulation of RR-denoised signals, also lagging/reprojection under movement and coloured
+tent tint. Fix: DX12_PT_GUIDED_MODULATION default off (passthrough carrier + emission; full-primary
+unchanged); DX12_PT_GUIDED_SPECULAR default 0.0 opt-in. Java166 tests pass. Runtime fleet-flatbox-mod0
+rt_path_trace1 rt_denoise1 rt_nrc1 clean wall 41.8/47.7fps masks1.0. Live fleet-round50-live all-on
+incl rt_path_trace1 new jar DLL47cb41a3 garden 30.0fps masks raw/resolved1.0/1.0 capture, config
+aligned all-on, client running. Separate latent hang fixed 5cada08 material section hash grows
+dynamically (4100-section regression; rt223); user's stop was internet loss. Goal active.
 Default-hybrid no-regression: after pinning LOD off in the bench shipped-profile, a focused
 direct smoke measured 103.9 fps (p50 9.44 ms, p99 12.64 ms, windowFocused=true, masks within ~1.5%).
 Automated factory smoke rows were marked `windowFocused=false` by the new telemetry and were

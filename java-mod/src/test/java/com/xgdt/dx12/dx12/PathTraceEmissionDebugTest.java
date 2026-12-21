@@ -177,7 +177,7 @@ final class PathTraceEmissionDebugTest {
         // AVAILABLE define; the debug mode does not bypass it.
         assertTrue(source.contains(
             "final String shader = guideDefine(dedicated) + emissionDefine(emission)\n"
-                + "                + specularGuideDefine(f0Guide) + source;"));
+                + "                + specularGuideDefine(f0Guide) + guidedModulationDefine() + source;"));
     }
 
     @Test

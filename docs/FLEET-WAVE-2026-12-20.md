@@ -1891,6 +1891,72 @@ Extended flatbox A/B (same lab, new bench command path):
   `04c1483e…`, 29.0 fps, masks raw0.930/resolved0.914, capture ok; config aligned all-on, client
   running.
 
+### Round 48 — CORRECTION: flatbox ablations were overridden; real A/B pins ghost on guided path-preview RR signals; default guided modulation disabled
+
+**Correction to rounds 42–47:** the claimed `rt_nrc=0`, `rt_path_trace=0`, `amd_fg=0`,
+`hud_native=0`, `rt_denoise=0`, reflections-off and “plain raster only” flatbox controls were
+**not applied**. `flatbox-lab.json` / `flatbox-loaded.json` carried their own top-level all-on
+`profile`, which overrode the launch `-Overrides` for every key present there; only keys absent
+from the scenario profile (notably `lod_enabled`) took effect. The JSONL `effectiveConfig`
+confirmed all-on values for the “ablated” rows. The `terrain-shader-bind` audit
+(`renderer/docs/FLATBOX-GHOST-RASTER-AUDIT-2026-12-21.md`) caught this. Its raster-shader audit
+also found the 9/10-entry terrain binding tables correct and the improved-fog SkySampler branch
+dead at the 6–7 block wall. Rounds 45–47 conclusions that the ghost was in plain raster terrain
+shaders, and the claimed exclusions of NRC/FG/HUD/path trace/upscaler, are **retracted**.
+
+**Corrected experiment:** removed the scenario-level `profile` blocks; launch overrides now
+apply, verified in each row’s `effectiveConfig`. Real results on the saved quartz room at
+`flatbox-loaded` (yaw0, path-trace `Stage-B guided preview` active):
+
+- `amd_fg=0`: ghost panels persist (45.3/48.6 fps, masks1.0/0.999). Evidence
+  [evidence/flatbox-real-nofg-20261221.png](evidence/flatbox-real-nofg-20261221.png) → not FG.
+  Live FG guard also engaged on real user movement (`trans=0.386 blocks`, limit0.010) while the
+  overlay persisted → FG ruled out in the real world too.
+- `rt_nrc=0` with path preview on: ghost persists (58.0/72.7 fps, masks1.0/0.999).
+  [evidence/flatbox-real-nonc-20261221.png](evidence/flatbox-real-nonc-20261221.png) → not NRC.
+- **`rt_path_trace=0`** (hybrid, rest on): **wall is clean**, no ghost panels (60.2/58.7 fps,
+  masks1.0/0.999). [evidence/flatbox-real-notrace-20261221.png](evidence/flatbox-real-notrace-20261221.png)
+- **`rt_denoise=0`** with path preview on (AMD RR denoise off, Stage-C history still active):
+  **almost entirely clean**, only faint raw GI colour haze at the wall base (149.1/138.8 fps).
+  [evidence/flatbox-real-norr-20261221.png](evidence/flatbox-real-norr-20261221.png)
+
+**Conclusion:** the flat-wall ghost is the **path-trace guided preview's additive
+diffuse/ambient/specular modulation driven by RR-denoised path signals**, not FG, NRC, LOD, the HUD,
+the upscaler or the terrain raster shader. On flat neutral surfaces (quartz wall, tent) the
+modulation is glaring; RR temporal history explains the lag/reprojection while strafing and the
+slow refill after stopping. This is the same layer behind the user's reported white lagging mask
+and coloured tent tint.
+
+**Mitigation/fix — default guided modulation is now OFF (compile-time gated):**
+- `Dx12PathTracePass`: `DX12_PT_GUIDED_MODULATION` (default unset/0) wraps the diffuseGain/tint,
+  ambient fill and additive specular block in `#if PT_GUIDED_MODULATION … #else outColor =
+  sceneLinear; #endif`. Default guided composite is a passthrough of the raster carrier plus the
+  optional additive emission channel; path trace, RR, NRC bridge and full-primary still run.
+  `DX12_PT_GUIDED_MODULATION=1` restores the experimental modulation.
+- Additive specular weight `DX12_PT_GUIDED_SPECULAR` is now default **0.0** (was hard-coded 0.20),
+  clamped 0..2; opt-in only. Full-primary preview formula unchanged.
+- Java full suite **166 tests, 0 failures** (new guidedModulation regression + pin updates for the
+  intentional define-prefix change); DLL unchanged from `5cada08`
+  (`47cb41a3524445068d6c9b2186ed1f0ff945767d72e2fe1cac216f35efc5a008`).
+- **Runtime flatbox verification:** `fleet-flatbox-mod0` with new jar, `rt_path_trace=1`,
+  `rt_denoise=1`, `rt_nrc=1`, `amd_fg=0` (effectiveConfig verified): **clean quartz wall**, no
+  ghost panels; 41.8/47.7 fps, masks1.0. [evidence/flatbox-modulation-off-clean-20261221.png](evidence/flatbox-modulation-off-clean-20261221.png)
+- **Live restored all-on incl. `rt_path_trace=1`:** `fleet-round50-live`, garden pose, DLL
+  `47cb41a3…`, new jar, max-quality all-on (`amd_fg=1`+guard, RR, NRC, reflections/sky/lights,
+  HDR, LOD, 100%): **30.0 fps**, masks raw/resolved **1.0000**, capture ok; config aligned all-on.
+  Client left running for user WASD test. Temporary workaround config `rt_path_trace=0`
+  (`fleet-round49-live`, 31.1 fps) is superseded.
+- **Separate real latent bug fixed (`5cada08`):** material section hash had 4096 fixed slots and
+  spun forever on the 4097th unique section (live diag ended at `section grids: 4096`). Now grows
+  dynamically to `max(4096, next_pow2(2*sections))`, slot count published to GPU/shader via
+  `sectionHashSlots`; new regression inserts 4100 sections and checks lookup/removal. Not proven to
+  be the cause of the user's disconnect (user reported internet loss), but a real hang hazard
+  removed; rt lib 223 tests pass.
+
+Open: motion-ghost validation with translation/WASD (bench scripted motion or user report) and
+eventual redesign of the guided path modulation/RR history so path-trace tint/reflections can be
+re-enabled safely; full-primary remains experimental and unchanged.
+
 ## Goal round 17 — R-002 root cause fixed with dedicated RR-independent primary guide
 
 `guide-channel-fix` diagnosed round 16's sparse material guide:

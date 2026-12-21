@@ -167,7 +167,7 @@ final class PathTracePrimaryEmissionTest {
             Dx12PathTracePass.emissionDefine(false));
         assertTrue(source.contains(
             "final String shader = guideDefine(dedicated) + emissionDefine(emission)\n"
-                + "                + specularGuideDefine(f0Guide) + source;"));
+                + "                + specularGuideDefine(f0Guide) + guidedModulationDefine() + source;"));
         assertTrue(source.contains("&& compositeEmission == emission"));
         assertTrue(source.contains("&& historyEmission == emission"));
         assertTrue(source.contains(

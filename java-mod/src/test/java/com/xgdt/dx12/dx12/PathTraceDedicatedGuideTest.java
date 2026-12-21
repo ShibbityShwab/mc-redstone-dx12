@@ -176,7 +176,7 @@ final class PathTraceDedicatedGuideTest {
         assertTrue(source.contains("new int[]{3, 3, 3, 3, 3, 3, 3, 3, 3}, 0, 0);"));
         assertTrue(source.contains(
             "final String shader = guideDefine(dedicated) + emissionDefine(emission)\n"
-                + "                + specularGuideDefine(f0Guide) + source;"));
+                + "                + specularGuideDefine(f0Guide) + guidedModulationDefine() + source;"));
     }
 
     @Test
