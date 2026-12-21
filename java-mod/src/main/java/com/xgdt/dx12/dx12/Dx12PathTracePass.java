@@ -70,6 +70,17 @@ import java.util.Locale;
  *       over the other preview modes and never uses Stage-C history. The same view is reachable
  *       through {@code DX12_PT_MATERIAL_DEBUG=emission} (raw).</li>
  * </ul>
+ *
+ * <p><b>Opt-in look-dev knobs (all default OFF / default 1.0, unset keeps the previous source
+ * bit-for-bit):</b> {@code DX12_PT_PRIMARY_EMISSION_SCALE} (default 1.0; 0 disables the additive
+ * primary-emission term for A/B), and for the full-primary history only
+ * {@code DX12_PT_FULL_HISTORY_VALIDATE=1} (per-pixel coverage + guide-hash tag in the unused
+ * RGBA16F history alpha; mismatched history is rejected or down-weighted),
+ * {@code DX12_PT_FULL_HISTORY_CLAMP} (relative window, default 0.25),
+ * {@code DX12_PT_FULL_HISTORY_WEIGHT} (default 0.65) and
+ * {@code DX12_PT_FULL_HISTORY_MISMATCH_WEIGHT} (default 0.0 = reject). See
+ * {@link #fullPrimaryHistoryBlock(boolean, float, float, float)}. These are look-dev/sweep
+ * switches, not shipped defaults.
  * See {@code docs/PATH-TRACE-PREVIEW-MODES.md} for the exact formulas, encodings and limits.
  */
 final class Dx12PathTracePass {
@@ -133,9 +144,46 @@ final class Dx12PathTracePass {
     static final String SIGNAL_MODE_ENV = "DX12_PT_SIGNAL_MODE";
     /** Raw LabPBR sidecar sample probe; disabled for NRC-only so diagnostic output stays exact. */
     static final String LABPBR_DEBUG_ENV = "DX12_PT_LABPBR_DEBUG";
+    /**
+     * Opt-in per-pixel full-primary history validity tag (default 0 = off). When enabled the
+     * otherwise-unused RGBA16F history alpha stores an 11-bit tag: bit 10 is the first-bounce
+     * coverage flag and bits 0..9 are a hash of the decoded diffuseAlbedo/F0 guide. A history
+     * sample whose tag disagrees with the current pixel's tag is rejected (or down-weighted by
+     * {@link #FULL_PRIMARY_HISTORY_MISMATCH_WEIGHT_ENV}). With the switch unset the generated
+     * history shader is byte-for-byte the previous clamp/mix source and alpha stays 1.0.
+     */
+    static final String FULL_PRIMARY_HISTORY_VALIDATE_ENV = "DX12_PT_FULL_HISTORY_VALIDATE";
+    /**
+     * Relative history clamp half-window for controlled sweeps (default 0.25 -> lo = current *
+     * 0.75 - 0.02, hi = current * 1.25 + 0.02). Clamped to [0, 2]; invalid values fall back to
+     * the default. The additive +/-0.02 bias stays fixed.
+     */
+    static final String FULL_PRIMARY_HISTORY_CLAMP_ENV = "DX12_PT_FULL_HISTORY_CLAMP";
+    /** History mix weight in [0, 1] when the tag matches (default 0.65); invalid -> 0.65. */
+    static final String FULL_PRIMARY_HISTORY_WEIGHT_ENV = "DX12_PT_FULL_HISTORY_WEIGHT";
+    /**
+     * History mix weight in [0, 1] when a present per-pixel tag mismatches (default 0.0 =
+     * reject, i.e. keep only the current sample). Only used with history validation enabled.
+     */
+    static final String FULL_PRIMARY_HISTORY_MISMATCH_WEIGHT_ENV =
+        "DX12_PT_FULL_HISTORY_MISMATCH_WEIGHT";
+    /**
+     * Primary-emission scale for the additive u10 term (default 1.0 = current behaviour). 0
+     * disables the emission addition; values are clamped to [0, 4]; invalid falls back to 1.0.
+     * In the guided composite the linear-HDR emission is scaled before the ACES fit; in
+     * full-primary it is scaled before the exposure/ACES tone-map. This is a runtime A/B knob,
+     * not a look default.
+     */
+    static final String PRIMARY_EMISSION_SCALE_ENV = "DX12_PT_PRIMARY_EMISSION_SCALE";
 
     static final float FULL_PRIMARY_AUTO_KEY_DEFAULT = 0.10f;
     static final float FULL_PRIMARY_DENOISE_DEFAULT = 1.0f;
+    static final float FULL_PRIMARY_HISTORY_CLAMP_DEFAULT = 0.25f;
+    static final float FULL_PRIMARY_HISTORY_WEIGHT_DEFAULT = 0.65f;
+    static final float FULL_PRIMARY_HISTORY_MISMATCH_WEIGHT_DEFAULT = 0.0f;
+    static final float FULL_PRIMARY_HISTORY_CLAMP_BIAS = 0.02f;
+    static final float PRIMARY_EMISSION_SCALE_DEFAULT = 1.0f;
+    static final float PRIMARY_EMISSION_SCALE_MAX = 4.0f;
     static final float AUTO_EXPOSURE_MIN_GAIN = 0.05f;
     static final float AUTO_EXPOSURE_MAX_GAIN = 8.0f;
 
@@ -163,6 +211,12 @@ final class Dx12PathTracePass {
     static final int SIGNAL_MODE_NRC = 1;
     static final int SIGNAL_MODE_FULL = 2;
 
+    /** The exact default additive-emission statements in the two preview shader sources. */
+    static final String GUIDED_EMISSION_ADD =
+        "outColor += AcesFitted(NonNeg(PrimaryEmission.Load(int3(p, 0)).rgb));";
+    static final String FULL_PRIMARY_EMISSION_ADD =
+        "radiance += NonNeg(PrimaryEmission.Load(int3(p, 0)).rgb);";
+
     /** Environment switches, read once at class initialization (JVM class-init is thread-safe). */
     static final boolean FULL_PRIMARY = flag(System.getenv(FULL_PRIMARY_ENV));
     static final int MATERIAL_DEBUG_MODE = materialDebugMode(System.getenv(MATERIAL_DEBUG_ENV));
@@ -183,6 +237,19 @@ final class Dx12PathTracePass {
         tonemapMode(System.getenv(FULL_PRIMARY_TONEMAP_ENV));
     static final float FULL_PRIMARY_DENOISE_STRENGTH =
         denoiseStrength(System.getenv(FULL_PRIMARY_DENOISE_ENV));
+    static final boolean FULL_PRIMARY_HISTORY_VALIDATE =
+        flag(System.getenv(FULL_PRIMARY_HISTORY_VALIDATE_ENV));
+    static final float FULL_PRIMARY_HISTORY_CLAMP = boundedFinite(
+        System.getenv(FULL_PRIMARY_HISTORY_CLAMP_ENV), FULL_PRIMARY_HISTORY_CLAMP_DEFAULT,
+        0.0f, 2.0f);
+    static final float FULL_PRIMARY_HISTORY_WEIGHT = boundedFinite(
+        System.getenv(FULL_PRIMARY_HISTORY_WEIGHT_ENV), FULL_PRIMARY_HISTORY_WEIGHT_DEFAULT,
+        0.0f, 1.0f);
+    static final float FULL_PRIMARY_HISTORY_MISMATCH_WEIGHT = boundedFinite(
+        System.getenv(FULL_PRIMARY_HISTORY_MISMATCH_WEIGHT_ENV),
+        FULL_PRIMARY_HISTORY_MISMATCH_WEIGHT_DEFAULT, 0.0f, 1.0f);
+    static final float PRIMARY_EMISSION_SCALE =
+        emissionScale(System.getenv(PRIMARY_EMISSION_SCALE_ENV));
     static final float GUIDED_SPECULAR_SCALE = guidedSpecularScale(
         System.getenv(GUIDED_SPECULAR_ENV));
     static final boolean GUIDED_MODULATION = flag(System.getenv(GUIDED_MODULATION_ENV));
@@ -407,7 +474,8 @@ final class Dx12PathTracePass {
         }
         """.replace("static const float PT_SPECULAR_SCALE = 0.20;",
             "static const float PT_SPECULAR_SCALE = "
-                + guidedSpecularLiteral(GUIDED_SPECULAR_SCALE) + ";");
+                + guidedSpecularLiteral(GUIDED_SPECULAR_SCALE) + ";")
+            .replace(GUIDED_EMISSION_ADD, guidedEmissionAdd(PRIMARY_EMISSION_SCALE));
 
     /**
      * Stage-C history variant: blends the previous stabilized preview with the current one using
@@ -663,22 +731,22 @@ final class Dx12PathTracePass {
 
     /**
      * Stage-C history variant of the full-primary reconstruction. Same camera-continuity gate,
-     * relative linear-HDR clamp and 0.65 history mix as {@link #COMPOSITE_HISTORY_PS}; never
-     * selected for the material-debug view.
+     * relative linear-HDR clamp and 0.65 history mix as {@link #COMPOSITE_HISTORY_PS} when every
+     * opt-in history knob is unset; never selected for the material-debug view. With
+     * {@code DX12_PT_FULL_HISTORY_VALIDATE=1} the unused history alpha carries the per-pixel
+     * coverage/guide tag and mismatching history is rejected or down-weighted; the clamp window
+     * and mix weights are sweepable via the env names declared at the top of this class.
      */
     private static final String FULL_PRIMARY_HISTORY_PS = FULL_PRIMARY_PS
         .replace("Texture2D<float4> IndirectSpecular : register(t4);",
             "Texture2D<float4> IndirectSpecular : register(t4);\n"
-                + "        Texture2D<float4> History : register(t7);")
+                + "        Texture2D<float4> History : register(t7);"
+                + fullPrimaryHistoryHelpers())
         .replace(
             "return float4(radiance, 1.0);",
-            "float4 current = float4(radiance, 1.0);\n"
-                + "            float4 hist = History.Load(int3(p, 0));\n"
-                + "            float3 lo = max(0.0, current.rgb * 0.75 - 0.02);\n"
-                + "            float3 hi = current.rgb * 1.25 + 0.02;\n"
-                + "            float3 ch = clamp(hist.rgb, lo, hi);\n"
-                + "            current.rgb = lerp(current.rgb, ch, 0.65);\n"
-                + "            return current;");
+            fullPrimaryHistoryBlock())
+        .replace(FULL_PRIMARY_EMISSION_ADD,
+            fullPrimaryEmissionAdd(PRIMARY_EMISSION_SCALE));
 
     /**
      * Dedicated full-primary display transfer. The reconstructed RGBA16F buffer is true linear
@@ -987,6 +1055,19 @@ final class Dx12PathTracePass {
 
     static final String TONEMAP_FULL_PRIMARY_PS = TONEMAP_FULL_PRIMARY_TEMPLATE_PS.replace(
         "__PT_FULL_EXPOSURE__", Float.toString(FULL_PRIMARY_EXPOSURE));
+
+    /** Package-private test access to the generated preview sources (no behaviour change). */
+    static String compositeSource() {
+        return COMPOSITE_PS;
+    }
+
+    static String fullPrimarySource() {
+        return FULL_PRIMARY_PS;
+    }
+
+    static String fullPrimaryHistorySource() {
+        return FULL_PRIMARY_HISTORY_PS;
+    }
 
     /** Same on/off vocabulary as {@link RtOptions#flag(String)}; default off. */
     static boolean flag(String value) {
@@ -1379,6 +1460,220 @@ final class Dx12PathTracePass {
             FULL_PRIMARY_AUTO_KEY, FULL_PRIMARY_TONEMAP_MODE);
     }
 
+    /**
+     * Finite float in [min, max]; null/blank/unparsable/non-finite values fall back. Out-of-range
+     * finite values are clamped, so a sweep can post a large window/weight without failing open.
+     */
+    static float boundedFinite(String value, float fallback, float min, float max) {
+        if (value == null || value.isBlank()) {
+            return fallback;
+        }
+        try {
+            float parsed = Float.parseFloat(value.trim());
+            if (!Float.isFinite(parsed)) {
+                return fallback;
+            }
+            return Math.max(min, Math.min(max, parsed));
+        } catch (NumberFormatException ignored) {
+            return fallback;
+        }
+    }
+
+    /**
+     * {@code DX12_PT_PRIMARY_EMISSION_SCALE}: linear-HDR primary-emission multiplier. Default
+     * 1.0 (the current additive behaviour); explicit off values and numeric zero disable the
+     * term; numeric values are clamped to [0, 4]; blank/unparsable/non-finite values fall back
+     * to 1.0. Negative numeric input clamps to 0.
+     */
+    static float emissionScale(String value) {
+        if (value == null || value.isBlank()) {
+            return PRIMARY_EMISSION_SCALE_DEFAULT;
+        }
+        String v = value.trim().toLowerCase(Locale.ROOT);
+        switch (v) {
+            case "off":
+            case "false":
+            case "no":
+                return 0.0f;
+            case "on":
+            case "true":
+            case "yes":
+                return 1.0f;
+            default:
+                break;
+        }
+        try {
+            float parsed = Float.parseFloat(v);
+            if (!Float.isFinite(parsed)) {
+                return PRIMARY_EMISSION_SCALE_DEFAULT;
+            }
+            return Math.max(0.0f, Math.min(PRIMARY_EMISSION_SCALE_MAX, parsed));
+        } catch (NumberFormatException ignored) {
+            return PRIMARY_EMISSION_SCALE_DEFAULT;
+        }
+    }
+
+    /** HLSL float literal for compile-time shader constants. */
+    static String hlsf(float value) {
+        return String.format(Locale.ROOT, "%.6f", value);
+    }
+
+    /** Guided-preview emission statement; the exact original text at scale 1.0. */
+    static String guidedEmissionAdd(float scale) {
+        if (scale == 1.0f) {
+            return GUIDED_EMISSION_ADD;
+        }
+        return "outColor += AcesFitted(NonNeg(PrimaryEmission.Load(int3(p, 0)).rgb) * "
+            + hlsf(scale) + ");";
+    }
+
+    /** Full-primary emission statement; the exact original text at scale 1.0. */
+    static String fullPrimaryEmissionAdd(float scale) {
+        if (scale == 1.0f) {
+            return FULL_PRIMARY_EMISSION_ADD;
+        }
+        return "radiance += NonNeg(PrimaryEmission.Load(int3(p, 0)).rgb) * "
+            + hlsf(scale) + ";";
+    }
+
+    /**
+     * Quantize a decoded first-bounce guide into the same 10-bit hash the shader tag uses.
+     * Every argument is clamped to its guide range (diffuse 8-bit, F0 7-bit).
+     */
+    static int historyGuideHash(int r8, int g8, int b8, int f0r7, int f0g7, int f0b7) {
+        int r = Math.max(0, Math.min(255, r8));
+        int g = Math.max(0, Math.min(255, g8));
+        int b = Math.max(0, Math.min(255, b8));
+        int fr = Math.max(0, Math.min(127, f0r7));
+        int fg = Math.max(0, Math.min(127, f0g7));
+        int fb = Math.max(0, Math.min(127, f0b7));
+        int h = (r * 73856093) ^ (g * 19349663) ^ (b * 83492791)
+            ^ (fr * 0x9E3779B1) ^ (fg * 40503) ^ (fb * 977);
+        return h & 1023;
+    }
+
+    /**
+     * Per-pixel history tag code (11 bits): covered pixels live in [1025, 2048], uncovered
+     * pixels are code 1. Covering pixels encode bit 10 = coverage and the low 10 bits = guide
+     * hash. Code 1024 (alpha 1.0) is reserved for the untagged seed sentinel.
+     */
+    static int historyTagCode(boolean covered, int r8, int g8, int b8, int f0r7, int f0g7,
+                              int f0b7) {
+        return covered ? 1025 + historyGuideHash(r8, g8, b8, f0r7, f0g7, f0b7) : 1;
+    }
+
+    /** RGBA16F-exact alpha encoding of a tag code: code / 1024 in [1/1024, 2]. */
+    static float historyTagAlpha(int code) {
+        return code / 1024.0f;
+    }
+
+    /** Decode a stored history alpha back to a tag code (mirror of the shader round). */
+    static int historyTagCodeFromAlpha(float alpha) {
+        if (!Float.isFinite(alpha) || alpha < 0.0f || alpha > 2.0f) {
+            return -1;
+        }
+        return Math.round(alpha * 1024.0f);
+    }
+
+    /**
+     * Whether history survives the per-pixel tag gate: alpha exactly 1.0 is the untagged seed
+     * written by a history-less frame and is accepted once; any other alpha must decode to the
+     * current pixel's code.
+     */
+    static boolean historyTagAccepted(float storedAlpha, int currentCode) {
+        return storedAlpha == 1.0f || historyTagCodeFromAlpha(storedAlpha) == currentCode;
+    }
+
+    /**
+     * Shader helper functions for the opt-in per-pixel history tag. Returned as an empty string
+     * when validation is off so the default history shader stays byte-for-byte unchanged.
+     */
+    static String fullPrimaryHistoryHelpers() {
+        return FULL_PRIMARY_HISTORY_VALIDATE ? fullPrimaryHistoryHelpersSource() : "";
+    }
+
+    static String fullPrimaryHistoryHelpersSource() {
+        return "\n"
+            + "        // Opt-in per-pixel history validity tag (DX12_PT_FULL_HISTORY_VALIDATE=1).\n"
+            + "        // The RGBA16F linear ping-pong alpha is otherwise unused after the history\n"
+            + "        // mix; here it stores code/1024 (exact in FP16), where the code is bit 10 =\n"
+            + "        // coverage plus a 10-bit hash of the decoded diffuseAlbedo/F0 guide.\n"
+            + "        uint FullPrimaryHistoryTagCode(bool covered, float3 diffuseAlbedo,\n"
+            + "                                       float3 specularF0)\n"
+            + "        {\n"
+            + "            if (!covered) return 1u;\n"
+            + "            uint r = (uint)round(saturate(diffuseAlbedo.r) * 255.0);\n"
+            + "            uint g = (uint)round(saturate(diffuseAlbedo.g) * 255.0);\n"
+            + "            uint b = (uint)round(saturate(diffuseAlbedo.b) * 255.0);\n"
+            + "            uint fr = (uint)round(saturate(specularF0.r) * 127.0);\n"
+            + "            uint fg = (uint)round(saturate(specularF0.g) * 127.0);\n"
+            + "            uint fb = (uint)round(saturate(specularF0.b) * 127.0);\n"
+            + "            uint h = (r * 73856093u) ^ (g * 19349663u) ^ (b * 83492791u)\n"
+            + "                ^ (fr * 2654435761u) ^ (fg * 40503u) ^ (fb * 977u);\n"
+            + "            return 1025u + (h & 1023u);\n"
+            + "        }\n"
+            + "        float FullPrimaryHistoryTagAlpha(uint code)\n"
+            + "        {\n"
+            + "            return (float)code * (1.0 / 1024.0);\n"
+            + "        }\n"
+            + "        uint FullPrimaryHistoryStoredCode(float alpha)\n"
+            + "        {\n"
+            + "            return (uint)round(clamp(alpha, 0.0, 2.0) * 1024.0);\n"
+            + "        }\n";
+    }
+
+    /**
+     * History clamp/mix tail inserted at the full-primary return. The default branch reproduces
+     * the previous literal tail exactly (bit-for-bit generated shader when every knob is unset).
+     */
+    static String fullPrimaryHistoryBlock() {
+        return fullPrimaryHistoryBlock(FULL_PRIMARY_HISTORY_VALIDATE,
+            FULL_PRIMARY_HISTORY_CLAMP, FULL_PRIMARY_HISTORY_WEIGHT,
+            FULL_PRIMARY_HISTORY_MISMATCH_WEIGHT);
+    }
+
+    static String fullPrimaryHistoryBlock(boolean validate, float clampWindow, float mixWeight,
+                                          float mismatchWeight) {
+        boolean defaults = !validate
+            && clampWindow == FULL_PRIMARY_HISTORY_CLAMP_DEFAULT
+            && mixWeight == FULL_PRIMARY_HISTORY_WEIGHT_DEFAULT;
+        if (defaults) {
+            return "float4 current = float4(radiance, 1.0);\n"
+                + "            float4 hist = History.Load(int3(p, 0));\n"
+                + "            float3 lo = max(0.0, current.rgb * 0.75 - 0.02);\n"
+                + "            float3 hi = current.rgb * 1.25 + 0.02;\n"
+                + "            float3 ch = clamp(hist.rgb, lo, hi);\n"
+                + "            current.rgb = lerp(current.rgb, ch, 0.65);\n"
+                + "            return current;";
+        }
+        float loFactor = Math.max(0.0f, 1.0f - clampWindow);
+        float hiFactor = 1.0f + clampWindow;
+        String block = "float4 current = float4(radiance, 1.0);\n"
+            + "            float4 hist = History.Load(int3(p, 0));\n"
+            + "            float3 lo = max(0.0, current.rgb * " + hlsf(loFactor)
+            + " - " + hlsf(FULL_PRIMARY_HISTORY_CLAMP_BIAS) + ");\n"
+            + "            float3 hi = current.rgb * " + hlsf(hiFactor)
+            + " + " + hlsf(FULL_PRIMARY_HISTORY_CLAMP_BIAS) + ";\n"
+            + "            float3 ch = clamp(hist.rgb, lo, hi);\n";
+        if (validate) {
+            block += "            uint tagCode = FullPrimaryHistoryTagCode(covered,"
+                + " diffuseAlbedo, specularF0);\n"
+                + "            float histWeight = " + hlsf(mixWeight) + ";\n"
+                + "            if (hist.a != 1.0 && (hist.a < 0.0 || hist.a > 2.0 ||"
+                + " FullPrimaryHistoryStoredCode(hist.a) != tagCode))\n"
+                + "            {\n"
+                + "                histWeight = " + hlsf(mismatchWeight) + ";\n"
+                + "            }\n"
+                + "            current.rgb = lerp(current.rgb, ch, histWeight);\n"
+                + "            current.a = FullPrimaryHistoryTagAlpha(tagCode);\n"
+                + "            return current;";
+        } else {
+            block += "            current.rgb = lerp(current.rgb, ch, " + hlsf(mixWeight) + ");\n"
+                + "            return current;";
+        }
+        return block;
+    }
+
     /** Per-frame values copied from Dx12RtShadowDriver's already-computed camera/sun state. */
     static final class Frame {
         int width;
@@ -1463,6 +1758,7 @@ final class Dx12PathTracePass {
     private boolean historyLoggedFirstUse;
     private boolean previewModeLogged;
     private boolean guidedRrNoticeLogged;
+    private boolean emissionScaleLogged;
     private boolean signalModeLogged;
     private boolean dedicatedGuideLogged;
     private boolean legacyGuideFallbackLogged;
@@ -1762,7 +2058,7 @@ final class Dx12PathTracePass {
                 Dx12Native.dx12DestroyPipeline(compositePipeline);
                 compositePipeline = 0L;
             }
-            final String source;
+            String source;
             if (mode == MODE_FULL_PRIMARY) {
                 source = FULL_PRIMARY_PS;
             } else if (mode == MODE_MATERIAL_DEBUG) {
@@ -1771,6 +2067,10 @@ final class Dx12PathTracePass {
                 source = EMISSION_DEBUG_PS;
             } else {
                 source = COMPOSITE_PS;
+            }
+            if (mode == MODE_FULL_PRIMARY && PRIMARY_EMISSION_SCALE != 1.0f) {
+                source = source.replace(FULL_PRIMARY_EMISSION_ADD,
+                    fullPrimaryEmissionAdd(PRIMARY_EMISSION_SCALE));
             }
             final String shader = guideDefine(dedicated) + emissionDefine(emission)
                 + specularGuideDefine(f0Guide) + guidedModulationDefine() + source;
@@ -1934,6 +2234,14 @@ final class Dx12PathTracePass {
                 System.err.println("[rt-path-trace] primary emission=RGBA16F " + f.width + "x"
                     + f.height + " native=u10 copy=dx12RtPathTraceEmissionCopy preview=t6"
                     + " additive=linear-HDR; sky=0");
+                System.err.flush();
+            }
+            if (PRIMARY_EMISSION_SCALE != 1.0f && !emissionScaleLogged) {
+                emissionScaleLogged = true;
+                System.err.println("[rt-path-trace] primary emission scale="
+                    + PRIMARY_EMISSION_SCALE + " env=" + PRIMARY_EMISSION_SCALE_ENV
+                    + " (default 1.0; linear-HDR emission scaled before the ACES fit/add;"
+                    + " 0 disables the additive term)");
                 System.err.flush();
             }
         } else {
@@ -2230,6 +2538,7 @@ final class Dx12PathTracePass {
         legacyGuideFallbackLogged = false;
         primaryEmissionLogged = false;
         primaryEmissionMissingLogged = false;
+        emissionScaleLogged = false;
         f0GuideLogged = false;
         f0GuideFallbackLogged = false;
         dedicatedGuideFrames = 0;
