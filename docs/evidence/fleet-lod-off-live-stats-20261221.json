@@ -1,0 +1,43 @@
+{
+  "liveTag": "fleet-round57-live-perf-nolod",
+  "dll": "ea778169001ecc623ee0fe5848b5ec9112c70df5771e0c82144ce8628f77c0fd",
+  "config": "max-quality all-on incl rt_path_trace=1, FG guard, path-RR skip default, NRC full grid, HDR, render_scale100; lod_enabled=0 trial",
+  "gardenLaunchRow": {
+    "fps": 39.2,
+    "masksRaw": "1.0000",
+    "masksResolved": "1.0000"
+  },
+  "liveWindows": [
+    {
+      "tStartMs": 41983.0,
+      "tEndMs": 46997.1,
+      "renderedDelta": 272,
+      "presentedDelta": 544,
+      "renderedFps": 54.25,
+      "presentedFps": 108.5,
+      "guard": "released",
+      "uplift": 1.85
+    },
+    {
+      "tStartMs": 57015.5,
+      "tEndMs": 62029.1,
+      "renderedDelta": 285,
+      "presentedDelta": 570,
+      "renderedFps": 56.84,
+      "presentedFps": 113.69,
+      "guard": "released",
+      "uplift": 1.9
+    },
+    {
+      "tStartMs": 62029.1,
+      "tEndMs": 67034.9,
+      "renderedDelta": 284,
+      "presentedDelta": 568,
+      "renderedFps": 56.74,
+      "presentedFps": 113.47,
+      "guard": "released",
+      "uplift": 1.91
+    }
+  ],
+  "comparison": "Same forest-pose profile with LOD on: rendered~18 fps live stats /41.84 bench; LOD off live~54-57 rendered,108-114 presented. LOD was hidden bottleneck outside timed app GPU frame."
+}
