@@ -3966,10 +3966,11 @@ fn bridge_stage_plan(bridge: bool, debug_view: u32, bridge_gate: f32) -> BridgeS
 /// Unset, empty or `1` keeps full-grid inference on every frame where the bridge correction gate
 /// is closed (the frozen behaviour, except for the semantics-preserving idle skip in
 /// [`provider_pass_plan`]). A value `N` in `2..=600` runs full-grid inference only when
-/// `frame % N == 0` while the normal-view bridge gate is effectively zero. Training, hold-out
-/// tracing, the coverage ramp and the gate computation continue on every frame, and the first
-/// frame with a positive gate runs full inference again. This is an experiment switch, default
-/// off, until an in-world A/B validates it.
+/// `frame % N == 0` while the normal-view bridge gate is at or below
+/// [`NRC_CLOSED_GATE_INFERENCE_MAX_GATE_ENV`] (default `0`, i.e. exactly closed). Training,
+/// hold-out tracing, the coverage ramp and the gate computation continue on every frame, and
+/// the first frame with a gate above the threshold runs full inference again. This is an
+/// experiment switch, default off, until an in-world A/B validates it.
 pub const NRC_CLOSED_GATE_INFERENCE_CADENCE_ENV: &str = "DX12_NRC_CLOSED_GATE_INFERENCE_CADENCE";
 
 /// Upper bound accepted by [`NRC_CLOSED_GATE_INFERENCE_CADENCE_ENV`]. Large enough to suppress
@@ -4033,6 +4034,115 @@ fn closed_gate_inference_cadence() -> u32 {
     }
 }
 
+/// Environment variable for the experimental "effectively closed" correction-gate threshold.
+///
+/// Unset, empty or `0` preserves the exact-zero semantics: only `!(gate > 0.0)` counts as closed
+/// for the cadence. A finite value in `0..=0.1` treats `gate <= threshold` as effectively closed
+/// for cadence skipping; any gate above the threshold runs full inference. Values outside the
+/// range, non-finite values and non-numeric text are rejected and treated as `0`, with one log
+/// line. This is an experiment switch, default off; it pairs with
+/// [`NRC_CLOSED_GATE_INFERENCE_CADENCE_ENV`] (with cadence `1` a training frame still runs full
+/// inference).
+pub const NRC_CLOSED_GATE_INFERENCE_MAX_GATE_ENV: &str = "DX12_NRC_CLOSED_GATE_INFERENCE_MAX_GATE";
+
+/// Largest accepted value of [`NRC_CLOSED_GATE_INFERENCE_MAX_GATE_ENV`]. At `0.1` the shader's
+/// bounded bridge correction is at most `0.04 * 0.1 = 0.004` of the display-linear pixel value
+/// (0.4 %), and the experiment is explicitly opt-in.
+const NRC_CLOSED_GATE_INFERENCE_MAX_GATE_LIMIT: f32 = 0.1;
+
+/// Parsed value of [`NRC_CLOSED_GATE_INFERENCE_MAX_GATE_ENV`]. `Invalid` is kept distinct from
+/// `Unset` so a typo is reported once instead of silently looking like a default run.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum InferenceMaxGateEnv {
+    Unset,
+    Invalid,
+    MaxGate(f32),
+}
+
+/// Parse the raw environment value without touching the process environment.
+///
+/// Empty/whitespace means unset. Only finite values in `0..=0.1` are accepted; `-0.0` is
+/// canonicalised to `0.0`. Anything else is rejected rather than clamped into use.
+fn parse_inference_max_gate(raw: Option<&str>) -> InferenceMaxGateEnv {
+    let Some(raw) = raw else {
+        return InferenceMaxGateEnv::Unset;
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return InferenceMaxGateEnv::Unset;
+    }
+    match trimmed.parse::<f32>() {
+        Ok(value)
+            if value.is_finite()
+                && (0.0..=NRC_CLOSED_GATE_INFERENCE_MAX_GATE_LIMIT).contains(&value) =>
+        {
+            InferenceMaxGateEnv::MaxGate(if value == 0.0 { 0.0 } else { value })
+        }
+        _ => InferenceMaxGateEnv::Invalid,
+    }
+}
+
+/// Read [`NRC_CLOSED_GATE_INFERENCE_MAX_GATE_ENV`] once per process. An unparseable value is
+/// logged once and treated as `0.0`, so the default exact-zero behaviour is preserved.
+fn closed_gate_inference_max_gate() -> f32 {
+    static PARSED: OnceLock<InferenceMaxGateEnv> = OnceLock::new();
+    static INVALID_LOGGED: OnceLock<()> = OnceLock::new();
+    let parsed = *PARSED.get_or_init(|| {
+        parse_inference_max_gate(
+            std::env::var(NRC_CLOSED_GATE_INFERENCE_MAX_GATE_ENV)
+                .ok()
+                .as_deref(),
+        )
+    });
+    match parsed {
+        InferenceMaxGateEnv::Unset => 0.0,
+        InferenceMaxGateEnv::MaxGate(value) => value,
+        InferenceMaxGateEnv::Invalid => {
+            if INVALID_LOGGED.set(()).is_ok() {
+                evidence(format!(
+                    "[dx12-nrc-gi] ignoring {NRC_CLOSED_GATE_INFERENCE_MAX_GATE_ENV}: expected a \
+                     finite number in [0,{NRC_CLOSED_GATE_INFERENCE_MAX_GATE_LIMIT}]; closed-gate \
+                     threshold stays 0 (exact-zero semantics)"
+                ));
+            }
+            0.0
+        }
+    }
+}
+
+/// Effective bridge correction gate after the opt-in "effectively closed" deadband.
+///
+/// The default `max_gate = 0.0` returns `raw_gate` unchanged, preserving the exact-zero
+/// semantics. With a positive threshold, a normal-view bridge gate in `(0, max_gate]` is
+/// written to `Misc5.z` as `0.0`: the shader takes its exact-zero early-out, and the host's
+/// stage/pass plans see a closed gate. Any gate above the threshold is returned unchanged and
+/// restores full inference and the full shader correction. Hybrid NRC and debug views are never
+/// clamped, nor are non-positive/NaN gates (which the shader already treats as closed).
+///
+/// The deadband means a cadence-skipped frame never asks the shader to read a stale `PredOut`
+/// or stale per-cell grid tables: the frame renders exactly the closed-gate zero correction.
+/// The largest clamped-away correction is bounded by the shader's `PATH_BRIDGE_MAX_REL = 0.04`
+/// times the gate, i.e. at most `0.04 * max_gate` of the display-linear pixel value (`0.0008`
+/// at the default A/B suggestion `0.02`, `0.004` at the accepted maximum `0.1`).
+fn effective_bridge_gate(bridge: bool, debug_view: u32, raw_gate: f32, max_gate: f32) -> f32 {
+    let max_gate = if max_gate.is_finite() {
+        max_gate.clamp(0.0, NRC_CLOSED_GATE_INFERENCE_MAX_GATE_LIMIT)
+    } else {
+        0.0
+    };
+    if bridge
+        && debug_view == 0
+        && max_gate > 0.0
+        && raw_gate.is_finite()
+        && raw_gate > 0.0
+        && raw_gate <= max_gate
+    {
+        0.0
+    } else {
+        raw_gate
+    }
+}
+
 /// The provider work actually dispatched for one frame.
 ///
 /// `training` is independent of `inference`: the provider's TRAINING pass consumes the
@@ -4048,8 +4158,9 @@ struct ProviderPassPlan {
 
 /// Decide the provider and full-grid inference work for one frame.
 ///
-/// In path-trace bridge mode at the normal composite view with the correction gate closed
-/// (`!(gate > 0.0)`, matching the shader's `!(Misc5.z > 0.0)`):
+/// `bridge_gate` is the **effective** gate after [`effective_bridge_gate`]. In path-trace bridge
+/// mode at the normal composite view with that gate closed (`!(gate > 0.0)`, matching the
+/// shader's `!(Misc5.z > 0.0)`):
 ///
 /// * a reset frame still runs full inference (reset is rare and must not depend on a cadence);
 /// * with the default cadence (`1`) a training frame keeps the frozen full inference pass, while
@@ -4058,8 +4169,8 @@ struct ProviderPassPlan {
 /// * with a cadence `N > 1` full inference runs only when `frame % N == 0`; every other closed
 ///   gate frame still runs TRAINING if it is a training frame.
 ///
-/// Hybrid NRC, debug views, any positive gate and any reset frame keep the frozen full-grid
-/// inference. NaN and negative gates count as closed exactly like the shader.
+/// Hybrid NRC, debug views, any positive effective gate and any reset frame keep the frozen
+/// full-grid inference. NaN and negative gates count as closed exactly like the shader.
 #[allow(clippy::too_many_arguments)]
 fn provider_pass_plan(
     bridge: bool,
@@ -4720,6 +4831,7 @@ impl NrcRuntime {
             frame,
             do_train,
         );
+        let mut raw_bridge_gate = 0.0f32;
         if bridge {
             // Misc5.w = bridge flag, Misc5.z = correction gate = training-coverage ramp *
             // measured confidence. The ramp holds the correction at zero until every grid
@@ -4734,9 +4846,21 @@ impl NrcRuntime {
                 bridge_confidence,
                 fixed_gate,
             );
+            raw_bridge_gate = params.misc5[2];
         }
-        let stage_plan = bridge_stage_plan(bridge, cfg.debug_view, params.misc5[2]);
         let closed_gate_cadence = closed_gate_inference_cadence();
+        let closed_gate_max_gate = closed_gate_inference_max_gate();
+        // Opt-in deadband: a tiny positive gate at or below the threshold is written to the
+        // shader as exact zero (closed-gate early-out) and treated as closed by the plans.
+        // Default max_gate = 0 leaves raw_bridge_gate byte-for-byte unchanged.
+        let effective_gate = effective_bridge_gate(
+            bridge,
+            cfg.debug_view,
+            raw_bridge_gate,
+            closed_gate_max_gate,
+        );
+        params.misc5[2] = effective_gate;
+        let stage_plan = bridge_stage_plan(bridge, cfg.debug_view, params.misc5[2]);
         let pass_plan = provider_pass_plan(
             bridge,
             cfg.debug_view,
@@ -4818,9 +4942,10 @@ impl NrcRuntime {
         }
 
         // Stage A: counters + metric, then the grid emission. When the closed-gate plan omits
-        // provider inference, the full-grid emission has no consumer: NrcModulate takes its
-        // closed-gate early-out, the metric is skipped (its PredOut would be stale), and
-        // NrcTraceSamples samples its own hold-out/training cells directly.
+        // provider inference, the effective shader gate is zero (exact zero, or an opt-in
+        // deadband-clamped tiny gate), so the full-grid emission has no consumer: NrcModulate
+        // takes its closed-gate early-out and NrcTraceSamples samples its own hold-out/training
+        // cells directly.
         state.dispatch(&list, PSO_CLEAR, 1, 1);
         if pass_plan.inference {
             state.dispatch(&list, PSO_EMIT, state.grid_count.div_ceil(64), 1);
@@ -4963,9 +5088,10 @@ impl NrcRuntime {
             inference_dispatched: pass_plan.inference,
             training_dispatched: pass_plan.training,
         };
-        // Bridge work plan in the periodic evidence line: gate = Misc5.z
-        // (ramp * confidence), targets = full grid in EmitGrid or only the
-        // sampled cells on demand, plus whether the two hybrid-only stages ran.
+        // Bridge work plan in the periodic evidence line: bridgeGate = effective Misc5.z
+        // (raw ramp * confidence after the opt-in deadband; gateRaw carries the raw value),
+        // targets = full grid in EmitGrid or only the sampled cells on demand, plus whether
+        // the two hybrid-only stages ran.
         let bridge_note = if bridge {
             let lock_note = if fixed_gate.is_some() {
                 " gateLock=fixed"
@@ -4973,6 +5099,7 @@ impl NrcRuntime {
                 ""
             };
             let provider_note = if closed_gate_cadence > 1
+                || closed_gate_max_gate > 0.0
                 || !pass_plan.inference
                 || update_counters.inference_skipped_closed_gate > 0
             {
@@ -4983,8 +5110,9 @@ impl NrcRuntime {
                     (false, false) => "skip",
                 };
                 format!(
-                    " provider={mode} cadence={closed_gate_cadence} inferPass={} trainPass={} \
-                     skippedInfer={} skippedIdle={}",
+                    " provider={mode} cadence={closed_gate_cadence} maxGate={closed_gate_max_gate:.4} \
+                     gateRaw={raw_bridge_gate:.4} inferPass={} trainPass={} skippedInfer={} \
+                     skippedIdle={}",
                     update_counters.inference_passes,
                     update_counters.training_passes,
                     update_counters.inference_skipped_closed_gate,
@@ -7183,6 +7311,49 @@ mod tests {
     }
 
     #[test]
+    fn closed_gate_inference_max_gate_env_accepts_only_values_in_range() {
+        assert_eq!(parse_inference_max_gate(None), InferenceMaxGateEnv::Unset);
+        assert_eq!(
+            parse_inference_max_gate(Some("")),
+            InferenceMaxGateEnv::Unset
+        );
+        assert_eq!(
+            parse_inference_max_gate(Some(" \t\n")),
+            InferenceMaxGateEnv::Unset
+        );
+        assert_eq!(
+            parse_inference_max_gate(Some("0")),
+            InferenceMaxGateEnv::MaxGate(0.0)
+        );
+        assert_eq!(
+            parse_inference_max_gate(Some("-0.0")),
+            InferenceMaxGateEnv::MaxGate(0.0)
+        );
+        assert_eq!(
+            parse_inference_max_gate(Some("0.02")),
+            InferenceMaxGateEnv::MaxGate(0.02)
+        );
+        assert_eq!(
+            parse_inference_max_gate(Some(" 0.0064 ")),
+            InferenceMaxGateEnv::MaxGate(0.0064)
+        );
+        assert_eq!(
+            parse_inference_max_gate(Some("0.1")),
+            InferenceMaxGateEnv::MaxGate(NRC_CLOSED_GATE_INFERENCE_MAX_GATE_LIMIT)
+        );
+        for bad in [
+            "-0.0001", "0.1001", "0.2", "-1", "NaN", "nan", "inf", "-inf", "infinity", "true",
+            "0,02", "1e-3x", "0x1p-2",
+        ] {
+            assert_eq!(
+                parse_inference_max_gate(Some(bad)),
+                InferenceMaxGateEnv::Invalid,
+                "{bad:?} must be rejected"
+            );
+        }
+    }
+
+    #[test]
     fn provider_pass_plan_skips_only_closed_gate_work_and_keeps_open_gate_full_inference() {
         let full = ProviderPassPlan {
             dispatch: true,
@@ -7215,7 +7386,7 @@ mod tests {
             ProviderPassPlan {
                 dispatch: true,
                 inference: true,
-                training: false
+                training: false,
             }
         );
         assert_eq!(provider_pass_plan(true, 0, 0.0, true, true, 16, 1), full);
@@ -7283,6 +7454,163 @@ mod tests {
     }
 
     #[test]
+    fn max_gate_deadband_zeroes_tiny_gate_only_at_normal_bridge_view() {
+        const MAX_GATE: f32 = 0.02;
+        // The reported forest gates 0.0014 and 0.0064, and the inclusive threshold itself, are
+        // in the deadband and become exact zero for the shader and pass plans.
+        for raw in [1.0e-6f32, 0.0014, 0.0064, 0.0199, MAX_GATE] {
+            assert_eq!(
+                effective_bridge_gate(true, 0, raw, MAX_GATE),
+                0.0,
+                "raw gate {raw} must clamp to exact zero"
+            );
+        }
+        // Any gate above the threshold is returned unchanged and restores the full correction.
+        for raw in [0.0201f32, 0.05, 0.1, 0.5, 1.0] {
+            assert_eq!(effective_bridge_gate(true, 0, raw, MAX_GATE), raw);
+        }
+        // Default threshold 0 preserves the raw gate bit-for-bit at and above zero.
+        for raw in [0.0f32, 1.0e-6, 0.0064, 0.02, 1.0] {
+            assert_eq!(
+                effective_bridge_gate(true, 0, raw, 0.0).to_bits(),
+                raw.to_bits()
+            );
+        }
+        // Exact zero, negative and NaN gates are already closed in the shader and are left
+        // unchanged: only tiny positive gates are clamped away by the opt-in deadband.
+        assert_eq!(effective_bridge_gate(true, 0, 0.0, MAX_GATE), 0.0);
+        assert_eq!(effective_bridge_gate(true, 0, -0.5, MAX_GATE), -0.5);
+        assert!(effective_bridge_gate(true, 0, f32::NAN, MAX_GATE).is_nan());
+        // Hybrid NRC and debug views are never clamped.
+        assert_eq!(effective_bridge_gate(false, 0, 0.0064, MAX_GATE), 0.0064);
+        assert_eq!(effective_bridge_gate(true, 1, 0.0064, MAX_GATE), 0.0064);
+        // Defensive sanitising of a threshold passed outside the env parser: NaN/negative -> 0,
+        // >0.1 clamps to 0.1.
+        assert_eq!(effective_bridge_gate(true, 0, 0.0064, f32::NAN), 0.0064);
+        assert_eq!(effective_bridge_gate(true, 0, 0.0064, -1.0), 0.0064);
+        assert_eq!(effective_bridge_gate(true, 0, 0.0999, 0.5), 0.0);
+        assert_eq!(effective_bridge_gate(true, 0, 0.1001, 0.5), 0.1001);
+    }
+
+    #[test]
+    fn max_gate_threshold_cadences_effective_closed_tiny_gate_without_grid_emission() {
+        const MAX_GATE: f32 = 0.02;
+        let full = ProviderPassPlan {
+            dispatch: true,
+            inference: true,
+            training: true,
+        };
+        let infer_only = ProviderPassPlan {
+            dispatch: true,
+            inference: true,
+            training: false,
+        };
+        let train_only = ProviderPassPlan {
+            dispatch: true,
+            inference: false,
+            training: true,
+        };
+        let idle = ProviderPassPlan {
+            dispatch: false,
+            inference: false,
+            training: false,
+        };
+
+        // Raw gates 0.0014 and 0.0064 (the reported forest timeline) are clamped to effective zero,
+        // so non-cadence training frames behave exactly like the exact-zero plan: provider
+        // training only, no inference, no EMIT and no metric.
+        for raw in [0.0014f32, 0.0064, MAX_GATE] {
+            let effective = effective_bridge_gate(true, 0, raw, MAX_GATE);
+            assert_eq!(effective, 0.0);
+            assert_eq!(
+                provider_pass_plan(true, 0, effective, true, false, 16, 1),
+                train_only
+            );
+            assert_eq!(
+                provider_pass_plan(true, 0, effective, false, false, 16, 1),
+                idle
+            );
+            // Cadence frames still run full inference to refresh confidence; with effective gate
+            // zero the shader stage plan skips the full-grid target filtering there.
+            assert_eq!(
+                provider_pass_plan(true, 0, effective, true, false, 16, 16),
+                full
+            );
+            assert_eq!(
+                provider_pass_plan(true, 0, effective, false, false, 16, 16),
+                infer_only
+            );
+        }
+        // Any raw gate above the threshold survives as a positive effective gate and restores
+        // full inference on every frame.
+        let effective = effective_bridge_gate(true, 0, 0.0201, MAX_GATE);
+        assert_eq!(effective, 0.0201);
+        assert_eq!(
+            provider_pass_plan(true, 0, effective, true, false, 16, 1),
+            full
+        );
+        assert_eq!(
+            provider_pass_plan(true, 0, effective, false, false, 16, 1),
+            infer_only
+        );
+        // Hybrid NRC and debug views are not clamped by the deadband.
+        for (bridge, debug) in [(false, 0u32), (true, 1u32)] {
+            let effective = effective_bridge_gate(bridge, debug, 0.0064, MAX_GATE);
+            assert_eq!(effective, 0.0064);
+            assert_eq!(
+                provider_pass_plan(bridge, debug, effective, false, false, 16, 1),
+                infer_only
+            );
+        }
+        // With cadence 1 a training frame inside the deadband still keeps the frozen full pass;
+        // only a no-training idle frame uses the opt-in closed threshold.
+        let effective = effective_bridge_gate(true, 0, 0.0064, MAX_GATE);
+        assert_eq!(effective, 0.0);
+        assert_eq!(
+            provider_pass_plan(true, 0, effective, true, false, 1, 1),
+            full
+        );
+        assert_eq!(
+            provider_pass_plan(true, 0, effective, false, false, 1, 1),
+            idle
+        );
+    }
+
+    #[test]
+    fn max_gate_threshold_keeps_training_every_frame_across_the_reported_gate_timeline() {
+        const MAX_GATE: f32 = 0.02;
+        const CADENCE: u32 = 16;
+        for gate in [0.0f32, 0.0014, 0.0064, 0.0199, 0.02] {
+            for frame in 1..=64u64 {
+                let effective = effective_bridge_gate(true, 0, gate, MAX_GATE);
+                assert_eq!(effective, 0.0, "gate {gate} is inside the deadband");
+                let plan = provider_pass_plan(true, 0, effective, true, false, CADENCE, frame);
+                assert!(plan.training, "gate {gate}, frame {frame}");
+                assert!(plan.dispatch, "gate {gate}, frame {frame}");
+                assert_eq!(
+                    plan.inference,
+                    frame % u64::from(CADENCE) == 0,
+                    "gate {gate} is <= threshold on frame {frame}"
+                );
+            }
+        }
+        // Above the threshold every frame is the frozen full pass again.
+        for frame in 1..=64u64 {
+            let effective = effective_bridge_gate(true, 0, 0.0201, MAX_GATE);
+            assert_eq!(effective, 0.0201);
+            let plan = provider_pass_plan(true, 0, effective, true, false, CADENCE, frame);
+            assert_eq!(
+                plan,
+                ProviderPassPlan {
+                    dispatch: true,
+                    inference: true,
+                    training: true,
+                }
+            );
+        }
+    }
+
+    #[test]
     fn closed_gate_cadence_removes_inference_from_a_full_warmup_without_losing_training() {
         const GRID_R1: u32 = 2560 * 1440;
         const TRAIN: u32 = 2048;
@@ -7334,6 +7662,11 @@ mod tests {
         let source = include_str!("radiance_cache.rs");
         for marker in [
             ["let pass_plan = ", "provider_pass_plan("].concat(),
+            [
+                "let closed_gate_max_gate = ",
+                "closed_gate_inference_max_gate();",
+            ]
+            .concat(),
             ["state.last_inference = ", "pass_plan.inference;"].concat(),
             ["let outcome = if pass_plan.dispatch", " {"].concat(),
             [
@@ -7341,6 +7674,9 @@ mod tests {
                 "\n            state.dispatch(&list, PSO_EMIT",
             ]
             .concat(),
+            ["maxGate={closed_gate_max_gate:", ".4}"].concat(),
+            ["gateRaw={raw_bridge_gate:", ".4}"].concat(),
+            ["params.misc5[2] = ", "effective_gate;"].concat(),
         ] {
             assert!(
                 source.contains(marker.as_str()),
@@ -7348,6 +7684,7 @@ mod tests {
             );
         }
         assert!(source.contains("readback_copy_due("));
+        assert!(source.contains("effective_bridge_gate("));
     }
 
     /// Source contract for the path-trace bridge tuning (F-013-A, 2026-12-20). The visual
