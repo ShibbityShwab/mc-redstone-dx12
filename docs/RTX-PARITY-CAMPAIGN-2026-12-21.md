@@ -953,3 +953,34 @@ exit; the file has been re-aligned after this launch.
   with fixed jar `9f97ad90…`: launch row **64.5 fps**, masks **1.0000/1.0000**, capture yes;
   steady FG at t≈31.4 s: rendered1246/presented2214, uplift **1.78×**, prepareOk1246/1246,
   guard released, HUD failures0; vanilla startup atlas sprites1332 flags0 size2048.
+
+## Round 36 addendum — two-client parallel capture fixed by 45-frame settle window
+
+- **Root cause:** parallel slots skipped serial FPS phase and entered `P_CAPTURE` on the
+  first post-warm-up frame, present-dumping a not-yet-settled swapchain/texture/RR/FG state
+  under concurrent presentation -> blurred/icon/garbage frames despite capture.ok/warnings[].
+- **Fix (`0d530ba`):** `Dx12BenchEntrypoint` sets `captureStartFrame = frames +
+  PARALLEL_CAPTURE_SETTLE_FRAMES` (**45**) for parallel slots and `tickCapture` waits until
+  that frame before capture. New pure test `parallelCaptureWaitsForPresentedFrameSettleWindow`;
+  worker `lead-r15` Java **BUILD SUCCESSFUL**, **198 tests**; final jar **3,033,425 B** sha
+  prefix **`586987907251f7bf`**. Bench-only Java change; serial matrix path/default visuals
+  unchanged; parallel remains quality-only (no fps claims) with moving timing variation.
+- **Verification:** focused Vista intermediate jar: 8 rows warnings[], moving-pan valid frames
+  191.3/189.7 MAE13.62; **full six-scene two-client quality** `q-settle-20261223-*`:
+  **58/58 rows capture OK, all warnings[]**, max slot luma gap6.24, no blurred/icon
+  corruption; worst pairs (Foundry lamp-flyover, Cavern pan) visually inspected both valid.
+  Final jar focused Vista: warnings[], avenue178.0/178.2 MAE6.24, rings184.2/184.4 MAE0.99,
+  moving pan190.0/190.6 MAE5.69, wing159.8/159.7 MAE1.06. Evidence `q-settle-*` JSONLs
+  (12), clean PNGs, stats under two-client-probe folder; doc
+  `docs/PARALLEL-CAPTURE-SETTLE-FIX-20261222.md`, updated probe doc summary/parity.
+- **Gates:** factory unit `RUN-20261222-040555-762c38` **PASS** 23 steps; smoke
+  `RUN-20261222-040652-c3b9b9` **PASS** 10 checks: **219.2 fps (+2.9%)**, maskRaw **0.309**
+  (+0.5%), maskResolved **0.304** (+0.6%), packaged jar same `58698790…`; no gate failures.
+  Leftover p2 PrismLauncher console from the parallel probe closed cleanly via CloseMainWindow
+  (no javaw/unowned kill).
+- **Round-36 live hand-back:** world reset from template (hash OK), `resourcePacks:[]`, clouds
+  true/128, configs aligned. Tracked live client **PID 26508** (owned48) is in-world at
+  live-forest max-quality all-on on DLL `02877688…` with final jar `58698790…`: launch row
+  **53.6 fps**, masks **1.0000/1.0000**, capture yes; steady FG at t≈32.5 s:
+  rendered1305/presented2331, uplift **1.79×**, prepareOk1305/1305, guard released, HUD
+  failures0; vanilla startup atlas sprites1332 flags0 size2048.
