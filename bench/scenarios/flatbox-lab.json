@@ -5,9 +5,9 @@
       "id": "flatbox-static-yaw0",
       "time": 6000,
       "pose": [
-        2000.5,
+        2400.5,
         100.62,
-        1999.0,
+        2399.0,
         0.0,
         0.0
       ],
@@ -23,10 +23,10 @@
         "gamerule fallDamage false",
         "difficulty peaceful",
         "weather clear",
-        "forceload add 1990 1990 2010 2010",
-        "fill 1990 97 1990 2010 120 2010 minecraft:air",
-        "fill 1990 97 1990 2010 97 2010 minecraft:quartz_block",
-        "fill 1994 98 2005 2006 107 2006 minecraft:quartz_block",
+        "forceload add 2390 2390 2410 2410",
+        "fill 2390 97 2390 2410 120 2410 minecraft:air",
+        "fill 2390 97 2390 2410 97 2410 minecraft:quartz_block",
+        "fill 2394 98 2405 2406 107 2406 minecraft:quartz_block",
         "effect give @s minecraft:resistance 999999 4 true",
         "kill @e[type=!minecraft:player,distance=..64]",
         "time set 6000"
@@ -36,9 +36,9 @@
       "id": "flatbox-static-yaw28",
       "time": 6000,
       "pose": [
-        2000.5,
+        2400.5,
         100.62,
-        1999.0,
+        2399.0,
         28.0,
         0.0
       ],
@@ -54,9 +54,9 @@
       "id": "flatbox-static-pitch18",
       "time": 6000,
       "pose": [
-        2000.5,
+        2400.5,
         100.62,
-        1999.0,
+        2399.0,
         0.0,
         18.0
       ],
@@ -72,9 +72,9 @@
       "id": "flatbox-motion-slow",
       "time": 6000,
       "pose": [
-        2000.5,
+        2400.5,
         100.62,
-        1999.0,
+        2399.0,
         0.0,
         0.0
       ],
@@ -95,9 +95,9 @@
       "id": "flatbox-motion-fast",
       "time": 6000,
       "pose": [
-        2000.5,
+        2400.5,
         100.62,
-        1999.0,
+        2399.0,
         0.0,
         0.0
       ],

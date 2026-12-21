@@ -1,9 +1,9 @@
 {
   "_comment": "Revisit the flatbox white-concrete room after it has been saved to the world, with no row commands or /fill. Distinguishes runtime-rebuilt chunk corruption from normal disk-loaded rendering.",
   "pose": [
-    2000.5,
+    2400.5,
     100.62,
-    1999.0,
+    2399.0,
     0.0,
     0.0
   ],
@@ -20,9 +20,9 @@
       "id": "flatbox-loaded-yaw28",
       "time": 6000,
       "pose": [
-        2000.5,
+        2400.5,
         100.62,
-        1999.0,
+        2399.0,
         28.0,
         0.0
       ],
