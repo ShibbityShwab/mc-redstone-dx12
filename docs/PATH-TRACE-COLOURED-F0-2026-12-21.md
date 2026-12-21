@@ -1,0 +1,203 @@
+# Path-trace coloured-metal specular F0 slice — 2026-12-21
+
+Scope: opt-in `rt_path_trace=1` route only. Files changed: `renderer/crates/shaders/hlsl/rt_path_trace.hlsl`,
+`renderer/crates/rt/src/rtpso.rs` (docs + `path_rr_specular_guide()` accessor, counts unchanged),
+`renderer/crates/rt/src/path_trace.rs` (CPU mirrors + tests), `renderer/crates/native/src/state.rs`
++ `renderer/crates/native/src/exports/w4.rs` (new copy export), `java-mod/.../Dx12PathTracePass.java`,
+`Dx12Native.java`, Java tests, ABI manifest/signatures/`renderer/docs/ABI.md`, and the three
+named path-trace docs. No client launch/stop/deploy, GPU test, instance-config edit, or commit was
+made here. No FFX/FG/NRC internals, LabPBR Java, config/UI, bench scripts, factory policy or
+`Cargo.lock` were edited. One test-only token update was made in `renderer/crates/ffx/src/rayregen.rs`
+because its `the_path_trace_four_signal_dispatch_is_albedo_free_and_pins_the_reapply_contract`
+test pins the Java preview's decode-call variable name; no FFX production code changed.
+
+## Problem
+
+LabPBR metal (`_s` green >= 230, or a per-texel metal sidecar) makes the primary F0 the
+albedo-tinted metal colour: `LoadMaterial` does `f0 = lerp(dielectric, saturate(albedo), metal)`,
+`albedo *= (1 - metal)`; `ApplyLabPbrTextures` does `f0 = saturate(baseAlbedo); albedo =
+baseAlbedo * (1 - metalness)`. `ResolveHitSurface` therefore already returns a full RGB `f0`
+(gold ≈ `[1.0, 0.77, 0.34]`, copper ≈ `[0.95, 0.64, 0.54]`), but the primary path discarded its
+colour:
+
+- the primary BRDF/signal used `f0.x` only (the first-bounce factor was demodulated anyway, so
+  the signals were already scalar-F0-free);
+- the dedicated RGBA8 preview guide `u6` has room for only `a = 128 | F0_7`;
+- `u9` (`OutRRGuideSpecular`, the FFX specular-albedo guide) replicated `sqrt(f0.x)` into RGB.
+
+So preview specular highlights and the material-debug F0 panel were grey for metals, and RR's
+specular guide was scalar even though the underlying `f0` was coloured.
+
+## Mechanism implemented (bounded slice)
+
+**The four RR signal RGB values are unchanged.** `AddDirectPrimary`, `DirectSpecularWithoutF0`,
+`AddDirect` and the bounce-0 indirect throughput are untouched: direct/indirect diffuse still
+carry no first-bounce albedo and direct/indirect specular still carry the GGX
+`D*G/(4*N.V*N.L)` lobe without F0. The RR 1.2.1 albedo-free contract is intact; the first-bounce
+F0 is still re-applied only after denoising, now per channel.
+
+1. **`rt_path_trace.hlsl`**
+   - New `float3 primarySpecularF0RGB = float3(0.0, 0.0, 0.0)` alongside the legacy scalar
+     `float primarySpecularF0`.
+   - Opaque/proxy primary: `primarySpecularF0RGB = f0;` (full resolved RGB F0). Water/glass/ice
+     primary: `primarySpecularF0RGB = float3(F, F, F);` (neutral interface Fresnel).
+   - `OutRRGuideSpecular[pix] = RRGuideAlbedo(primarySpecularF0RGB);` on both covered branches.
+     `RRGuideAlbedo` is the existing sqrt transfer, so `u9` now holds
+     `rgb = sqrt(saturate(F0.rgb))`, `a = 1` — exactly FFX's `specularAlbedo` guide layout (RGB
+     was always the layout; only the content becomes coloured). Sky keeps `sqrt(0.02)` replicated.
+   - `u6` is unchanged (`rgb` diffuse albedo, `a = 128 | round(saturate(f0.x) * 127)`) and the
+     legacy in-band alpha payload is unchanged (it still packs scalar `f0.x`). They are now the
+     scalar fallback only.
+   - No new UAV, register, root constant, descriptor count or shader interface. `u7..u11` and
+     `PATH_TRACE_UAV_COUNT = 11`, `PATH_TRACE_DESCRIPTORS = 26` are unchanged.
+
+2. **`rtpso.rs`** — `path_rr_specular_guide(&self) -> Option<&Texture>` exposes the existing
+   `u9` texture to the new copy export. No new texture, no allocation change, no descriptor
+   change. `ensure_path_guides` still creates the same seven guide textures.
+
+3. **`state.rs` + `exports/w4.rs`** — new native export
+   `dx12RtPathTraceSpecularGuideCopy(ctx, specularTexHandle)` →
+   `Bridge::rt_path_trace_copy_specular_guide` → `rt_path_trace_copy_specular_guide`. It copies
+   the pipeline-owned `u9` (`path_rr_specular_guide()`) into the Java preview pass's own
+   same-size RGBA16F texture on the same open command list, validating with
+   `path_trace_specular_guide_copy_extent` (RGBA16F ordinal 43, same width/height). Returns
+   `false` (after a warn log) when no pipeline/guide exists or the copy is rejected; the Java
+   preview then keeps the scalar F0 fallback for that frame. Counter
+   `rt.path_trace.specular_guide_copy`. RR only reads `u9` as an input guide and never writes
+   it, so the copy is the raygen's unfiltered F0.
+   - **ABI impact:** one additive ABI v2 export in `Dx12Native` (208 Java descriptors vs 207,
+     199 DLL exports on the frozen snapshot unchanged because the snapshot is pre-Rust;
+     `gen_abi.py --check`: `java=208 ... additions=11 doc=fresh`). `abi_manifest.json`
+     `additions` + `methods` entries added, `data/java-signatures.txt` regenerated by
+     `--dump-signatures`, `renderer/docs/ABI.md` regenerated by `--doc-only`. No existing
+     export/signature changed. Older DLLs without the export make the Java call throw and be
+     caught → `f0Guide=false` → exact pre-colour scalar fallback.
+
+4. **`Dx12PathTracePass.java`**
+   - New pass-owned `specularGuideTexture`/`specularGuideView` (RGBA16F, render size, created
+     and closed with the signals/guide/emission).
+   - `run()` calls `Dx12Native.dx12RtPathTraceSpecularGuideCopy(ctx, specularGuideTexture.handle())`
+     after the path-trace/RR dispatch; `f0Guide` gates a new compile-time define
+     `PT_F0_GUIDE_DEDICATED 1|0` (`specularGuideDefine`) and is part of the pipeline cache key
+     (`compositeF0Guide` / `historyF0Guide`), so a fallback frame never reuses an RGB pipeline.
+   - The SRV table is now always nine entries `t0..t8`: `t0..t4` signals, `t5` u6 guide, `t6`
+     emission, `t7` Stage-C history when active (else a duplicate of the t8 guide keeps the
+     dense table contiguous; the shader never reads t7 without history), `t8` RGBA16F specular
+     F0 guide. `Texture2D<float4> History : register(t7);` is unchanged.
+   - All three preview shaders gain `#if PT_F0_GUIDE_DEDICATED Texture2D<float4>
+     PrimarySpecularGuide : register(t8); #endif` and the identical
+     `float3 DecodeSpecularGuide(float4 guide) { float3 s = saturate(guide.rgb); return s * s; }`.
+     They first decode the scalar fallback exactly as before into `specularF0Scalar`
+     (`u6` 7-bit F0 or the legacy alphas), replicate it into `float3 specularF0`, and when the
+     RGB copy is available override it with `DecodeSpecularGuide(PrimarySpecularGuide.Load(...))`.
+     - **Guided composite:** `float3 specular = NonNeg(ds.rgb + is.rgb) * specularF0;` (the text
+       is unchanged; `specularF0` is now float3). `specLum`/`specColor` are derived from the
+       tinted specular, so coloured metal highlights show their tint in the default guided
+       preview too. For neutral F0 (dielectric, water, non-metal) the RGB value equals the
+       scalar value to RGBA16F precision, so non-metal output is unchanged.
+     - **Full-primary:** `float3 specular = specularF0 * (NonNeg(ds.rgb) + NonNeg(is.rgb));`.
+       `FullPrimaryNeighbour` returns `out float3 nSpecularF0`, the denoise guide distance is
+       `dot(dAlbedo, dAlbedo) + 2.0 * dot(dF0, dF0)` with `float3 dF0` (isotropic 3-channel
+       guide; RGB F0 differences now separate gold from copper), and `DenoiseFullPrimary`
+       takes `float3 specularF0`. Emission, history, auto exposure, ACES/Reinhard and sRGB are
+       unchanged.
+     - **Material debug:** `F0View(float3)` returns the true F0 colour (no fixed warm monochrome
+       tint); `MetalLikely(float3)` uses `max(specularF0.r, max(specularF0.g, specularF0.b))`
+       in the existing `smoothstep(0.08, 0.50, …)` heuristic. Gold/copper panels now show their
+       warm F0 tint; dielectrics stay gray/dark.
+   - One-shot logs: `[rt-path-trace] primary specular F0 guide=RGBA16F <w>x<h> native=u9
+     copy=dx12RtPathTraceSpecularGuideCopy preview=t8 layout=rgb:sqrt(F0_rgb),a:1; fallback=scalar
+     u6/legacy F0 replicated` and, on failure, `... primary specular F0 guide=scalar fallback
+     (dx12RtPathTraceSpecularGuideCopy failed; u6/legacy F0 replicated across RGB)`. Frame
+     counters `f0GuideFrames` / `f0GuideScalarFallbackFrames`. The full-primary / material-debug
+     mode lines now include `f0Guide=u9-rgb|u6-scalar-fallback` and the debug panel label is
+     `specularF0RGB`.
+
+## State/precision notes
+
+- `u9` is RGBA16F sqrt-encoded: the decode squares `saturate(guide.rgb)`, so F0 is carried with
+  ~11 bits of mantissa near 1.0 and better relative precision near 0.04. It is strictly more
+  precise than the 7-bit scalar fallback.
+- The RGB F0 is the same `ResolveHitSurface` F0 the subsequent-bounce `AddDirect` uses; the
+  primary guide now matches it per channel instead of collapsing it to red.
+- Fresnel direction dependence is still not in the guide (the current primary BRDF is a
+  demodulated lobe re-applied by F0, not Schlick-at-VdotH); the slice changes F0 from scalar to
+  RGB, not the Fresnel approximation. Lobe sampling probability remains `FresnelSchlick(f0.x,
+  ndotv)` — a valid importance choice that does not bias the estimator (the F0 factor is applied
+  only after RR), though for strongly red-poor metals it is not optimal variance-wise.
+- The legacy `u6` / in-band scalar remains `f0.x` (unchanged). If the new copy fails, a metal
+  preview falls back to red-channel-only grey exactly as before (honest partial fallback).
+- `u9` is written by the raygen and read (never modified in place) by FFX's path-trace RR
+  dispatch; the Java copy runs after that dispatch on the same command list. The copy is the
+  same pattern as the existing u6/u10 copies and adds one render-resolution RGBA16F copy per
+  frame (24 B/pixel read + write, ~14.7 MiB traffic at 1280x720; unmeasured).
+
+## Tests / verification run here
+
+- `cargo fmt --all` (after edits) — clean.
+- `cargo test -p redstone-rt --lib --offline`: **222 passed, 0 failed, 1 ignored** (was 220
+  passed; two new tests).
+  - New `path_trace::tests::coloured_metal_f0_is_carried_in_rgb_by_the_rr_specular_guide`:
+    gold/copper/neutral sqrt guide round-trip, saturation/non-finite handling, raw-signal
+    independence + per-channel reapply vs scalar fallback, LabPBR metal F0/diffuse algebra.
+  - New `path_trace::tests::coloured_f0_guide_copy_is_pinned_across_shader_native_abi_and_java`:
+    pins `primarySpecularF0RGB`, both covered u9 writes, u6/legacy scalar unchanged, accessor,
+    native copy function/extent/counter, JNI export, `Dx12Native.java`, all Java shader/copy/
+    log/denoise tokens, and the manifest/ABI/signatures entries.
+  - Existing pins updated for the intentional changes (`primarySpecularF0RGB = f0/float3(F...)`,
+    u9 `RRGuideAlbedo(primarySpecularF0RGB)`, `specularF0Scalar` decode variable, RGB denoise
+    formula).
+- `cargo test -p redstone-shaders --offline`: **8 passed + 1 doctest** (build-time DXC shader
+  compile of the edited HLSL succeeded).
+- `cargo test -p redstone-ffx --lib --offline`: **157 passed** (one Java-token pin updated to
+  `specularF0Scalar`; no FFX production code changed).
+- `cargo test -p redstone-rt --test path_trace_gpu --no-run --offline`: compiles (GPU probe is
+  `#[ignore]`, not run).
+- `cargo test -p redstone-native --lib --offline`: **88 passed, 0 failed, 22 ignored**.
+- `python renderer/tools/abi/gen_abi.py --check`: `OK java=208 exports=199 manifest=210
+  orphans=2 implemented=151 stubs=59 unaccounted=0 signatures=208 ... additions=11 ... doc=fresh`.
+- Java (`JAVA_HOME=<legacy jdk-25.0.5.1+2>`, `GRADLE_USER_HOME=<legacy default-workspace>\.gradle`,
+  `TEMP=TMP=<repo>\renderer\target\tmp-test\java`, `--offline --no-daemon`):
+  `gradlew.bat test` — **BUILD SUCCESSFUL**; includes new
+  `PathTraceColouredF0Test` (5 tests) and the updated
+  PreviewModes/DedicatedGuide/FullPrimaryQuality/EmissionDebug/PrimaryEmission tests.
+  (The first run without a writable `TEMP/TMP` failed 13 unrelated temp-file tests with
+  `AccessDeniedException` under `C:\Users\SHIBBI~1\AppData\Local\Temp`; with the repo temp dir
+  all pass — environmental, not code.)
+
+## Expected runtime effect (lead validation)
+
+- With `rt_path_trace=1` (guided or `DX12_PT_FULL_PRIMARY=1`), `latest.log` should show the new
+  `primary specular F0 guide=RGBA16F ... native=u9 copy=dx12RtPathTraceSpecularGuideCopy
+  preview=t8` line once, and the per-frame counter `rt.path_trace.specular_guide_copy` should
+  track path RR frames. A `primary specular F0 guide=scalar fallback` line means the copy was
+  unavailable (old DLL or size/format mismatch) and the old grey metal behaviour is expected.
+- On the synthetic all-metallic LabPBR pack, `DX12_PT_MATERIAL_DEBUG=f0` should show warm gold/
+  copper coloured metal patches instead of warm monochrome brightness; `metal` should be
+  unchanged in shape (uses max channel). In `DX12_PT_FULL_PRIMARY=1`, highlights on gold/copper
+  metal should carry their tint (specular = F0.rgb * lobe) rather than neutral grey; the
+  default guided preview's highlight tint should also shift warm for those metals while
+  non-metal pixels stay effectively unchanged.
+- RR's `specularAlbedo` guide is now coloured metal F0, so RR's chroma denoising has the right
+  per-channel guide. No claim of a measured image win until the lead's A/B captures.
+
+## Residual risk / not done here
+
+1. **No GPU or live-client run in this unit.** DXC build-time compile, Rust/Java unit tests and
+   ABI check only; the `u9` → copy → t8 read and actual gold/copper appearance are unverified on
+   hardware. The lead's rebuilt-DLL run is required.
+2. **`u9` shared by RR and preview.** The copy is issued after `dispatch_path_trace`; if a future
+   FFX version wrote to `specularAlbedo` in place, the preview would copy FFX-modified data.
+   The current FSDK 2.4 path only reads guides; pin this if FFX is upgraded.
+3. **Scalar fallback is red-only.** When `dx12RtPathTraceSpecularGuideCopy` returns false, the
+   preview uses `f0.x` replicated (previous behaviour). No new path for a failed copy.
+4. **Fresnel approximation unchanged** (no direction-dependent Schlick term in the guide) and
+   primary lobe selection still uses `f0.x` only (unbiased, possibly noisier for red-poor
+   coloured metals).
+5. **Legacy `u6` alpha / in-band 7-bit payload stays scalar** (ABI/format compatibility). Tools
+   reading only `u6` still see a scalar F0; this slice adds no third guide texture.
+6. **Extra per-frame copy cost unmeasured** (one full-res RGBA16F copy + one SRV descriptor),
+   expected small at 1280x720.
+7. **Material debug `metal-likely` is still a heuristic** based on the strongest F0 channel;
+   a low-albedo metal can still fall below 0.50, and grazing water F can still look metal-like.
+   Roughness/normal are still not shown (outside this slice).

@@ -5357,7 +5357,8 @@ mod tests {
         .expect("read Dx12PathTracePass.java");
         for token in [
             "bool DecodePrimaryGuide(float lowValue, float highValue,",
-            "bool covered = DecodePrimaryGuide(dd.a, ds.a, diffuseAlbedo, specularF0);",
+            "bool covered = DecodePrimaryGuide(dd.a, ds.a, diffuseAlbedo, specularF0Scalar);",
+            "float3 specularF0 = float3(specularF0Scalar, specularF0Scalar, specularF0Scalar);",
             "float3 diffuse = NonNeg(dd.rgb + id.rgb) * diffuseAlbedo;",
             "float3 specular = NonNeg(ds.rgb + is.rgb) * specularF0;",
         ] {

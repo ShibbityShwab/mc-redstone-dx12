@@ -327,6 +327,19 @@ public final class Dx12Native {
      */
     public static native boolean dx12RtPathTraceEmissionCopy(long ctx, long emissionTexHandle);
 
+    /**
+     * Opt-in path-tracer full-RGB specular F0 guide copy (ABI v2 addition, coloured-metal F0
+     * slice): copies the native pipeline-owned RGBA16F specular-albedo guide (u9, written by the
+     * path raygen as {@code rgb = sqrt(saturate(F0.rgb))}, alpha 1; Ray Regeneration only reads
+     * it as its specularAlbedo guide) into the caller's own RGBA16F preview target on the same
+     * open command list. {@code specularTexHandle} is the {@code Dx12GpuTexture.handle()} of
+     * that same-size target. Returns {@code true} only when the guide exists and the copy was
+     * recorded; {@code false} means the Java preview keeps the scalar 7-bit F0 from u6 / the
+     * legacy alphas replicated across RGB for that frame. Called only while
+     * {@code rt_path_trace=1}.
+     */
+    public static native boolean dx12RtPathTraceSpecularGuideCopy(long ctx, long specularTexHandle);
+
     /** One-shot 5-band reflection readback (blocking; diagnostics cadence only). */
     public static native String dx12RtReflectionStats(long texHandle, String tag,
         String label);

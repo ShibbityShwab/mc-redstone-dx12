@@ -592,3 +592,19 @@ combined linear HDR value goes through auto exposure (default on, key 0.10) × m
 `PT_EXPOSURE`, the ACES (default) or Reinhard fit, and one sRGB encode. The guided preview's
 ACES-fitted additive emission and the material-debug exclusion are untouched. No HLSL, native
 channel, copy export, descriptor or ABI changed in this slice.
+
+## Coloured-metal specular F0 slice (2026-12-21) — emission contract unchanged
+
+The opt-in path-trace preview gained a full-RGB specular F0 guide: the path raygen's `u9`
+specular-albedo guide now carries `rgb = sqrt(saturate(F0.rgb))` (coloured LabPBR metal F0),
+and the additive export `dx12RtPathTraceSpecularGuideCopy` copies the same RGBA16F texture into
+the Java preview target sampled at `t8` for guided/full-primary/material-debug. Emission is
+untouched: `u10` is still the dedicated additive linear-HDR channel, `dx12RtPathTraceEmissionCopy`
+still copies it to `t6`, full-primary still adds it after the RGB-F0 re-applied reconstruction
+(and before auto exposure/ACES/sRGB), the guided preview still adds its ACES-fitted contribution,
+and material debug still excludes it. History remains `t7`; the preview pipeline SRV table grew
+from 7/8 to a dense 9 entries `t0..t8` (specular F0 guide at `t8`), which is the only emission-
+adjacent binding change (none to `t6`). The four RR signal RGB values, `u6` and the albedo-free
+contract are unchanged. Details, ABI impact, tests and residual risk:
+[`PATH-TRACE-COLOURED-F0-2026-12-21.md`](PATH-TRACE-COLOURED-F0-2026-12-21.md). No GPU/live
+validation was run in this slice.

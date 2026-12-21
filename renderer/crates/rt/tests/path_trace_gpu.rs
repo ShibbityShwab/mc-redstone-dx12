@@ -696,7 +696,8 @@ fn path_trace_signals_cover_the_synthetic_scene() {
                     );
                 }
                 assert_eq!(rr_diffuse[3], 1.0);
-                // u9: sqrt-encoded scalar F0 in RGB, alpha 1.
+                // u9: sqrt-encoded FULL RGB F0 (coloured metal F0; scalar F replicated for
+                // dielectrics), alpha 1.
                 for channel in &rr_specular[..3] {
                     assert!(
                         (0.0..=1.0).contains(channel),

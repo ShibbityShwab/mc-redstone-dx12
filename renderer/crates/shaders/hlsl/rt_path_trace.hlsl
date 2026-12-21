@@ -56,6 +56,12 @@
 //   * Primary sky keeps the physical `SkyRadiance()` in DirectDiffuse.rgb (with the sky guide
 //     sentinel in the direct alphas: both direct alphas are 0), so uncovered pixels are not
 //     re-modulated and keep the carrier sky.
+//   * Coloured-metal F0 slice: the primary BRDF/signals stay scalar-demodulated (the GGX lobe
+//     without F0, unchanged), but the first-bounce specular guide is now full RGB. The resolved
+//     `f0` (which LoadMaterial / ApplyLabPbrTextures already build as albedo-tinted metal F0) is
+//     written sqrt-encoded per channel to u9; the preview re-applies it per channel, so gold/
+//     copper metal keeps its tint in full-primary and in RR's specular-albedo guide. u6's alpha
+//     and the legacy in-band payload keep the scalar `f0.x` for backward-compatible fallback.
 //
 // This file is a research prototype, not the final renderer:
 //   * normals prefer per-face hit attributes; without them they fall back to
@@ -149,9 +155,16 @@
 //      1/3 foliage/cutout, 2/3 water). Sky writes the shared G-buffer's neutral guide
 //      (up normal, roughness 1, material 0), not the NRC zero sentinel.
 //   u8 RRGuideDiffuse: RGBA16F, rgb = sqrt(saturate(primary linear diffuse albedo)), a = 1.
-//   u9 RRGuideSpecular: RGBA16F, rgb = sqrt(saturate(primary scalar F0)) replicated, a = 1.
-//      u7..u9 are written by every raygen path and consumed only by the path-trace RR dispatch
-//      (`redstone_ffx::rayregen::dispatch_path_trace`); the four RR signals stay albedo-free.
+//   u9 RRGuideSpecular: RGBA16F, rgb = sqrt(saturate(primary specular F0)) FULL RGB (the
+//      resolved `ResolveHitSurface` F0, so LabPBR metals keep their albedo-tinted F0; water/
+//      glass/ice write the scalar interface Fresnel F replicated across RGB), a = 1. u7..u9 are
+//      written by every raygen path and consumed by the path-trace RR dispatch
+//      (`redstone_ffx::rayregen::dispatch_path_trace`) as the FFX specular-albedo guide; the four
+//      RR signals stay albedo-free. u9 is ALSO the source of the optional full-RGB F0 preview
+//      guide: `dx12RtPathTraceSpecularGuideCopy` copies it (RGBA16F, after RR -- the provider
+//      only reads guides) into the Java preview target sampled at t8, and the preview squares
+//      each channel to recover F0. When that copy is unavailable the preview keeps the scalar
+//      7-bit F0 from u6 / the legacy alphas replicated across RGB (the pre-colour behaviour).
 //   u10 PrimaryEmission: RGBA16F, rgb = linear-HDR primary emission (terrain LoadMaterial/LabPBR
 //      or proxy emission, clamped to [0,64]), a = 1 on a covered primary hit, 0 on primary sky.
 //      Never read or written by RR/NRC/FSR4/FG; copied to Java by `dx12RtPathTraceEmissionCopy`.
@@ -2247,8 +2260,12 @@ void PathTraceRayGen()
     // Primary baked brightness/light-map attenuation (1.0 when attributes are absent).
     float primaryAttenuation = 1.0;
     // First-bounce reflectance removed from the four signals and packed into the direct alphas.
+    // `primarySpecularF0` is the scalar channel of the legacy in-band payload / u6 alpha (f0.x for
+    // opaque hits, the interface Fresnel F for dielectrics); `primarySpecularF0RGB` is the full
+    // coloured F0 written sqrt-encoded to the RR specular guide u9 and re-applied by the preview.
     float3 primaryDiffuseAlbedo = float3(0.0, 0.0, 0.0);
     float primarySpecularF0 = 0.0;
+    float3 primarySpecularF0RGB = float3(0.0, 0.0, 0.0);
     // First-continuation ray hit distance for the indirect signal alphas (0 = miss / no ray).
     float firstContinuationDistance = 0.0;
     // World-space screen-pixel footprint at the current shading vertex. It is the AnyHit
@@ -2285,6 +2302,7 @@ void PathTraceRayGen()
         // without (1-F). Re-applying (F, 1-F) after RR reproduces the Fresnel split exactly.
         primaryDiffuseAlbedo = float3(1.0 - F, 1.0 - F, 1.0 - F);
         primarySpecularF0 = F;
+        primarySpecularF0RGB = float3(F, F, F);
         // Reflection ray into both TLAS families. The class roughness perturbs the mirror
         // direction with a GGX half-vector (water is nearly a mirror; ice is noticeably rough).
         // A nearer WaterScene hit resolves one secondary dielectric event; an opaque hit keeps
@@ -2474,8 +2492,9 @@ void PathTraceRayGen()
         // (1-F) diffuse-side and F specular-side first-interface reflectance in sqrt encoding.
         OutRRGuideNormal[pix] = RRGuideNormal(N, optics.roughness, RT_PATH_RR_MATERIAL_WATER);
         OutRRGuideDiffuse[pix] = RRGuideAlbedo(primaryDiffuseAlbedo);
-        OutRRGuideSpecular[pix] = RRGuideAlbedo(float3(primarySpecularF0, primarySpecularF0,
-                                                       primarySpecularF0));
+        // Full RGB specular guide: the dielectric entry Fresnel F is neutral (replicated), so
+        // this is the same texel as the old scalar form for water/glass/ice.
+        OutRRGuideSpecular[pix] = RRGuideAlbedo(primarySpecularF0RGB);
         // The entry interface itself is not emissive; reflected/transmitted secondary emission
         // remains part of the RR signals above and is not primary emission.
         OutPrimaryEmission[pix] = float4(0.0, 0.0, 0.0, 1.0);
@@ -2534,9 +2553,12 @@ void PathTraceRayGen()
         primaryAttenuation = HitAttributeAttenuation(primaryAttributes);
     }
     primaryDiffuseAlbedo = albedo;
-    // The current primary BRDF is scalar-F0 (AddDirectPrimary removes f0.x); keep the guide
-    // scalar in step with the reflectance actually factored out of the signal.
+    // Legacy scalar guide (u6 alpha / in-band payload): keep f0.x exactly as before so the
+    // fallback preview is unchanged. The full coloured F0 (LoadMaterial/ApplyLabPbrTextures
+    // already lerp f0 toward the block albedo for LabPBR metals) goes to the RGB specular guide
+    // u9, which both RR and the full-primary/guided preview consume.
     primarySpecularF0 = f0.x;
+    primarySpecularF0RGB = f0;
     // Primary emission is additive and must not be multiplied by the first-bounce guide after
     // RR, so it is intentionally not added to any RR signal (see the header comment). Capture
     // the resolved terrain/LabPBR or proxy emission for the dedicated additive u10 channel.
@@ -2681,12 +2703,13 @@ void PathTraceRayGen()
     OutGuideAlbedo[pix] = float4(saturate(primaryGuideAlbedo), saturate(primaryGuideRoughness));
     // Path-primary RR guides (u7..u9): resolved shading normal/roughness/material type and
     // sqrt-encoded first-bounce diffuse/specular reflectance. The four RR signals above remain
-    // albedo-free; these are separate outputs consumed only by RR's guide descriptors.
+    // albedo-free; these are separate outputs consumed by RR's guide descriptors (`u9` is also
+    // copied to the preview as the full RGB F0 guide). `u9` carries the full coloured F0 so
+    // gold/copper LabPBR metal keeps its tint in the RR specular guide and the preview.
     OutRRGuideNormal[pix] = RRGuideNormal(primaryGuideNormal, primaryGuideRoughness,
                                           primaryGuideMaterialType);
     OutRRGuideDiffuse[pix] = RRGuideAlbedo(primaryGuideAlbedo);
-    OutRRGuideSpecular[pix] = RRGuideAlbedo(float3(primarySpecularF0, primarySpecularF0,
-                                                   primarySpecularF0));
+    OutRRGuideSpecular[pix] = RRGuideAlbedo(primarySpecularF0RGB);
 }
 
 [shader("closesthit")]

@@ -477,6 +477,18 @@ Retract proxy/cutout/particle-artifact labels; proxy-artifact leaf closed not-a-
 relaunched all-on FG guard fleet-round40-live garden pose DLLef9b4e6f 29.0fps masks0.957/0.940
 capture, config aligned all-on, options restored mipmapLevels4/resourcePacks[]. Real issue remains
 motion overlay; guard mitigation awaiting user movement test. Goal active.
+**Round 41 — coloured-metal F0 guide slice landed:** RR u9 now writes sqrt(F0.rgb) (RGB F0 from
+LabPBR dielectric/metal base colour; four albedo-free signals unchanged); new ABI export
+dx12RtPathTraceSpecularGuideCopy copies u9 to Java t8; preview decodes rgb² and uses float3 F0 in
+guided/full-primary/denoise/material-debug; scalar u6 fallback retained. ABI java208/exports199/
+manifest210/implemented151/additions11. Java165 tests (PathTraceColouredF0Test5), rt222, ffx157,
+native88, shaders green, fmt/ABI OK, 60 DXC variants. Runtime DLL
+`04c1483ea9893436904596321b9b9724924440d720bb82821de4d4575bd8c912`: guided garden log F0 guide
+RGBA16F nativeu9 copy previewt8 active, 27.4fps masks.928/.909; material-debug f0 with metallic
+LabPBR pack logs f0Guide=u9-rgb and shows true per-material colour F0 (green/brown/grey/white)
+ vs scalar grey; pack uninstalled/options restored. Live fleet-round41-live garden all-on with FG
+guard new DLL 29.0fps masks.938/.923 capture, config aligned all-on, options resourcePacks[]/mip4.
+Goal active.
 Default-hybrid no-regression: after pinning LOD off in the bench shipped-profile, a focused
 direct smoke measured 103.9 fps (p50 9.44 ms, p99 12.64 ms, windowFocused=true, masks within ~1.5%).
 Automated factory smoke rows were marked `windowFocused=false` by the new telemetry and were

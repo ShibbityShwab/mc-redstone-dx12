@@ -166,17 +166,18 @@ final class PathTracePrimaryEmissionTest {
         assertEquals("#define PT_EMISSION_AVAILABLE 0\n",
             Dx12PathTracePass.emissionDefine(false));
         assertTrue(source.contains(
-            "final String shader = guideDefine(dedicated) + emissionDefine(emission) + source;"));
+            "final String shader = guideDefine(dedicated) + emissionDefine(emission)\n"
+                + "                + specularGuideDefine(f0Guide) + source;"));
         assertTrue(source.contains("&& compositeEmission == emission"));
         assertTrue(source.contains("&& historyEmission == emission"));
         assertTrue(source.contains(
-            "long pipeline = compositePipeline(texfmt, wantHistory, dedicatedGuide, primaryEmission);"));
+            "long pipeline = compositePipeline(texfmt, wantHistory, dedicatedGuide, primaryEmission,\n"
+                + "            f0Guide);"));
         assertTrue(source.contains(
-            "pipeline = compositePipeline(texfmt, false, dedicatedGuide, primaryEmission);"));
-        // Always seven inputs without history (t0..t6) and eight with history (t0..t7), so the
-        // dense binding table never shifts when the guide or emission copy falls back.
-        assertTrue(source.contains("new int[]{3, 3, 3, 3, 3, 3, 3}, 0, 0);"));
-        assertTrue(source.contains("new int[]{3, 3, 3, 3, 3, 3, 3, 3}, 0, 0);"));
+            "pipeline = compositePipeline(texfmt, false, dedicatedGuide, primaryEmission, f0Guide);"));
+        // Always nine inputs t0..t8: signals, guide t5, emission t6, history/filler t7 and the
+        // full-RGB F0 guide t8, so the dense binding table never shifts on a copy fallback.
+        assertTrue(source.contains("new int[]{3, 3, 3, 3, 3, 3, 3, 3, 3}, 0, 0);"));
         assertTrue(source.contains("compositeEmission = false;"));
         assertTrue(source.contains("historyEmission = false;"));
         assertTrue(source.contains("compositeEmission = emission;"));

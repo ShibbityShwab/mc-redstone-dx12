@@ -36,6 +36,16 @@ existing Stage-C history. `DX12_PT_FULL_PRIMARY_AUTO_EXPOSURE=0` restores the ma
 compiled into full-primary pipelines only; with `DX12_PT_FULL_PRIMARY` unset the guided/default
 preview shaders and pipelines are unchanged. See §3.3, §3.4 and §8.
 
+**Round 31 / coloured-metal F0 slice (2026-12-21):** the first-bounce specular guide is now full
+RGB. The path raygen writes `rgb = sqrt(saturate(F0.rgb))` to its RR specular-albedo guide (`u9`)
+and the new additive export `dx12RtPathTraceSpecularGuideCopy` copies that same RGBA16F texture
+into this pass's `t8` target; guided, full-primary and material-debug then re-apply F0 per channel
+(so LabPBR gold/copper metal shows its tint; the material-debug F0 panel shows the true RGB F0).
+When the copy is unavailable the shaders fall back to the scalar 7-bit `u6`/legacy F0 replicated
+across RGB, exactly the pre-colour behaviour. The four albedo-free RR signal RGB values, `u6`,
+`u7`, `u8`, the history `t7` binding, and all existing env switches are unchanged. Details and
+ABI impact: `PATH-TRACE-COLOURED-F0-2026-12-21.md`.
+
 ## 1. Environment switches
 
 All switches are read **once at class initialization** into `static final` fields
@@ -89,9 +99,16 @@ Source of truth: `renderer/crates/shaders/hlsl/rt_path_trace.hlsl` and
   compiles the `PT_GUIDE_DEDICATED 0` pipeline for that frame and `DecodePrimaryGuide` decodes
   those alphas instead. Round 16 proved the RR provider does not reliably carry this payload
   through its passes (most pixels came back zero), so it is never the primary route.
-- `diffuseAlbedo` is linear `BaseColor * (1-metalness)` for opaque surfaces; scalar `specularF0`
-  is `lerp(0.04, albedo, metalness)` after the LabPBR/material decode. For water/glass primary
-  hits the guide is the first-interface Fresnel split: `diffuseAlbedo = 1-F`, `specularF0 = F`.
+- `diffuseAlbedo` is linear `BaseColor * (1-metalness)` for opaque surfaces. Since the Round 31
+  coloured-F0 slice the specular guide is a `float3`: the full resolved `f0` =
+  `lerp(dielectric, albedo, metalness)` (LabPBR metal F0 is albedo-tinted: gold ≈
+  `[1.0, 0.77, 0.34]`, copper ≈ `[0.95, 0.64, 0.54]`). It travels sqrt-encoded in `u9`
+  (`rgb = sqrt(saturate(F0.rgb))`, `a = 1`) and is copied to Java's `t8` target by
+  `dx12RtPathTraceSpecularGuideCopy`; `DecodeSpecularGuide` squares the channels. When that copy
+  is unavailable the scalar 7-bit `specularF0` from `u6`/legacy alphas is replicated into RGB
+  (the pre-colour fallback; for opaque hits it is `f0.x`, i.e. the red channel). For water/glass
+  primary hits the guide is the first-interface Fresnel split: `diffuseAlbedo = 1-F`,
+  `specularF0.rgb = (F, F, F)`.
 - **Primary sky**: `DirectDiffuse.rgb` holds the physical `SkyRadiance()` (sun disk + glow +
   night stars, clamped by the firefly limit), the guide payload is zero and all other buckets are
   zero. It must not be multiplied by the guide.
@@ -116,11 +133,16 @@ fallback branch):
 
 ```hlsl
 float3 diffuse  = diffuseAlbedo * (NonNeg(DirectDiffuse.rgb) + NonNeg(IndirectDiffuse.rgb));
-float3 specular = float3(specularF0, specularF0, specularF0)
+float3 specular = specularF0 // float3: RGB F0 from t8 when PT_F0_GUIDE_DEDICATED=1
                 * (NonNeg(DirectSpecular.rgb) + NonNeg(IndirectSpecular.rgb));
 float3 radiance = covered ? (diffuse + specular) : NonNeg(DirectDiffuse.rgb);
 radiance += NonNeg(PrimaryEmission.Load(int3(p, 0)).rgb); // PT_EMISSION_AVAILABLE=1
 ```
+
+(Round 31: `specularF0` is a `float3`, decoded from `PrimarySpecularGuide : register(t8)` when
+the RGB guide copy is available and otherwise replicated from the scalar 7-bit u6/legacy F0. The
+3x3 denoise compares `float3 dF0` with `2.0 * dot(dF0, dF0)`; every other line above is
+unchanged.)
 
 - `NonNeg(c) = max(c, 0.0)` is applied per bucket before weighting (RR can ring negative), not
   after the sum, so the guide weights each denoised bucket once.
@@ -305,23 +327,25 @@ blends Stage-C history.
   thirds:
   - **left third — diffuseAlbedo**: `float4(diffuseAlbedo, 1.0)`. With LabPBR metallic this is
     `BaseColor * (1-metalness)`, so a fully metallic block goes black here.
-  - **middle third — scalar specularF0**: warm monochrome
-    `float3(F0, F0*0.82, F0*0.40)`. A dielectric stays dark (F0 = 0.04 default); a LabPBR metal
-    rises toward the block albedo and appears bright warm.
+  - **middle third — specularF0 (RGB, Round 31)**: `F0View(float3)` returns the true RGB F0
+    colour: a neutral dielectric stays dark gray (0.04 default), a LabPBR gold/copper metal shows
+    its warm albedo-tinted F0. Before the coloured-F0 slice this panel was the fixed warm
+    monochrome `float3(F0, F0*0.82, F0*0.40)` of the scalar 7-bit F0; when the RGB guide copy is
+    unavailable the panel is that old scalar look replicated across RGB.
   - **right third — derived high-F0 / metal-likely mask**:
-    `m = smoothstep(0.08, 0.50, specularF0)`,
+    `m = smoothstep(0.08, 0.50, max(specularF0.r, max(specularF0.g, specularF0.b)))`,
     `lerp(float3(0.02,0.06,0.16), float3(0.08,0.95,0.35), m)`. Dielectric F0 is <= 0.07 in this
     path (0.04 default, 0.055 specular, 0.07 glass), so the mask is dark blue for dielectrics and
-    green/yellow as scalar F0 rises above the dielectric ceiling.
-- Single views: `albedo`/`2` = diffuseAlbedo full screen; `f0`/`3` = warm F0 full screen;
+    green/yellow as the strongest F0 channel rises above the dielectric ceiling.
+- Single views: `albedo`/`2` = diffuseAlbedo full screen; `f0`/`3` = true RGB F0 full screen;
   `metal`/`4` = metal-likely mask full screen.
 
 Honest limits of this debug view:
 
 - It is a **guide view, not a metalness/roughness/normal G-buffer**. `metal-likely` is derived
-  from scalar F0 only: a LabPBR metal with a low block albedo can produce an F0 below 0.50 and
-  show only partially green, and a grazing water hit can have F = F0 high enough to look
-  "metal-likely" even though it is a dielectric Fresnel guide.
+  from the strongest F0 channel only: a LabPBR metal with a low block albedo can produce an F0
+  below 0.50 and show only partially green, and a grazing water hit can have F = F0 high enough
+  to look "metal-likely" even though it is a dielectric Fresnel guide.
 - **Roughness and shading normal are not available in the four signal alpha channels.** The path
   shader writes them to the NRC bridge guide textures `OutGuideNormal` (u4) and `OutGuideAlbedo`
   (u5), but this pass binds only the four signals and the Java-visible guide contract has no
@@ -330,6 +354,8 @@ Honest limits of this debug view:
   decoded payload (only block-average values feed the scalar F0/albedo guide).
 - The debug view is intentionally not lit: it makes metallic LabPBR (`diffuseAlbedo -> 0`,
   `F0 -> albedo`) visually obvious in a screenshot without depending on exposure or RR quality.
+  Since Round 31 the F0 panel is the full RGB F0 (gold/copper tint visible); it falls back to the
+  scalar 7-bit value replicated across RGB only when the `t8` copy is unavailable.
 
 ### 4.1 `DX12_PT_EMISSION_DEBUG=1|brightness` — primary-emission channel view
 
@@ -399,7 +425,14 @@ On the first successful path-trace dispatch in an opt-in mode, `System.err` (whi
 [rt-path-trace] primary guide=legacy in-band alphas (dedicated RGBA8 guide unavailable; RR alpha preservation not guaranteed)
 [rt-path-trace] primary emission=RGBA16F <w>x<h> native=u10 copy=dx12RtPathTraceEmissionCopy preview=t6 additive=linear-HDR; sky=0
 [rt-path-trace] primary emission=unavailable (dx12RtPathTraceEmissionCopy failed; preview emission addition disabled for this frame)
+[rt-path-trace] primary specular F0 guide=RGBA16F <w>x<h> native=u9 copy=dx12RtPathTraceSpecularGuideCopy preview=t8 layout=rgb:sqrt(F0_rgb),a:1; fallback=scalar u6/legacy F0 replicated
+[rt-path-trace] primary specular F0 guide=scalar fallback (dx12RtPathTraceSpecularGuideCopy failed; u6/legacy F0 replicated across RGB)
 ```
+
+The Round 31 F0 lines are one-shot (`f0GuideFrames` / `f0GuideScalarFallbackFrames` count
+frames); the full-primary and material-debug mode lines also include
+`f0Guide=u9-rgb|u6-scalar-fallback` and the full-primary formula string reads
+`specularF0RGB*(DirectSpecular+IndirectSpecular)`.
 
 The guide line is printed once when the dedicated guide first succeeds and once if the legacy
 fallback is ever taken; it is diagnostic for all modes (including GUIDED, where the guide now
@@ -518,8 +551,10 @@ Expected runtime behavior (to be confirmed in a live A/B by the owner of the cli
    guide/coverage is no longer the suspect — read back the dedicated guide and material-debug
    view together.
 7. **Material debug cannot show roughness or normal**, and `metal-likely` is a heuristic derived
-   from scalar F0 (see caveats in §4). Colored metal F0 and per-texel maps would need a wider
-   guide / PT-01 native hand-off, outside this write scope.
+   from the strongest F0 channel (see caveats in §4). Coloured metal F0 is carried since Round 31
+   via the RGB `u9` guide copy (`t8`, `dx12RtPathTraceSpecularGuideCopy`); the scalar 7-bit `u6`
+   F0 remains only as the fallback. Per-texel F0/roughness/normal maps are still not part of the
+   decoded guide (only ~11-bit RGBA16F sqrt F0 + 8-bit diffuse albedo).
 8. **Round 26 auto exposure and denoise are GPU-unverified here.** The 8x8 log-average grid,
    highlight cutoff 0.75, key 0.10 and gain clamp were chosen from the ACES transfer maths and
    an offline inversion of the round-19 vanilla capture (62/64 grid samples lit, geometric mean
@@ -652,6 +687,45 @@ shader's highlight-robust average described in §3.3.
   useful as an A/B against blown sky.
 - Guided/default preview with `DX12_PT_FULL_PRIMARY` unset: unchanged shader text and
   pipeline sources; no `PT_FULL_*` define is prepended.
+
+## 9. Round 31 verification (coloured-metal RGB F0 guide, 2026-12-21)
+
+Full mechanism, format/ABI impact, commands and residuals: `PATH-TRACE-COLOURED-F0-2026-12-21.md`.
+Summary:
+
+- **Mechanism:** the four RR signals keep their exact albedo-free RGB values. `rt_path_trace.hlsl`
+  adds `primarySpecularF0RGB` (`= f0` for opaque/proxy, `= float3(F,F,F)` for water/glass/ice) and
+  writes it sqrt-encoded to `u9` (`OutRRGuideSpecular`). `u6` and the legacy alpha payload keep
+  the scalar `f0.x`. The new additive native export `dx12RtPathTraceSpecularGuideCopy` copies
+  `u9` (RGBA16F, `path_rr_specular_guide()`) into the pass's RGBA16F target at `t8`; the three
+  preview shaders decode `sqrt` with `DecodeSpecularGuide` (`s = saturate(rgb); s*s`) and
+  override the scalar fallback when the copy succeeds. Guided composite multiplies its specular
+  bucket by the RGB F0, full-primary multiplies by RGB F0 and denoises with `dot(dF0,dF0)`, and
+  material-debug shows true RGB F0 / max-channel metal-likely.
+- **ABI / format:** one new additive ABI v2 native
+  `dx12RtPathTraceSpecularGuideCopy(long ctx, long specularTexHandle)` (208 Java descriptors,
+  11 manifest additions, `gen_abi.py --check` OK, `doc=fresh`). `u9`'s register/format is
+  unchanged; no new UAV/texture/root constant/descriptor count (`PATH_TRACE_UAV_COUNT=11`,
+  `PATH_TRACE_DESCRIPTORS=26`). Java preview SRV table is now always nine entries `t0..t8`
+  (history stays `t7`); pipeline cache keys include the F0-copy availability and the define
+  `PT_F0_GUIDE_DEDICATED 1|0` gates the t8 read. Fallback = scalar u6/legacy F0 replicated.
+- **Tests run here:** `cargo fmt --all`; `cargo test -p redstone-rt --lib --offline` 222 passed
+  (2 new: coloured gold/copper guide round-trip + per-channel reapply, and cross-source/ABI pin);
+  `cargo test -p redstone-shaders --offline` 8 passed + doctest (DXC compile); `cargo test -p
+  redstone-ffx --lib --offline` 157 passed (test-only Java token update); `cargo test -p
+  redstone-native --lib --offline` 88 passed, 22 ignored; `cargo test -p redstone-rt --test
+  path_trace_gpu --no-run --offline` compiles; `gradlew.bat test --offline --no-daemon` BUILD
+  SUCCESSFUL including new `PathTraceColouredF0Test` (5 tests) and the updated preview/guide/
+  emission/quality tests; `gen_abi.py --check` OK. No GPU, client, deploy or instance config was
+  touched.
+- **Expected effect:** with the new DLL, gold/copper LabPBR metal highlights in
+  `DX12_PT_FULL_PRIMARY=1` and the default guided preview should carry their warm tint instead
+  of neutral grey; `DX12_PT_MATERIAL_DEBUG=f0` should show warm coloured metal patches. Non-metal
+  dielectrics/water keep neutral F0 (same as scalar within RGBA16F precision). Mechanism logs:
+  `primary specular F0 guide=RGBA16F ... native=u9 copy=dx12RtPathTraceSpecularGuideCopy
+  preview=t8 layout=rgb:sqrt(F0_rgb),a:1; fallback=scalar u6/legacy F0 replicated` (or the
+  `scalar fallback` line). No image-difference numbers are claimed by this unit; the lead's
+  rebuilt-DLL A/B is the runtime gate.
 
 ## 中文摘要
 

@@ -123,8 +123,8 @@ final class PathTraceDedicatedGuideTest {
             assertTrue(body.contains("Texture2D<float4> PrimaryGuide : register(t5);"),
                 name + " must declare PrimaryGuide at t5");
             assertTrue(body.contains("DecodeDedicatedGuide(PrimaryGuide.Load(int3(p, 0)), "
-                + "diffuseAlbedo, specularF0);"), name + " must sample the dedicated guide");
-            assertTrue(body.contains("DecodePrimaryGuide(dd.a, ds.a, diffuseAlbedo, specularF0);"),
+                + "diffuseAlbedo, specularF0Scalar);"), name + " must sample the dedicated guide");
+            assertTrue(body.contains("DecodePrimaryGuide(dd.a, ds.a, diffuseAlbedo, specularF0Scalar);"),
                 name + " must keep the legacy alpha fallback");
         }
         assertTrue(source.contains("Texture2D<float4> History : register(t7);"));
@@ -162,8 +162,8 @@ final class PathTraceDedicatedGuideTest {
         for (String name : List.of("COMPOSITE_PS", "FULL_PRIMARY_PS", "MATERIAL_DEBUG_BASE_PS")) {
             String body = norm(shader(source, name));
             assertTrue(body.contains("#if PT_GUIDE_DEDICATED bool covered = "
-                + "DecodeDedicatedGuide(PrimaryGuide.Load(int3(p, 0)), diffuseAlbedo, specularF0); "
-                + "#else bool covered = DecodePrimaryGuide(dd.a, ds.a, diffuseAlbedo, specularF0); "
+                + "DecodeDedicatedGuide(PrimaryGuide.Load(int3(p, 0)), diffuseAlbedo, specularF0Scalar); "
+                + "#else bool covered = DecodePrimaryGuide(dd.a, ds.a, diffuseAlbedo, specularF0Scalar); "
                 + "#endif"), name + " must prefer dedicated then fall back to legacy");
         }
         // The compile-time switch prefixes the define; dedicated and legacy pipelines cannot share
@@ -172,10 +172,11 @@ final class PathTraceDedicatedGuideTest {
             "return dedicated ? \"#define PT_GUIDE_DEDICATED 1\\n\" : \"#define PT_GUIDE_DEDICATED 0\\n\";"));
         assertTrue(source.contains("&& compositeMode == mode && compositeDedicated == dedicated"));
         assertTrue(source.contains("&& historyPipelineMode == mode && historyDedicated == dedicated"));
-        assertTrue(source.contains("new int[]{3, 3, 3, 3, 3, 3, 3}, 0, 0);"));
-        assertTrue(source.contains("new int[]{3, 3, 3, 3, 3, 3, 3, 3}, 0, 0);"));
+        // Dense t0..t8 table (signals, guide t5, emission t6, history/filler t7, RGB F0 guide t8).
+        assertTrue(source.contains("new int[]{3, 3, 3, 3, 3, 3, 3, 3, 3}, 0, 0);"));
         assertTrue(source.contains(
-            "final String shader = guideDefine(dedicated) + emissionDefine(emission) + source;"));
+            "final String shader = guideDefine(dedicated) + emissionDefine(emission)\n"
+                + "                + specularGuideDefine(f0Guide) + source;"));
     }
 
     @Test
@@ -186,9 +187,10 @@ final class PathTraceDedicatedGuideTest {
         assertTrue(run.contains("Dx12Native.dx12RtPathTraceGuideCopy(ctx, guideTexture.handle())"));
         assertTrue(run.contains("} catch (Throwable t) {\n            dedicatedGuide = false;\n        }"));
         assertTrue(run.contains(
-            "long pipeline = compositePipeline(texfmt, wantHistory, dedicatedGuide, primaryEmission);"));
+            "long pipeline = compositePipeline(texfmt, wantHistory, dedicatedGuide, primaryEmission,\n"
+                + "            f0Guide);"));
         assertTrue(run.contains(
-            "pipeline = compositePipeline(texfmt, false, dedicatedGuide, primaryEmission);"));
+            "pipeline = compositePipeline(texfmt, false, dedicatedGuide, primaryEmission, f0Guide);"));
         assertFalse(run.contains("compositePipeline(texfmt, wantHistory)"),
             "the preview pipeline must be keyed by guide availability");
         // Mechanism evidence for both the dedicated route and the legacy fallback.

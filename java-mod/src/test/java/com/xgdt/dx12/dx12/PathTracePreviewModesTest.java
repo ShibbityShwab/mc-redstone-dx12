@@ -140,8 +140,7 @@ final class PathTracePreviewModesTest {
         assertTrue(full.contains(
             "float3 diffuse = diffuseAlbedo * (NonNeg(dd.rgb) + NonNeg(id.rgb));"));
         assertTrue(full.contains(
-            "float3 specular = float3(specularF0, specularF0, specularF0) "
-                + "* (NonNeg(ds.rgb) + NonNeg(is.rgb));"));
+            "float3 specular = specularF0 * (NonNeg(ds.rgb) + NonNeg(is.rgb));"));
         assertTrue(full.contains(
             "float3 radiance = covered ? (diffuse + specular) : NonNeg(dd.rgb);"));
         assertTrue(full.contains("return float4(radiance, 1.0);"));
@@ -171,6 +170,14 @@ final class PathTracePreviewModesTest {
         String debug = function(shader(source, "MATERIAL_DEBUG_BASE_PS"), signature);
         assertEquals(guided, full, "full-primary guide decoder drifted from COMPOSITE_PS");
         assertEquals(guided, debug, "material-debug guide decoder drifted from COMPOSITE_PS");
+        // The optional full-RGB specular F0 decoder is shared verbatim by the same shaders.
+        String f0Signature = "float3 DecodeSpecularGuide(float4 guide)";
+        String guidedF0 = function(shader(source, "COMPOSITE_PS"), f0Signature);
+        String fullF0 = function(shader(source, "FULL_PRIMARY_PS"), f0Signature);
+        String debugF0 = function(shader(source, "MATERIAL_DEBUG_BASE_PS"), f0Signature);
+        assertEquals(guidedF0, fullF0, "full-primary RGB F0 decoder drifted from COMPOSITE_PS");
+        assertEquals(guidedF0, debugF0, "material-debug RGB F0 decoder drifted from COMPOSITE_PS");
+        assertTrue(guidedF0.contains("float3 s = saturate(guide.rgb); return s * s;"));
     }
 
     @Test
@@ -216,10 +223,14 @@ final class PathTracePreviewModesTest {
         assertTrue(normBase.contains("float panel = saturate(uv.x) * 3.0;"));
         assertTrue(normBase.contains("if (panel < 1.0) return float4(diffuseAlbedo, 1.0);"));
         assertTrue(normBase.contains("if (panel < 2.0) return float4(F0View(specularF0), 1.0);"));
-        assertTrue(normBase.contains("float m = smoothstep(0.08, 0.50, specularF0);"));
+        assertTrue(normBase.contains(
+            "float m = smoothstep(0.08, 0.50, max(specularF0.r, max(specularF0.g, specularF0.b)));"));
         assertTrue(normBase.contains(
             "return lerp(float3(0.02, 0.06, 0.16), float3(0.08, 0.95, 0.35), m);"));
-        assertTrue(normBase.contains("return float3(specularF0, specularF0 * 0.82, specularF0 * 0.40);"));
+        // F0 panel is now the true RGB F0 colour (warm gold/copper for metals, gray dielectrics)
+        // instead of the old fixed warm monochrome tint.
+        assertTrue(normBase.contains("float3 F0View(float3 specularF0) { "));
+        assertTrue(normBase.contains("return specularF0; } float3 MetalLikely(float3 specularF0)"));
         // The debug view never reads a radiance RGB bucket; only the guide alphas (dd.a, ds.a).
         assertFalse(base.contains("dd.rgb"));
         assertFalse(base.contains("id.rgb"));

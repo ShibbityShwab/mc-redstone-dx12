@@ -160,9 +160,9 @@ final class PathTraceEmissionDebugTest {
         String normSource = norm(source);
         assertTrue(source.contains("} else if (mode == MODE_EMISSION_DEBUG) {"));
         assertTrue(source.contains("source = EMISSION_DEBUG_PS;"));
-        // Dense preview inputs stay t0..t6 (seven) without history; emission debug never uses
-        // the history pipeline (its mode branch is guarded in run()).
-        assertTrue(source.contains("new int[]{3, 3, 3, 3, 3, 3, 3}, 0, 0);"));
+        // Dense preview inputs stay t0..t8 (nine) without history; emission debug never uses the
+        // history pipeline (its mode branch is guarded in run()).
+        assertTrue(source.contains("new int[]{3, 3, 3, 3, 3, 3, 3, 3, 3}, 0, 0);"));
         assertTrue(normSource.contains("boolean wantHistory = PREVIEW_MODE != MODE_MATERIAL_DEBUG "
             + "&& PREVIEW_MODE != MODE_EMISSION_DEBUG && historyContinuous(f);"));
         // The full-primary tone-map is not used: emission debug goes through plain sRGB encode.
@@ -176,7 +176,8 @@ final class PathTraceEmissionDebugTest {
         // The emission copy still gates the shader read through the existing PT_EMISSION_
         // AVAILABLE define; the debug mode does not bypass it.
         assertTrue(source.contains(
-            "final String shader = guideDefine(dedicated) + emissionDefine(emission) + source;"));
+            "final String shader = guideDefine(dedicated) + emissionDefine(emission)\n"
+                + "                + specularGuideDefine(f0Guide) + source;"));
     }
 
     @Test

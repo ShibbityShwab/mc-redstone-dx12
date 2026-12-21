@@ -1722,6 +1722,53 @@ geometry/particles/foliage and slowly accumulating path-trace/RR shading history
   aligned all-on, options restored (`mipmapLevels:4`, `resourcePacks:[]`), client left running for
   the user's movement test.
 
+## Round 41 — coloured-metal F0 carried through RR specular guide and preview
+
+`coloured-metal-f0` implemented a bounded full-RGB F0 slice while keeping the four RR signals
+albedo-free and unchanged:
+
+- **Shader:** `primarySpecularF0RGB = f0` for opaque/proxy (dielectric per-texel `G/255*0.08` or
+  metal = base albedo colour) and `float3(F)` for water/glass/ice. RR specular guide **u9** now
+  writes `RRGuideAlbedo(primarySpecularF0RGB)` → `rgb = sqrt(saturate(F0.rgb))`, `a=1` (FFX
+  `specularAlbedo` layout). u6 and legacy in-band payload stay scalar `f0.x` fallback; no new UAV/
+  register; UAV count 11/descriptors26 unchanged.
+- **Native/ABI:** new additive export **`dx12RtPathTraceSpecularGuideCopy(ctx, tex)`** copies u9
+  (RGBA16F, same render size) to Java target on same command list; counter; fallback false. ABI
+  regenerated: `java=208 exports=199 manifest=210 implemented=151 stubs=59 unaccounted=0
+  additions=11` (new specular guide copy).
+- **Java preview:** RGBA16F `specularGuideTexture` at t8; `DecodeSpecularGuide = rgb²`; guided
+  composite uses `NonNeg(ds+is) * specularF0` (float3); full-primary uses RGB F0 × signals and
+  per-channel F0 deltas in guide-aware denoise; material-debug `F0View` shows true RGB F0 and
+  `MetalLikely` uses max channel; scalar fallback exact if copy fails. One-shot log:
+  `primary specular F0 guide=RGBA16F 2560x1440 native=u9 copy=dx12RtPathTraceSpecularGuideCopy
+  preview=t8 layout=rgb:sqrt(F0_rgb),a:1; fallback=scalar u6/legacy F0 replicated`.
+- **Tests:** new Java `PathTraceColouredF0Test` 5 tests; Java full suite **165 tests, 0 failures**;
+  redstone-rt **222**, ffx 157 (test-only pin update), native 88, shaders green; fmt OK; ABI check
+  OK; 60 DXC Java preview variants compiled. Docs `docs/PATH-TRACE-COLOURED-F0-2026-12-21.md`,
+  PT-01/PREVIEW-MODES/PT-08 updated. Residual: u9 shared read-only with RR (future FFX writing in
+  place would contaminate preview), scalar fallback red-channel only, guide re-applies F0 not
+  Schlick-at-VdotH, primary lobe selection still uses f0.x (unbiased/noisier for red-poor metals),
+  extra full-res RGBA16F copy per frame unmeasured; underlying metallic/metal-likely heuristics
+  unchanged.
+- **Runtime — default guided on rebuilt DLL `04c1483ea9893436904596321b9b9724924440d720bb82821de4d4575bd8c912` + jar:**
+  `fleet-coloured-f0-guided` at garden pose: 27.4 fps, masks raw0.928/resolved0.909, capture ok;
+  log confirms Stage-C preview targets include full-RGB specular F0 guide + emission + dedicated
+  guide, and `primary specular F0 guide=RGBA16F … native=u9 copy=dx12RtPathTraceSpecularGuideCopy
+  preview=t8 layout=rgb:sqrt(F0_rgb),a:1` active (no fallback).
+- **Runtime — material debug `f0` with metallic LabPBR pack** (`scripts/labpbr_test_pack.py build/
+  install --mode metallic`, 1322 sidecars `_s=(230,245,0,0)`; `DX12_PT_MATERIAL_DEBUG=f0`,
+  `fleet-coloured-f0-debug`): log `preview mode=MATERIAL_DEBUG value=f0 panels=[diffuseAlbedo|
+  specularF0RGB|metal-likely]; history=off f0Guide=u9-rgb`; capture
+  [evidence/fleet-coloured-f0-debug-20261221.png](evidence/fleet-coloured-f0-debug-20261221.png)
+  shows **true per-material colour F0** (green leaves, brown wood, grey stone, white quartz,
+  yellow/white crops) rather than replicated scalar grey — the u9 RGB F0 guide reaches the preview
+  visibly. Pack uninstalled/options restored; synthetic extreme metallic palette, not production
+  look-dev. Default guided/full-primary colour tint effect on ordinary materials is subtle; no
+  claim of real gold/copper art tuning yet.
+- **Live `fleet-round41-live`:** garden pose, default guided, all-on **with FG interactive guard**,
+  new DLL `04c1483e…`, 29.0 fps, masks raw0.938/resolved0.923, capture ok; config aligned all-on,
+  options `resourcePacks:[]`/`mipmapLevels:4`, client left running. Goal active.
+
 ## Goal round 17 — R-002 root cause fixed with dedicated RR-independent primary guide
 
 `guide-channel-fix` diagnosed round 16's sparse material guide:

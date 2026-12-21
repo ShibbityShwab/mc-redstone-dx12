@@ -4882,6 +4882,75 @@ impl Bridge {
         Ok(true)
     }
 
+    /// `dx12RtPathTraceSpecularGuideCopy`: copy the pipeline-owned path-primary RR specular-
+    /// albedo guide (`u9`, RGBA16F, `rgb = sqrt(saturate(F0.rgb))` full coloured F0, alpha 1)
+    /// into the Java preview pass's own texture on the same open command list. RR only reads
+    /// `u9` as a guide (never writes it), so the copy is the raygen's unfiltered F0. Returns
+    /// `Ok(false)` when the guide or copy is unavailable; the preview then keeps the scalar
+    /// 7-bit F0 from `u6` / the legacy alphas replicated across RGB.
+    fn rt_path_trace_copy_specular_guide(
+        &mut self,
+        ctx: u64,
+        specular_texture: u64,
+    ) -> Result<bool, BridgeError> {
+        let Bridge {
+            session,
+            encoders,
+            objects,
+            ..
+        } = self;
+        let session = session.as_ref().ok_or(BridgeError::NotInitialized)?;
+        let encoder = require_encoder_mut(encoders, objects, ctx)?;
+        let Some(pipeline) = session.rt_path_trace.as_ref() else {
+            return Ok(false);
+        };
+        let Some(source) = pipeline.path_rr_specular_guide() else {
+            return Ok(false);
+        };
+        let destination = as_texture(objects.get(specular_texture)?, specular_texture)?;
+        let (width, height) = match path_trace_specular_guide_copy_extent(
+            source.description().width(),
+            source.description().height(),
+            source.description().format().ordinal(),
+            destination.description().width(),
+            destination.description().height(),
+            destination.description().format().ordinal(),
+        ) {
+            Ok(extent) => extent,
+            Err(message) => {
+                redstone_diag::log(
+                    Level::Warn,
+                    format!(
+                        "[dx12-native] dx12RtPathTraceSpecularGuideCopy: {message}; scalar u6 F0 kept"
+                    ),
+                );
+                return Ok(false);
+            }
+        };
+        if let Err(error) = encoder.context.copy_texture_to_texture(
+            source,
+            destination,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            width,
+            height,
+        ) {
+            redstone_diag::log(
+                Level::Warn,
+                format!(
+                    "[dx12-native] dx12RtPathTraceSpecularGuideCopy: copy failed; scalar u6 F0 kept: {error}"
+                ),
+            );
+            return Ok(false);
+        }
+        counter!("rt.path_trace.specular_guide_copy").inc();
+        Ok(true)
+    }
+
     /// `dx12RtRadianceStats` / `dx12RtReflectionStats`: blocking five-band readback.
     fn rt_band_stats(
         &mut self,
@@ -10714,6 +10783,53 @@ fn path_trace_emission_copy_extent(
         ));
     }
     Ok((source_width, source_height))
+}
+
+/// Validate the source/destination pair for `dx12RtPathTraceSpecularGuideCopy`. The
+/// pipeline-owned `u9` specular-albedo guide is RGBA16F (`GpuFormat` ordinal 43) at the
+/// path-trace render size; the Java preview target must be a same-size RGBA16F texture. Returns
+/// the copy extent or an error message (the caller logs it and keeps the scalar u6 F0).
+fn path_trace_specular_guide_copy_extent(
+    source_width: u32,
+    source_height: u32,
+    source_format: u32,
+    destination_width: u32,
+    destination_height: u32,
+    destination_format: u32,
+) -> Result<(u32, u32), String> {
+    const RGBA16F_ORDINAL: u32 = 43;
+    if source_width == 0 || source_height == 0 {
+        return Err(format!(
+            "specular F0 guide extents {source_width}x{source_height} are empty"
+        ));
+    }
+    if source_format != RGBA16F_ORDINAL {
+        return Err(format!(
+            "specular F0 guide format ordinal {source_format} is not RGBA16F"
+        ));
+    }
+    if destination_format != RGBA16F_ORDINAL
+        || destination_width != source_width
+        || destination_height != source_height
+    {
+        return Err(format!(
+            "preview specular F0 target {destination_width}x{destination_height} \
+             fmt={destination_format} does not match the specular F0 guide \
+             {source_width}x{source_height} RGBA16F"
+        ));
+    }
+    Ok((source_width, source_height))
+}
+
+/// `dx12RtPathTraceSpecularGuideCopy`: copy the pipeline-owned `u9` full-RGB specular-albedo
+/// guide (RGBA16F sqrt F0) into the Java preview pass's own RGBA16F target on the encoder's open
+/// command list. Returns `false` when the guide does not exist or the copy was not recorded; the
+/// Java preview then keeps the scalar 7-bit F0 from u6 / the legacy alphas for that frame.
+pub(crate) fn rt_path_trace_copy_specular_guide(
+    ctx: u64,
+    specular_texture: u64,
+) -> Result<bool, BridgeError> {
+    with_bridge(|bridge| bridge.rt_path_trace_copy_specular_guide(ctx, specular_texture))
 }
 
 /// `dx12RtPathTraceGuideCopy`: copy the pipeline-owned dedicated first-bounce guide (`u6`) into

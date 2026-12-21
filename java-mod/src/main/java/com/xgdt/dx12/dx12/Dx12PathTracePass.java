@@ -29,6 +29,11 @@ import java.util.Locale;
  * {@code DecodeDedicatedGuide}). Round 16 showed the RR provider does not carry the legacy
  * in-band direct-signal alpha packing through its passes, so that packing is kept only as the
  * per-frame fallback when the dedicated guide is unavailable (see {@code DecodePrimaryGuide}).
+ * The scalar F0 in u6/legacy alphas is the fallback: a second optional guide copies the path
+ * shader's full-RGB specular guide (u9, RGBA16F, {@code rgb = sqrt(saturate(F0.rgb))}) via
+ * {@code dx12RtPathTraceSpecularGuideCopy} into this pass's RGBA16F target sampled at t8, so
+ * coloured LabPBR metal F0 (gold/copper) is re-applied per channel. When that copy is
+ * unavailable the scalar F0 is replicated across RGB (the pre-colour behaviour).
  * Primary emission is likewise outside the four albedo-free RR signals: the raygen writes a
  * dedicated RGBA16F linear-HDR channel (u10) and {@code dx12RtPathTraceEmissionCopy} copies it
  * into this pass's own target, which the preview adds before its display transfer.
@@ -44,7 +49,7 @@ import java.util.Locale;
  * <ul>
  *   <li>{@code DX12_PT_FULL_PRIMARY=1} — replace the guided-raster carrier with the full
  *       primary radiance reconstruction from the four RR-denoised signals and the decoded guide:
- *       {@code diffuseAlbedo*(DirectDiffuse + IndirectDiffuse) + specularF0*(DirectSpecular +
+ *       {@code diffuseAlbedo*(DirectDiffuse + IndirectDiffuse) + specularF0.rgb*(DirectSpecular +
  *       IndirectSpecular)}, with the sky/uncovered sentinel taken from {@code DirectDiffuse.rgb}
  *       directly. A dedicated tone-map applies the exposure scale, the ACES fit and the sRGB
  *       encode once, in that order. For full-primary only, auto exposure (8x8 log-average,
@@ -159,6 +164,12 @@ final class Dx12PathTracePass {
         // Never touched by RR; at t6, with History at t7.
         Texture2D<float4> PrimaryEmission : register(t6);
 #endif
+#if PT_F0_GUIDE_DEDICATED
+        // Optional full-RGB specular F0 guide (native u9 copied into this pass's own RGBA16F
+        // target): rgb = sqrt(saturate(F0.rgb)) full coloured metal F0, alpha 1. RR only reads
+        // u9 as its specularAlbedo guide; it is sampled at t8 after History at t7.
+        Texture2D<float4> PrimarySpecularGuide : register(t8);
+#endif
 
         static const float3 LUMA = float3(0.2126, 0.7152, 0.0722);
         float Luma(float3 c) { return dot(c, LUMA); }
@@ -244,6 +255,15 @@ final class Dx12PathTracePass {
             return true;
         }
 
+        // Optional full-RGB specular F0 guide (u9 copy): RGBA16F rgb = sqrt(saturate(F0.rgb)),
+        // alpha 1. Squaring recovers the coloured metal F0 (e.g. gold 1.0/0.77/0.34, copper
+        // 0.95/0.64/0.54); neutral dielectrics and water/glass keep their scalar F0.
+        float3 DecodeSpecularGuide(float4 guide)
+        {
+            float3 s = saturate(guide.rgb);
+            return s * s;
+        }
+
         float4 main(float4 position : SV_POSITION, float2 uv : TEXCOORD0) : SV_TARGET
         {
             uint2 p = (uint2)max(position.xy, float2(0.0, 0.0));
@@ -255,11 +275,15 @@ final class Dx12PathTracePass {
             float4 ds = DirectSpecular.Load(int3(p, 0));
             float4 is = IndirectSpecular.Load(int3(p, 0));
             float3 diffuseAlbedo;
-            float specularF0;
+            float specularF0Scalar;
 #if PT_GUIDE_DEDICATED
-            bool covered = DecodeDedicatedGuide(PrimaryGuide.Load(int3(p, 0)), diffuseAlbedo, specularF0);
+            bool covered = DecodeDedicatedGuide(PrimaryGuide.Load(int3(p, 0)), diffuseAlbedo, specularF0Scalar);
 #else
-            bool covered = DecodePrimaryGuide(dd.a, ds.a, diffuseAlbedo, specularF0);
+            bool covered = DecodePrimaryGuide(dd.a, ds.a, diffuseAlbedo, specularF0Scalar);
+#endif
+            float3 specularF0 = float3(specularF0Scalar, specularF0Scalar, specularF0Scalar);
+#if PT_F0_GUIDE_DEDICATED
+            specularF0 = DecodeSpecularGuide(PrimarySpecularGuide.Load(int3(p, 0)));
 #endif
             float coverage = covered ? 1.0 : 0.0;
 
@@ -368,15 +392,18 @@ final class Dx12PathTracePass {
      * re-applies the decoded first-bounce guide exactly once to each albedo-free RR bucket:
      * <pre>
      *   diffuse  = diffuseAlbedo * (NonNeg(DirectDiffuse.rgb) + NonNeg(IndirectDiffuse.rgb))
-     *   specular = specularF0    * (NonNeg(DirectSpecular.rgb) + NonNeg(IndirectSpecular.rgb))
+     *   specular = specularF0.rgb * (NonNeg(DirectSpecular.rgb) + NonNeg(IndirectSpecular.rgb))
      *   covered  = diffuse + specular
      *   sky      = NonNeg(DirectDiffuse.rgb)   // payload 0 sentinel, never guide-modulated
      * </pre>
-     * Works unchanged for opaque surfaces (diffuseAlbedo = albedo*(1-metal), specularF0 = F0),
-     * flat proxy cubes (the path shader's proxy material resolution), and water/glass primary
-     * hits (diffuseAlbedo = 1-F, specularF0 = F, matching the shader's Fresnel-demodulated
-     * transmitted/reflected signals). No additional scaling constants exist in the contract; the
-     * only later scale is the dedicated exposure/ACES/sRGB tone-map.
+     * Works unchanged for opaque surfaces (diffuseAlbedo = albedo*(1-metal), specularF0.rgb = full
+     * resolved RGB F0: dielectric 0.04/0.055/0.07 or the LabPBR albedo-tinted metal F0), flat
+     * proxy cubes (the path shader's proxy material resolution), and water/glass primary hits
+     * (diffuseAlbedo = 1-F, specularF0.rgb = F replicated, matching the shader's Fresnel-
+     * demodulated transmitted/reflected signals). When the optional full-RGB F0 guide copy is
+     * unavailable, specularF0.rgb falls back to the scalar 7-bit u6/legacy F0 replicated across
+     * RGB. No additional scaling constants exist in the contract; the only later scale is the
+     * dedicated exposure/ACES/sRGB tone-map.
      */
     private static final String FULL_PRIMARY_PS = """
         Texture2D<float4> DirectDiffuse : register(t1);
@@ -393,6 +420,12 @@ final class Dx12PathTracePass {
         // Dedicated full-resolution linear-HDR primary emission (native u10 copied into this
         // pass's own RGBA16F target): additive radiance, zero on sky/dielectric. Never in RR.
         Texture2D<float4> PrimaryEmission : register(t6);
+#endif
+#if PT_F0_GUIDE_DEDICATED
+        // Optional full-RGB specular F0 guide (native u9 copied into this pass's own RGBA16F
+        // target): rgb = sqrt(saturate(F0.rgb)) full coloured metal F0, alpha 1. Sampled at t8
+        // after History at t7; RR only reads u9, so this is the raygen's unfiltered F0.
+        Texture2D<float4> PrimarySpecularGuide : register(t8);
 #endif
 
 #ifndef PT_FULL_DENOISE
@@ -450,36 +483,48 @@ final class Dx12PathTracePass {
             return true;
         }
 
+        // Optional full-RGB specular F0 guide (u9 copy): RGBA16F rgb = sqrt(saturate(F0.rgb)),
+        // alpha 1. Squaring recovers the coloured metal F0; identical to COMPOSITE_PS.
+        float3 DecodeSpecularGuide(float4 guide)
+        {
+            float3 s = saturate(guide.rgb);
+            return s * s;
+        }
+
         // Neighbour reconstruction for the full-primary spatial denoise: the identical
         // reapply-once contract as main() (guide multiplied once, sky sentinel unmodulated).
         float3 FullPrimaryNeighbour(uint2 q, out bool nCovered, out float3 nDiffuseAlbedo,
-                                    out float nSpecularF0)
+                                    out float3 nSpecularF0)
         {
             float4 ndd = DirectDiffuse.Load(int3(q, 0));
             float4 nid = IndirectDiffuse.Load(int3(q, 0));
             float4 nds = DirectSpecular.Load(int3(q, 0));
             float4 nis = IndirectSpecular.Load(int3(q, 0));
+            float nSpecularF0Scalar;
 #if PT_GUIDE_DEDICATED
             nCovered = DecodeDedicatedGuide(PrimaryGuide.Load(int3(q, 0)), nDiffuseAlbedo,
-                nSpecularF0);
+                nSpecularF0Scalar);
 #else
-            nCovered = DecodePrimaryGuide(ndd.a, nds.a, nDiffuseAlbedo, nSpecularF0);
+            nCovered = DecodePrimaryGuide(ndd.a, nds.a, nDiffuseAlbedo, nSpecularF0Scalar);
+#endif
+            nSpecularF0 = float3(nSpecularF0Scalar, nSpecularF0Scalar, nSpecularF0Scalar);
+#if PT_F0_GUIDE_DEDICATED
+            nSpecularF0 = DecodeSpecularGuide(PrimarySpecularGuide.Load(int3(q, 0)));
 #endif
             float3 nDiffuse = nDiffuseAlbedo * (NonNeg(ndd.rgb) + NonNeg(nid.rgb));
-            float3 nSpecular = float3(nSpecularF0, nSpecularF0, nSpecularF0)
-                * (NonNeg(nds.rgb) + NonNeg(nis.rgb));
+            float3 nSpecular = nSpecularF0 * (NonNeg(nds.rgb) + NonNeg(nis.rgb));
             return nCovered ? (nDiffuse + nSpecular) : NonNeg(ndd.rgb);
         }
 
 #if PT_FULL_DENOISE
         // 3x3 spatial reconstruction filter (default on for full-primary; disabled by
         // DX12_PT_FULL_PRIMARY_DENOISE=0). A neighbour contributes only when it has the same
-        // coverage sentinel and a similar decoded first-bounce guide (diffuseAlbedo + scalar
-        // F0), so noise in the RR-denoised signals is averaged inside a material and inside sky
+        // coverage sentinel and a similar decoded first-bounce guide (diffuseAlbedo + RGB F0),
+        // so noise in the RR-denoised signals is averaged inside a material and inside sky
         // without smearing across material/silhouette edges. Weights depend on the guide only,
         // never on the noisy radiance, so noisy water/specular neighbours still average.
         float3 DenoiseFullPrimary(uint2 p, float3 center, bool covered, float3 diffuseAlbedo,
-                                  float specularF0)
+                                  float3 specularF0)
         {
             uint extentW, extentH, extentLevels;
             DirectDiffuse.GetDimensions(0, extentW, extentH, extentLevels);
@@ -494,13 +539,13 @@ final class Dx12PathTracePass {
                     int2 q = clamp(int2(p) + int2(dx, dy), int2(0, 0), maxQ);
                     bool nCovered;
                     float3 nDiffuseAlbedo;
-                    float nSpecularF0;
+                    float3 nSpecularF0;
                     float3 nRadiance = FullPrimaryNeighbour((uint2)q, nCovered, nDiffuseAlbedo,
                         nSpecularF0);
                     if (nCovered != covered) continue;
                     float3 dAlbedo = nDiffuseAlbedo - diffuseAlbedo;
-                    float dF0 = nSpecularF0 - specularF0;
-                    float guideDist2 = dot(dAlbedo, dAlbedo) + 2.0 * dF0 * dF0;
+                    float3 dF0 = nSpecularF0 - specularF0;
+                    float guideDist2 = dot(dAlbedo, dAlbedo) + 2.0 * dot(dF0, dF0);
                     float w = exp(-guideDist2 / (2.0 * 0.12 * 0.12));
                     sum += nRadiance * w;
                     weightSum += w;
@@ -518,18 +563,21 @@ final class Dx12PathTracePass {
             float4 ds = DirectSpecular.Load(int3(p, 0));
             float4 is = IndirectSpecular.Load(int3(p, 0));
             float3 diffuseAlbedo;
-            float specularF0;
+            float specularF0Scalar;
 #if PT_GUIDE_DEDICATED
-            bool covered = DecodeDedicatedGuide(PrimaryGuide.Load(int3(p, 0)), diffuseAlbedo, specularF0);
+            bool covered = DecodeDedicatedGuide(PrimaryGuide.Load(int3(p, 0)), diffuseAlbedo, specularF0Scalar);
 #else
-            bool covered = DecodePrimaryGuide(dd.a, ds.a, diffuseAlbedo, specularF0);
+            bool covered = DecodePrimaryGuide(dd.a, ds.a, diffuseAlbedo, specularF0Scalar);
+#endif
+            float3 specularF0 = float3(specularF0Scalar, specularF0Scalar, specularF0Scalar);
+#if PT_F0_GUIDE_DEDICATED
+            specularF0 = DecodeSpecularGuide(PrimarySpecularGuide.Load(int3(p, 0)));
 #endif
 
             // RR can ring negative; clamp each denoised bucket before it is weighted by the
             // non-negative guide. The guide is re-applied once, after RR, exactly as contracted.
             float3 diffuse = diffuseAlbedo * (NonNeg(dd.rgb) + NonNeg(id.rgb));
-            float3 specular = float3(specularF0, specularF0, specularF0)
-                * (NonNeg(ds.rgb) + NonNeg(is.rgb));
+            float3 specular = specularF0 * (NonNeg(ds.rgb) + NonNeg(is.rgb));
             // Payload 0 is the primary-sky / uncovered sentinel: DirectDiffuse.rgb already holds
             // the physical SkyRadiance() and is never re-modulated. All other buckets are zero.
             float3 radiance = covered ? (diffuse + specular) : NonNeg(dd.rgb);
@@ -708,6 +756,11 @@ final class Dx12PathTracePass {
         // primary hit, all-zero = sky/uncovered.
         Texture2D<float4> PrimaryGuide : register(t5);
 #endif
+#if PT_F0_GUIDE_DEDICATED
+        // Optional full-RGB specular F0 guide (native u9 copied into this pass's own RGBA16F
+        // target): rgb = sqrt(saturate(F0.rgb)) full coloured metal F0, alpha 1, at t8.
+        Texture2D<float4> PrimarySpecularGuide : register(t8);
+#endif
 
         static const uint GUIDE_CODE_COUNT = 61440u;
         static const uint GUIDE_HALF_CODES = 30720u;
@@ -753,18 +806,27 @@ final class Dx12PathTracePass {
             return true;
         }
 
-        float3 F0View(float specularF0)
+        // Optional full-RGB specular F0 guide (u9 copy): RGBA16F rgb = sqrt(saturate(F0.rgb)),
+        // alpha 1. Squaring recovers the coloured metal F0; identical to COMPOSITE_PS.
+        float3 DecodeSpecularGuide(float4 guide)
         {
-            // Warm monochrome so the F0 panel cannot be mistaken for the diffuse-albedo panel.
-            return float3(specularF0, specularF0 * 0.82, specularF0 * 0.40);
+            float3 s = saturate(guide.rgb);
+            return s * s;
         }
 
-        float3 MetalLikely(float specularF0)
+        float3 F0View(float3 specularF0)
+        {
+            // True colour of the F0 guide: neutral dielectrics stay gray, gold/copper metals
+            // show their warm LabPBR albedo-tinted F0 directly.
+            return specularF0;
+        }
+
+        float3 MetalLikely(float3 specularF0)
         {
             // Dielectric F0 is <= 0.07 in this path (0.04 default, 0.055/0.07 specular/glass);
-            // LabPBR metalness lerps scalar F0 toward the block albedo. 0.08..0.50 therefore
-            // marks "above dielectric ceiling", not an exact recovered metalness.
-            float m = smoothstep(0.08, 0.50, specularF0);
+            // LabPBR metalness lerps F0 toward the block albedo. 0.08..0.50 on the strongest
+            // channel therefore marks "above dielectric ceiling", not an exact metalness.
+            float m = smoothstep(0.08, 0.50, max(specularF0.r, max(specularF0.g, specularF0.b)));
             return lerp(float3(0.02, 0.06, 0.16), float3(0.08, 0.95, 0.35), m);
         }
 
@@ -774,11 +836,15 @@ final class Dx12PathTracePass {
             float4 dd = DirectDiffuse.Load(int3(p, 0));
             float4 ds = DirectSpecular.Load(int3(p, 0));
             float3 diffuseAlbedo;
-            float specularF0;
+            float specularF0Scalar;
 #if PT_GUIDE_DEDICATED
-            bool covered = DecodeDedicatedGuide(PrimaryGuide.Load(int3(p, 0)), diffuseAlbedo, specularF0);
+            bool covered = DecodeDedicatedGuide(PrimaryGuide.Load(int3(p, 0)), diffuseAlbedo, specularF0Scalar);
 #else
-            bool covered = DecodePrimaryGuide(dd.a, ds.a, diffuseAlbedo, specularF0);
+            bool covered = DecodePrimaryGuide(dd.a, ds.a, diffuseAlbedo, specularF0Scalar);
+#endif
+            float3 specularF0 = float3(specularF0Scalar, specularF0Scalar, specularF0Scalar);
+#if PT_F0_GUIDE_DEDICATED
+            specularF0 = DecodeSpecularGuide(PrimarySpecularGuide.Load(int3(p, 0)));
 #endif
             // Dark blue-gray backdrop makes uncovered sky and a black metallic diffuse panel
             // distinguishable. Visibility is zero for the sentinel, so no guide value leaks.
@@ -1177,6 +1243,16 @@ final class Dx12PathTracePass {
      */
     private Dx12GpuTexture emissionTexture;
     private Dx12GpuTextureView emissionView;
+    /**
+     * Dedicated full-resolution full-RGB specular F0 target (RGBA16F): rgb =
+     * sqrt(saturate(F0.rgb)) full coloured metal F0, alpha 1. Native owns the persistent u9
+     * path-primary RR specular-albedo guide (RR only reads it); {@code
+     * dx12RtPathTraceSpecularGuideCopy} copies it here after the path-trace/RR dispatch so the
+     * preview re-applies coloured F0 per channel. When the copy fails the preview keeps the
+     * scalar u6/legacy F0 replicated across RGB.
+     */
+    private Dx12GpuTexture specularGuideTexture;
+    private Dx12GpuTextureView specularGuideView;
     private final Dx12GpuTexture[] linearTextures = new Dx12GpuTexture[2];
     private final Dx12GpuTextureView[] linearViews = new Dx12GpuTextureView[2];
     /** Buffer the current frame composites into; never the history buffer it samples. */
@@ -1193,11 +1269,13 @@ final class Dx12PathTracePass {
     private int compositeMode = -1;
     private boolean compositeDedicated;
     private boolean compositeEmission;
+    private boolean compositeF0Guide;
     private long historyPipeline;
     private int historyFormat = -1;
     private int historyPipelineMode = -1;
     private boolean historyDedicated;
     private boolean historyEmission;
+    private boolean historyF0Guide;
     private long tonemapPipeline;
     private int tonemapFormat = -1;
     private int tonemapMode = -1;
@@ -1212,10 +1290,14 @@ final class Dx12PathTracePass {
     private boolean legacyGuideFallbackLogged;
     private boolean primaryEmissionLogged;
     private boolean primaryEmissionMissingLogged;
+    private boolean f0GuideLogged;
+    private boolean f0GuideFallbackLogged;
     long dedicatedGuideFrames;
     long legacyGuideFallbackFrames;
     long primaryEmissionFrames;
     long primaryEmissionSkippedFrames;
+    long f0GuideFrames;
+    long f0GuideScalarFallbackFrames;
     private int lastHistoryFrame = Integer.MIN_VALUE;
     private float lastCamX, lastCamY, lastCamZ;
     private float lastRightX, lastRightY, lastRightZ;
@@ -1246,7 +1328,8 @@ final class Dx12PathTracePass {
             && views[0] != null && views[1] != null
             && views[2] != null && views[3] != null
             && guideTexture != null && guideView != null
-            && emissionTexture != null && emissionView != null) {
+            && emissionTexture != null && emissionView != null
+            && specularGuideTexture != null && specularGuideView != null) {
             return;
         }
         closeTargets();
@@ -1273,10 +1356,14 @@ final class Dx12PathTracePass {
             GpuTexture.USAGE_TEXTURE_BINDING | USAGE_UAV, "rt-path-trace primary emission",
             GpuFormat.RGBA16_FLOAT, w, h, 1, 1);
         emissionView = new Dx12GpuTextureView(emissionTexture, 0, 1);
+        specularGuideTexture = new Dx12GpuTexture(
+            GpuTexture.USAGE_TEXTURE_BINDING | USAGE_UAV, "rt-path-trace specular f0 guide",
+            GpuFormat.RGBA16_FLOAT, w, h, 1, 1);
+        specularGuideView = new Dx12GpuTextureView(specularGuideTexture, 0, 1);
         ensureHistory(w, h);
         System.err.println("[rt-path-trace] Stage-C linear-HDR preview targets created " + w + "x" + h
             + " signals=4 (RGBA16F) + dedicated RGBA8_UNORM primary guide + RGBA16F primary"
-            + " emission + linear RGBA16F ping-pong targets");
+            + " emission + RGBA16F full-RGB specular F0 guide + linear RGBA16F ping-pong targets");
         System.err.flush();
     }
 
@@ -1466,13 +1553,24 @@ final class Dx12PathTracePass {
             : "#define PT_EMISSION_AVAILABLE 0\n";
     }
 
+    /**
+     * Compile-time switch for the optional full-RGB specular F0 guide copy ({@code u9} copied
+     * into the RGBA16F target at t8). {@code 0} leaves the scalar 7-bit F0 from u6 / the legacy
+     * alphas replicated across RGB, so a failed copy is exactly the pre-colour behaviour.
+     */
+    static String specularGuideDefine(boolean available) {
+        return available
+            ? "#define PT_F0_GUIDE_DEDICATED 1\n"
+            : "#define PT_F0_GUIDE_DEDICATED 0\n";
+    }
+
     private long compositePipeline(int formatOrdinal, boolean withHistory, boolean dedicated,
-                                   boolean emission) {
+                                   boolean emission, boolean f0Guide) {
         final int mode = PREVIEW_MODE;
         if (!withHistory) {
             if (compositePipeline != 0L && compositeFormat == formatOrdinal
                 && compositeMode == mode && compositeDedicated == dedicated
-                && compositeEmission == emission) {
+                && compositeEmission == emission && compositeF0Guide == f0Guide) {
                 return compositePipeline;
             }
             if (compositePipeline != 0L) {
@@ -1489,24 +1587,28 @@ final class Dx12PathTracePass {
             } else {
                 source = COMPOSITE_PS;
             }
-            final String shader = guideDefine(dedicated) + emissionDefine(emission) + source;
+            final String shader = guideDefine(dedicated) + emissionDefine(emission)
+                + specularGuideDefine(f0Guide) + source;
             // Full-primary quality options are compiled only into the full-primary pipeline;
             // guided/default and the debug views keep their exact source.
             final String pipelineShader = mode == MODE_FULL_PRIMARY
                 ? fullPrimaryDefine() + shader : shader;
+            // Dense SRV table t0..t8: signals, guide t5, emission t6, t7 filler (history is only
+            // read when PT_GUIDE_DEDICATED is built with history), full-RGB F0 guide t8.
             long handle = Dx12ShaderPackRenderer.createPipeline(
                 Dx12ShaderPackRenderer.FULLSCREEN_VS, pipelineShader, formatOrdinal,
-                new int[]{3, 3, 3, 3, 3, 3, 3}, 0, 0);
+                new int[]{3, 3, 3, 3, 3, 3, 3, 3, 3}, 0, 0);
             compositePipeline = handle;
             compositeFormat = formatOrdinal;
             compositeMode = mode;
             compositeDedicated = dedicated;
             compositeEmission = emission;
+            compositeF0Guide = f0Guide;
             return handle;
         }
         if (historyPipeline != 0L && historyFormat == formatOrdinal
             && historyPipelineMode == mode && historyDedicated == dedicated
-            && historyEmission == emission) {
+            && historyEmission == emission && historyF0Guide == f0Guide) {
             return historyPipeline;
         }
         if (historyPipeline != 0L) {
@@ -1516,17 +1618,19 @@ final class Dx12PathTracePass {
         final String source = mode == MODE_FULL_PRIMARY
             ? FULL_PRIMARY_HISTORY_PS
             : COMPOSITE_HISTORY_PS;
-        final String shader = guideDefine(dedicated) + emissionDefine(emission) + source;
+        final String shader = guideDefine(dedicated) + emissionDefine(emission)
+            + specularGuideDefine(f0Guide) + source;
         final String pipelineShader = mode == MODE_FULL_PRIMARY
             ? fullPrimaryDefine() + shader : shader;
         long handle = Dx12ShaderPackRenderer.createPipeline(
             Dx12ShaderPackRenderer.FULLSCREEN_VS, pipelineShader, formatOrdinal,
-            new int[]{3, 3, 3, 3, 3, 3, 3, 3}, 0, 0);
+            new int[]{3, 3, 3, 3, 3, 3, 3, 3, 3}, 0, 0);
         historyPipeline = handle;
         historyFormat = formatOrdinal;
         historyPipelineMode = mode;
         historyDedicated = dedicated;
         historyEmission = emission;
+        historyF0Guide = f0Guide;
         return handle;
     }
 
@@ -1657,6 +1761,37 @@ final class Dx12PathTracePass {
                 System.err.flush();
             }
         }
+        // Optional full-RGB specular F0 guide: copy the native pipeline-owned u9 path-primary RR
+        // specular-albedo guide (rgb = sqrt(saturate(F0.rgb)), alpha 1; RR only reads it) into
+        // this pass's RGBA16F target. Only PT_F0_GUIDE_DEDICATED=1 reads it at t8; a failed copy
+        // leaves the scalar u6/legacy F0 replicated across RGB exactly as before.
+        boolean f0Guide = false;
+        try {
+            f0Guide = specularGuideTexture != null && specularGuideView != null
+                && f.width == width && f.height == height
+                && Dx12Native.dx12RtPathTraceSpecularGuideCopy(ctx, specularGuideTexture.handle());
+        } catch (Throwable t) {
+            f0Guide = false;
+        }
+        if (f0Guide) {
+            f0GuideFrames++;
+            if (!f0GuideLogged) {
+                f0GuideLogged = true;
+                System.err.println("[rt-path-trace] primary specular F0 guide=RGBA16F " + f.width
+                    + "x" + f.height
+                    + " native=u9 copy=dx12RtPathTraceSpecularGuideCopy preview=t8"
+                    + " layout=rgb:sqrt(F0_rgb),a:1; fallback=scalar u6/legacy F0 replicated");
+                System.err.flush();
+            }
+        } else {
+            f0GuideScalarFallbackFrames++;
+            if (!f0GuideFallbackLogged) {
+                f0GuideFallbackLogged = true;
+                System.err.println("[rt-path-trace] primary specular F0 guide=scalar fallback "
+                    + "(dx12RtPathTraceSpecularGuideCopy failed; u6/legacy F0 replicated across RGB)");
+                System.err.flush();
+            }
+        }
         if (!firstOkLogged) {
             firstOkLogged = true;
             System.err.println("[rt-path-trace] Stage-B guided preview first dispatch ok: "
@@ -1674,8 +1809,9 @@ final class Dx12PathTracePass {
                     + " autoKey=" + FULL_PRIMARY_AUTO_KEY
                     + " tonemap=" + tonemapName(FULL_PRIMARY_TONEMAP_MODE)
                     + " denoise=" + FULL_PRIMARY_DENOISE_STRENGTH
-                    + " formula=diffuseAlbedo*(DirectDiffuse+IndirectDiffuse)+specularF0*"
+                    + " formula=diffuseAlbedo*(DirectDiffuse+IndirectDiffuse)+specularF0RGB*"
                     + "(DirectSpecular+IndirectSpecular)+primaryEmission; sky=DirectDiffuse.rgb; "
+                    + "f0Guide=" + (f0Guide ? "u9-rgb" : "u6-scalar-fallback") + "; "
                     + "emission=u10 linear-HDR added before "
                     + "transfer="
                     + (FULL_PRIMARY_AUTO_EXPOSURE_ENABLED ? "autoExposure*exposure" : "exposure")
@@ -1687,7 +1823,8 @@ final class Dx12PathTracePass {
                 System.err.println("[rt-path-trace] preview mode=MATERIAL_DEBUG env="
                     + MATERIAL_DEBUG_ENV + " value="
                     + materialDebugViewName(MATERIAL_DEBUG_MODE)
-                    + " panels=[diffuseAlbedo|specularF0|metal-likely]; history=off");
+                    + " panels=[diffuseAlbedo|specularF0RGB|metal-likely]; history=off"
+                    + " f0Guide=" + (f0Guide ? "u9-rgb" : "u6-scalar-fallback"));
                 System.err.flush();
             } else if (PREVIEW_MODE == MODE_EMISSION_DEBUG) {
                 System.err.println("[rt-path-trace] preview mode=EMISSION_DEBUG env="
@@ -1704,10 +1841,11 @@ final class Dx12PathTracePass {
             }
         }
         int texfmt = GpuFormat.RGBA16_FLOAT.ordinal();
-        long pipeline = compositePipeline(texfmt, wantHistory, dedicatedGuide, primaryEmission);
+        long pipeline = compositePipeline(texfmt, wantHistory, dedicatedGuide, primaryEmission,
+            f0Guide);
         if (pipeline == 0L && wantHistory) {
             wantHistory = false;
-            pipeline = compositePipeline(texfmt, false, dedicatedGuide, primaryEmission);
+            pipeline = compositePipeline(texfmt, false, dedicatedGuide, primaryEmission, f0Guide);
         }
         if (pipeline == 0L) {
             failures++;
@@ -1752,10 +1890,20 @@ final class Dx12PathTracePass {
             // PT_EMISSION_AVAILABLE=1 reads it; History stays at t7 in both cases.
             refs.add(new Dx12ShaderPackRenderer.Dx12TextureRef(emissionTexture, emissionView,
                 texfmt, 3));
+            // t8: optional full-RGB specular F0 guide (native u9 copy, RGBA16F). Always bound;
+            // only PT_F0_GUIDE_DEDICATED=1 reads it. t7 is Stage-C history when active, otherwise
+            // a duplicate of this guide keeps the dense descriptor table contiguous (the shader
+            // never reads t7 without history).
+            Dx12ShaderPackRenderer.Dx12TextureRef f0GuideRef =
+                new Dx12ShaderPackRenderer.Dx12TextureRef(specularGuideTexture, specularGuideView,
+                    texfmt, 3);
             if (wantHistory) {
                 refs.add(new Dx12ShaderPackRenderer.Dx12TextureRef(
                     linearTextures[historyIndex], linearViews[historyIndex], texfmt, 3));
+            } else {
+                refs.add(f0GuideRef);
             }
+            refs.add(f0GuideRef);
             Dx12ShaderPackRenderer.pushDescriptors(ctx, refs, f.uniformBuffer, f.uniformSlot);
             Dx12Native.dx12Draw(ctx, 3, 1, 0, 0);
         } finally {
@@ -1821,6 +1969,14 @@ final class Dx12PathTracePass {
             emissionTexture.close();
             emissionTexture = null;
         }
+        if (specularGuideView != null) {
+            specularGuideView.close();
+            specularGuideView = null;
+        }
+        if (specularGuideTexture != null) {
+            specularGuideTexture.close();
+            specularGuideTexture = null;
+        }
     }
 
     void close() {
@@ -1851,10 +2007,12 @@ final class Dx12PathTracePass {
         compositeMode = -1;
         compositeDedicated = false;
         compositeEmission = false;
+        compositeF0Guide = false;
         historyFormat = -1;
         historyPipelineMode = -1;
         historyDedicated = false;
         historyEmission = false;
+        historyF0Guide = false;
         tonemapFormat = -1;
         tonemapMode = -1;
         historyLoggedFirstUse = false;
@@ -1863,10 +2021,14 @@ final class Dx12PathTracePass {
         legacyGuideFallbackLogged = false;
         primaryEmissionLogged = false;
         primaryEmissionMissingLogged = false;
+        f0GuideLogged = false;
+        f0GuideFallbackLogged = false;
         dedicatedGuideFrames = 0;
         legacyGuideFallbackFrames = 0;
         primaryEmissionFrames = 0;
         primaryEmissionSkippedFrames = 0;
+        f0GuideFrames = 0;
+        f0GuideScalarFallbackFrames = 0;
         lastHistoryFrame = Integer.MIN_VALUE;
         width = 0;
         height = 0;

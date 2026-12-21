@@ -100,8 +100,10 @@ pub const PATH_TRACE_RR_GUIDE_NORMAL_UAV: u32 = 7;
 /// writes `sqrt(1-F)`); sky writes the neutral white guide.
 pub const PATH_TRACE_RR_GUIDE_DIFFUSE_UAV: u32 = 8;
 /// HLSL register / UAV-table offset of the path-primary RR specular-albedo guide (`u9`),
-/// RGBA16F: `RGB` = `sqrt(specular F0)` replicated across RGB (the primary BRDF is scalar-F0),
-/// `A` = 1. Sky writes `sqrt(0.02)`, matching the shared raster guide's sky specification.
+/// RGBA16F: `RGB` = `sqrt(saturate(primary specular F0))` FULL RGB (coloured LabPBR metal F0;
+/// water/glass/ice replicate the interface Fresnel F), `A` = 1. Sky writes `sqrt(0.02)`,
+/// matching the shared raster guide's sky specification. The same texture is the source of the
+/// optional preview copy `dx12RtPathTraceSpecularGuideCopy`; RR only reads it.
 pub const PATH_TRACE_RR_GUIDE_SPECULAR_UAV: u32 = 9;
 /// HLSL register / UAV-table offset of the dedicated RGBA16F additive primary-emission channel
 /// (`u10`): `rgb` = linear-HDR primary emission clamped to `[0, 64]`, `a` = 1 on a covered
@@ -1860,6 +1862,14 @@ impl PathTracePipeline {
             (Some(normal), Some(diffuse), Some(specular)) => Some((normal, diffuse, specular)),
             _ => None,
         }
+    }
+
+    /// The path-primary RR specular-albedo guide (`u9`, RGBA16F sqrt-encoded FULL RGB F0), or
+    /// `None` before the first successful [`Self::ensure_path_guides`]. It is the source of the
+    /// optional Java preview copy `dx12RtPathTraceSpecularGuideCopy` (full-primary/guided
+    /// coloured F0); RR only reads the texture, so the copy is the raygen's unfiltered guide.
+    pub fn path_rr_specular_guide(&self) -> Option<&Texture> {
+        self.rr_guide_specular.as_ref()
     }
 
     /// Ensure the two RGBA16F NRC path-primary guide textures, the dedicated RGBA8_UNORM

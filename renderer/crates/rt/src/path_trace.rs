@@ -22,7 +22,10 @@
 //! [`rr_guide_albedo`]); the state handoff selects them in place of the shared raster
 //! G-buffer's normal/albedo views and falls back to the raster guides before they exist. A
 //! dedicated RGBA16F linear-HDR primary-emission channel (`u10`, see [`primary_emission_texel`])
-//! is copied to the Java preview by `dx12RtPathTraceEmissionCopy`; it never enters RR.
+//! is copied to the Java preview by `dx12RtPathTraceEmissionCopy`; it never enters RR. The
+//! specular-albedo guide `u9` carries the full coloured RGB F0 (`sqrt(saturate(F0.rgb))`, see
+//! [`rr_guide_specular_f0_texel`]); it is both RR's specular guide and the source of the
+//! optional preview copy `dx12RtPathTraceSpecularGuideCopy`.
 
 #![allow(unsafe_code)] // DXR-only COM calls; each unsafe block carries a SAFETY note.
 
@@ -395,10 +398,36 @@ pub fn rr_guide_normal_texel(normal: [f32; 3], roughness: f32, material_type: f3
 }
 
 /// CPU mirror of `RRGuideAlbedo` (`u8`/`u9`): default FFX sqrt encoding of linear RGB albedo.
-/// The shader replicates scalar primary F0 across RGB for the specular guide.
+/// The shader writes the full resolved primary F0 per channel for the `u9` specular guide.
 #[must_use]
 pub fn rr_guide_albedo(linear_albedo: [f32; 3]) -> [f32; 3] {
     linear_albedo.map(|value| value.clamp(0.0, 1.0).sqrt())
+}
+
+/// CPU mirror of the `u9` full-RGB specular F0 guide texel written by `OutRRGuideSpecular`:
+/// `[sqrt(saturate(F0.r)), sqrt(saturate(F0.g)), sqrt(saturate(F0.b)), 1.0]`. LabPBR metal F0
+/// is the block albedo tint (`LoadMaterial`/`ApplyLabPbrTextures` lerp toward `albedo`), so the
+/// sqrt transfer preserves e.g. gold `[1.0, 0.77, 0.34]` and copper `[0.95, 0.64, 0.54]`.
+#[must_use]
+pub fn rr_guide_specular_f0_texel(specular_f0: [f32; 3]) -> [f32; 4] {
+    let s = rr_guide_albedo(specular_f0);
+    [s[0], s[1], s[2], 1.0]
+}
+
+/// Inverse of [`rr_guide_specular_f0_texel`], the CPU mirror of the Java `DecodeSpecularGuide`
+/// (`float3 s = saturate(guide.rgb); return s * s;`). `None` for a non-finite / negative texel
+/// (an unwritten or corrupted guide), so callers can fall back to the scalar `u6` F0.
+#[must_use]
+pub fn rr_guide_specular_f0_from_texel(texel: [f32; 4]) -> Option<[f32; 3]> {
+    let mut out = [0.0f32; 3];
+    for (channel, value) in out.iter_mut().zip(texel[..3].iter()) {
+        if !value.is_finite() {
+            return None;
+        }
+        let s = value.clamp(0.0, 1.0);
+        *channel = s * s;
+    }
+    Some(out)
 }
 
 /// The neutral sky texels written to `u7..u9`, identical to the shared G-buffer's sky guide.
@@ -2629,6 +2658,10 @@ mod tests {
             "AddDirectPrimary(P, N, -primary, roughness, true, surfaceFootprint, rng,",
             "primaryDiffuseAlbedo = albedo;",
             "primarySpecularF0 = f0.x;",
+            // Coloured-metal F0 slice: the full resolved RGB F0 goes to the u9 specular guide;
+            // the scalar f0.x above stays only in the legacy payload / u6 alpha fallback.
+            "primarySpecularF0RGB = f0;",
+            "OutRRGuideSpecular[pix] = RRGuideAlbedo(primarySpecularF0RGB);",
             "EncodePrimaryGuide(primaryDiffuseAlbedo, primarySpecularF0, guideLow, guideHigh);",
             "float firstContinuationDistance = 0.0;",
             "firstContinuationDistance = (next.instance != 0u) ? next.t : 0.0;",
@@ -2684,6 +2717,7 @@ mod tests {
             // and transmission radiance are demodulated by F and (1-F) and re-applied after RR.
             "primaryDiffuseAlbedo = float3(1.0 - F, 1.0 - F, 1.0 - F);",
             "primarySpecularF0 = F;",
+            "primarySpecularF0RGB = float3(F, F, F);",
             "directSpecular += radiance;",
             "directDiffuse += radiance;",
             "PathPayload exitHit = MakePayload();",
@@ -2887,7 +2921,9 @@ mod tests {
             "uint GuideCodeFromValue(float v)",
             "return GuideCodeFromWord(f32tof16(v) & 0xFFFFu);",
             "bool DecodePrimaryGuide(float lowValue, float highValue,",
-            "bool covered = DecodePrimaryGuide(dd.a, ds.a, diffuseAlbedo, specularF0);",
+            "bool covered = DecodePrimaryGuide(dd.a, ds.a, diffuseAlbedo, specularF0Scalar);",
+            "float3 specularF0 = float3(specularF0Scalar, specularF0Scalar, specularF0Scalar);",
+            "specularF0 = DecodeSpecularGuide(PrimarySpecularGuide.Load(int3(p, 0)));",
             "float3 diffuse = NonNeg(dd.rgb + id.rgb) * diffuseAlbedo;",
             "float3 specular = NonNeg(ds.rgb + is.rgb) * specularF0;",
         ] {
@@ -3044,9 +3080,9 @@ mod tests {
             "if ((a & 128u) == 0u) return false;",
             "diffuseAlbedo = saturate(guide.rgb);",
             "specularF0 = float(a & 127u) / 127.0;",
-            "DecodeDedicatedGuide(PrimaryGuide.Load(int3(p, 0)), diffuseAlbedo, specularF0)",
+            "DecodeDedicatedGuide(PrimaryGuide.Load(int3(p, 0)), diffuseAlbedo, specularF0Scalar)",
             "#if PT_GUIDE_DEDICATED",
-            "DecodePrimaryGuide(dd.a, ds.a, diffuseAlbedo, specularF0);",
+            "DecodePrimaryGuide(dd.a, ds.a, diffuseAlbedo, specularF0Scalar);",
             "Dx12Native.dx12RtPathTraceGuideCopy(ctx, guideTexture.handle())",
             "GpuFormat.RGBA8_UNORM",
         ] {
@@ -3513,7 +3549,11 @@ mod tests {
             "if (attributes.proxy) return RT_PATH_RR_MATERIAL_OPAQUE;",
             "OutRRGuideNormal[pix] = RRGuideNormal(N, optics.roughness, RT_PATH_RR_MATERIAL_WATER);",
             "OutRRGuideDiffuse[pix] = RRGuideAlbedo(primaryDiffuseAlbedo);",
-            "OutRRGuideSpecular[pix] = RRGuideAlbedo(float3(primarySpecularF0, primarySpecularF0,",
+            // Coloured-metal F0 slice: u9 carries the full RGB F0 (not a replicated scalar).
+            "primarySpecularF0RGB = float3(0.0, 0.0, 0.0);",
+            "primarySpecularF0RGB = float3(F, F, F);",
+            "primarySpecularF0RGB = f0;",
+            "OutRRGuideSpecular[pix] = RRGuideAlbedo(primarySpecularF0RGB);",
             "primaryGuideMaterialType = PrimaryRRMaterialType(P, primaryAttributes);",
             "OutRRGuideNormal[pix] = RRGuideNormal(primaryGuideNormal, primaryGuideRoughness,",
             "OutRRGuideDiffuse[pix] = RRGuideAlbedo(primaryGuideAlbedo);",
@@ -3635,6 +3675,226 @@ mod tests {
                 "rayregen missing RR guide selection token: {token}"
             );
         }
+    }
+
+    #[test]
+    fn coloured_metal_f0_is_carried_in_rgb_by_the_rr_specular_guide() {
+        // Gold and copper LabPBR metal F0 (block-albedo tinted) round-trip through the u9
+        // sqrt-encoded RGB guide; the scalar f0.x fallback would flatten both to grey.
+        for f0 in [[1.0f32, 0.77, 0.34], [0.95, 0.64, 0.54], [0.04, 0.04, 0.04]] {
+            let texel = rr_guide_specular_f0_texel(f0);
+            assert_eq!(texel[3], 1.0, "u9 alpha stays 1");
+            for channel in 0..3 {
+                assert!((texel[channel] - f0[channel].sqrt()).abs() < 1e-6);
+            }
+            let decoded = rr_guide_specular_f0_from_texel(texel).expect("finite guide");
+            for channel in 0..3 {
+                assert!((decoded[channel] - f0[channel]).abs() < 1e-6);
+            }
+        }
+        let gold =
+            rr_guide_specular_f0_from_texel(rr_guide_specular_f0_texel([1.0, 0.77, 0.34])).unwrap();
+        assert!(
+            gold[0] > gold[1] && gold[1] > gold[2],
+            "gold keeps its warm tint"
+        );
+        assert!(
+            (gold[0] - gold[2]) > 0.5,
+            "gold must not collapse to the scalar grey"
+        );
+        // Out-of-range / corrupt texels: saturation for values, None for non-finite.
+        assert_eq!(
+            rr_guide_specular_f0_from_texel([2.0, 0.5, -1.0, 1.0]),
+            Some([1.0, 0.25, 0.0])
+        );
+        assert_eq!(
+            rr_guide_specular_f0_from_texel([f32::NAN, 0.5, 0.5, 1.0]),
+            None
+        );
+        assert_eq!(
+            rr_guide_specular_f0_from_texel([0.5, f32::INFINITY, 0.5, 1.0]),
+            None
+        );
+
+        // Re-apply algebra: the raw direct specular signal is independent of F0 (albedo-free),
+        // and re-applying the RGB guide reconstructs f0.rgb * lobe exactly per channel, while
+        // the scalar f0.x fallback would paint gold with a single grey value.
+        let lobe = 0.25f32;
+        let f0 = [1.0f32, 0.77, 0.34];
+        let raw_specular = lobe;
+        let guide = rr_guide_specular_f0_from_texel(rr_guide_specular_f0_texel(f0)).unwrap();
+        for channel in 0..3 {
+            let reference = f0[channel] * lobe;
+            let reapply = raw_specular * guide[channel];
+            assert!((reapply - reference).abs() < 1e-6, "channel {channel}");
+            // The scalar fallback (f0.x replicated) is only right for the red channel.
+            assert!(
+                (raw_specular * f0[0] - reference).abs() > 1e-3 || channel == 0,
+                "scalar fallback cannot carry the tint of channel {channel}"
+            );
+        }
+        // LabPBR metal: LoadMaterial/ApplyLabPbrTextures lerp F0 toward the albedo tint and
+        // remove the diffuse albedo; the RGB guide therefore reconstructs the coloured metal.
+        let albedo = [0.9f32, 0.55, 0.25];
+        let dielectric = 0.04f32;
+        let metalness = 1.0f32;
+        let metal_f0: [f32; 3] =
+            std::array::from_fn(|i| dielectric * (1.0 - metalness) + albedo[i] * metalness);
+        let diffuse_albedo: [f32; 3] = albedo.map(|a| a * (1.0 - metalness));
+        assert_eq!(diffuse_albedo, [0.0, 0.0, 0.0], "metal has no diffuse");
+        let reconstructed =
+            rr_guide_specular_f0_from_texel(rr_guide_specular_f0_texel(metal_f0)).unwrap();
+        for channel in 0..3 {
+            assert!((reconstructed[channel] - albedo[channel]).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn coloured_f0_guide_copy_is_pinned_across_shader_native_abi_and_java() {
+        let shader =
+            redstone_shaders::source(redstone_shaders::ShaderId::RtPathTrace).replace("\r\n", "\n");
+        assert_eq!(
+            shader
+                .lines()
+                .map(str::trim_start)
+                .filter(|line| line.starts_with("OutRRGuideSpecular[pix] ="))
+                .count(),
+            3,
+            "sky + water/glass + opaque/proxy must all write u9"
+        );
+        assert_eq!(
+            shader
+                .matches("OutRRGuideSpecular[pix] = RRGuideAlbedo(primarySpecularF0RGB);")
+                .count(),
+            2,
+            "covered branches write the full RGB F0 to u9"
+        );
+        for token in [
+            "float3 primarySpecularF0RGB = float3(0.0, 0.0, 0.0);",
+            "primarySpecularF0RGB = float3(F, F, F);",
+            "primarySpecularF0RGB = f0;",
+            "OutRRGuideSpecular[pix] = RRGuideAlbedo(primarySpecularF0RGB);",
+            // The scalar fallback payload and u6 writer are unchanged.
+            "float primarySpecularF0 = 0.0;",
+            "primarySpecularF0 = f0.x;",
+            "uint PrimaryGuidePayload(float3 diffuseAlbedo, float specularF0)",
+        ] {
+            assert!(
+                shader.contains(token),
+                "shader missing coloured-F0 token: {token}"
+            );
+        }
+        let rtpso_source = include_str!("rtpso.rs");
+        for token in [
+            "pub fn path_rr_specular_guide(&self) -> Option<&Texture>",
+            "pub const PATH_TRACE_RR_GUIDE_SPECULAR_UAV: u32 = 9;",
+            "pub const PATH_TRACE_UAV_COUNT: u32 = 11;",
+            "PATH_TRACE_RR_GUIDE_SPECULAR_UAV: u32 = 9;",
+        ] {
+            assert!(
+                rtpso_source.contains(token),
+                "rtpso missing coloured-F0 token: {token}"
+            );
+        }
+        let native_state = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../native/src/state.rs"
+        ))
+        .expect("read the Rust native state");
+        for token in [
+            "fn rt_path_trace_copy_specular_guide(",
+            "pub(crate) fn rt_path_trace_copy_specular_guide(",
+            "pipeline.path_rr_specular_guide()",
+            "path_trace_specular_guide_copy_extent(",
+            "rt.path_trace.specular_guide_copy",
+            "dx12RtPathTraceSpecularGuideCopy",
+        ] {
+            assert!(
+                native_state.contains(token),
+                "native state missing coloured-F0 copy token: {token}"
+            );
+        }
+        let exports = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../native/src/exports/w4.rs"
+        ))
+        .expect("read the Rust native exports");
+        assert!(
+            exports.contains("Java_com_xgdt_dx12_dx12_Dx12Native_dx12RtPathTraceSpecularGuideCopy"),
+            "w4.rs must export the specular F0 guide copy"
+        );
+        let native_java = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../java-mod/src/main/java/com/xgdt/dx12/dx12/Dx12Native.java"
+        ))
+        .expect("read Dx12Native.java");
+        assert!(
+            native_java.contains(
+                "public static native boolean dx12RtPathTraceSpecularGuideCopy(long ctx, long specularTexHandle);"
+            ),
+            "Dx12Native.java must declare the specular F0 guide copy"
+        );
+        let java_pass = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../java-mod/src/main/java/com/xgdt/dx12/dx12/Dx12PathTracePass.java"
+        ))
+        .expect("read Dx12PathTracePass.java");
+        for token in [
+            "Texture2D<float4> PrimarySpecularGuide : register(t8);",
+            "float3 DecodeSpecularGuide(float4 guide)",
+            "float3 s = saturate(guide.rgb);",
+            "return s * s;",
+            "float specularF0Scalar;",
+            "float3 specularF0 = float3(specularF0Scalar, specularF0Scalar, specularF0Scalar);",
+            "specularF0 = DecodeSpecularGuide(PrimarySpecularGuide.Load(int3(p, 0)));",
+            // Guided composite re-applies the RGB F0 (same formula text, now float3).
+            "float3 specular = NonNeg(ds.rgb + is.rgb) * specularF0;",
+            // Full-primary reconstruction and spatial denoise re-apply / compare RGB F0.
+            "float3 specular = specularF0 * (NonNeg(ds.rgb) + NonNeg(is.rgb));",
+            "float3 nSpecular = nSpecularF0 * (NonNeg(nds.rgb) + NonNeg(nis.rgb));",
+            "float3 dF0 = nSpecularF0 - specularF0;",
+            "float guideDist2 = dot(dAlbedo, dAlbedo) + 2.0 * dot(dF0, dF0);",
+            // Material-debug shows the true F0 colour and derives metal-likely from the max.
+            "float3 F0View(float3 specularF0)",
+            "return specularF0;",
+            "float3 MetalLikely(float3 specularF0)",
+            "max(specularF0.r, max(specularF0.g, specularF0.b))",
+            // Copy + diagnostics + pipeline wiring.
+            "Dx12Native.dx12RtPathTraceSpecularGuideCopy(ctx, specularGuideTexture.handle())",
+            "specularGuideDefine(boolean available)",
+            "\"#define PT_F0_GUIDE_DEDICATED 1\\n\"",
+            "specularGuideTexture = new Dx12GpuTexture(",
+            "primary specular F0 guide=RGBA16F ",
+            "native=u9 copy=dx12RtPathTraceSpecularGuideCopy preview=t8",
+            "layout=rgb:sqrt(F0_rgb),a:1; fallback=scalar u6/legacy F0 replicated",
+            "primary specular F0 guide=scalar fallback ",
+        ] {
+            assert!(
+                java_pass.contains(token),
+                "Java preview missing coloured-F0 token: {token}"
+            );
+        }
+        let manifest = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../renderer/tools/abi/abi_manifest.json"
+        ))
+        .expect("read abi_manifest.json");
+        assert!(manifest.contains("\"name\": \"dx12RtPathTraceSpecularGuideCopy\""));
+        let abi = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../renderer/docs/ABI.md"
+        ))
+        .expect("read ABI.md");
+        assert!(abi.contains("dx12RtPathTraceSpecularGuideCopy"));
+        let signatures = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../renderer/tools/abi/data/java-signatures.txt"
+        ))
+        .expect("read java-signatures.txt");
+        assert!(signatures.contains(
+            "public static native boolean dx12RtPathTraceSpecularGuideCopy(long ctx, long specularTexHandle);"
+        ));
+        assert!(signatures.contains("descriptor: (JJ)Z"));
     }
 
     #[test]
@@ -4990,6 +5250,7 @@ mod tests {
             // The primary water guide/transmission contract must remain in place.
             "primaryDiffuseAlbedo = float3(1.0 - F, 1.0 - F, 1.0 - F);",
             "primarySpecularF0 = F;",
+            "primarySpecularF0RGB = float3(F, F, F);",
             "directSpecular += radiance;",
             "directDiffuse += radiance;",
         ] {

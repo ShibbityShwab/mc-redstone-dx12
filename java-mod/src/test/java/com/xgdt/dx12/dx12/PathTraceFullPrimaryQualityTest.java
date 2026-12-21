@@ -199,16 +199,17 @@ final class PathTraceFullPrimaryQualityTest {
         assertTrue(full.contains("#ifndef PT_FULL_DENOISE #define PT_FULL_DENOISE 1 #endif"));
         assertTrue(full.contains("#ifndef PT_FULL_DENOISE_STRENGTH #define PT_FULL_DENOISE_STRENGTH 1.0 #endif"));
         // Neighbour reconstruction reuses the reapply-once contract and the same decoders.
-        assertTrue(full.contains("float3 FullPrimaryNeighbour(uint2 q, out bool nCovered, out float3 nDiffuseAlbedo, out float nSpecularF0)"));
+        assertTrue(full.contains("float3 FullPrimaryNeighbour(uint2 q, out bool nCovered, out float3 nDiffuseAlbedo, out float3 nSpecularF0)"));
         assertTrue(full.contains("nDiffuse = nDiffuseAlbedo * (NonNeg(ndd.rgb) + NonNeg(nid.rgb));"));
-        assertTrue(full.contains("float3(nSpecularF0, nSpecularF0, nSpecularF0) * (NonNeg(nds.rgb) + NonNeg(nis.rgb));"));
+        assertTrue(full.contains("nSpecular = nSpecularF0 * (NonNeg(nds.rgb) + NonNeg(nis.rgb));"));
         assertTrue(full.contains("return nCovered ? (nDiffuse + nSpecular) : NonNeg(ndd.rgb);"));
-        assertTrue(full.contains("float3 DenoiseFullPrimary(uint2 p, float3 center, bool covered, float3 diffuseAlbedo, float specularF0)"));
+        assertTrue(full.contains("float3 DenoiseFullPrimary(uint2 p, float3 center, bool covered, float3 diffuseAlbedo, float3 specularF0)"));
         // 3x3 neighbourhood, coverage sentinel mismatch rejected, guide-only weight.
         assertTrue(full.contains("for (int dy = -1; dy <= 1; ++dy)"));
         assertTrue(full.contains("for (int dx = -1; dx <= 1; ++dx)"));
         assertTrue(full.contains("if (nCovered != covered) continue;"));
-        assertTrue(full.contains("float guideDist2 = dot(dAlbedo, dAlbedo) + 2.0 * dF0 * dF0;"));
+        assertTrue(full.contains("float3 dF0 = nSpecularF0 - specularF0;"));
+        assertTrue(full.contains("float guideDist2 = dot(dAlbedo, dAlbedo) + 2.0 * dot(dF0, dF0);"));
         assertTrue(full.contains("float w = exp(-guideDist2 / (2.0 * 0.12 * 0.12));"));
         assertTrue(full.contains("return sum / max(weightSum, 1.0e-5);"));
         // main(): base radiance -> opt-out spatial denoise -> additive emission -> return.

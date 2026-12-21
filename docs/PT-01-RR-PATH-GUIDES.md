@@ -38,7 +38,7 @@ back into a signal or into `u6`.
 |---|---|---|
 | `u7` | `OutRRGuideNormal` | `RG` = `RRGuideOctEncode` of the resolved path-primary shading normal (unit, facing the camera ray); `B` = linear primary roughness; `A` = normalised material type |
 | `u8` | `OutRRGuideDiffuse` | `RGB` = `sqrt(saturate(primary linear diffuse albedo))`; `A` = 1 |
-| `u9` | `OutRRGuideSpecular` | `RGB` = `sqrt(saturate(primary scalar F0))` replicated across RGB; `A` = 1 |
+| `u9` | `OutRRGuideSpecular` | `RGB` = `sqrt(saturate(primary specular F0.rgb))` **full RGB** (coloured LabPBR metal F0; water/glass/ice replicate the interface Fresnel F); `A` = 1. Same texture is the source of the optional preview copy `dx12RtPathTraceSpecularGuideCopy` |
 
 The names use `RRGuide...` rather than sharing the NRC guide functions, so the existing
 `u4` (`linear normal + covered alpha`), `u5` (`linear diffuse albedo + roughness`) and `u6`
@@ -80,7 +80,8 @@ root parameter, JNI export or ABI surface.
   LabPBR `_n` perturbation, the resolved linear roughness, and material type `0` for
   opaque/proxy terrain or `1/3` when the LabPBR material row carries the foliage/cutout flag
   (`FLAG_FOLIAGE`, the same bit the opt-in raster G-buffer uses). Proxies always stay type `0`.
-  `u8` is `sqrt(primaryGuideAlbedo)` after metal removal; `u9` is `sqrt(f0.x)` replicated.
+  `u8` is `sqrt(primaryGuideAlbedo)` after metal removal; `u9` is `sqrt(f0.rgb)` full RGB
+  (see the coloured-metal F0 note below; before that slice it was `sqrt(f0.x)` replicated).
 * **Water, glass and ice primary hits**: `u7` uses the interface shading normal, the optical
   class's linear roughness, and material type `2/3`; `u8 = sqrt(1-F)` and `u9 = sqrt(F)` for the
   first-interface Fresnel split actually used by the primary transport (the same split as `u5`
@@ -199,8 +200,12 @@ the new RR trio creation as `new=true/false`.
    actual `u7..u9` UAV writes / FFX reads and the runtime image effect remain for the lead's GPU
    validation. The DXC build-time shader compile is covered by `redstone-shaders` build/tests, but
    no offscreen `DispatchRays` was executed.
-2. **Scalar specular F0 only.** The current primary BRDF and guide are scalar-F0; `u9` replicates
-   that scalar across RGB. Coloured metal F0 needs a broader BRDF/guide change.
+2. **Coloured specular F0 — resolved for `u9` (2026-12-21).** The primary BRDF signals stay
+   scalar-demodulated and albedo-free, but `u9` now carries the full resolved RGB F0
+   `sqrt(saturate(f0.rgb))`, and the Java preview copies that same `u9` via
+   `dx12RtPathTraceSpecularGuideCopy` to re-apply F0 per channel. The scalar `u6`/legacy F0 is
+   the fallback. See [`PATH-TRACE-COLOURED-F0-2026-12-21.md`](PATH-TRACE-COLOURED-F0-2026-12-21.md).
+   The Fresnel approximation itself is unchanged (no direction-dependent Schlick term).
 3. **Material type is coarse.** Opaque/proxy = 0, LabPBR foliage/cutout flag = 1/3, translucent
    optical classes = 2/3. Proxy sub-kinds and LabPBR glass/ice are not separately represented,
    and non-foliage cutout geometry stays type 0.
@@ -234,3 +239,15 @@ Lead ran both on DLL `1e9c0ebd81f87721e8f132f3a3fcc09c72b89bc04f65e73164853befea
   guide changes rather than global exposure change. A perceptual quality win is not claimed —
   a motion/ghost-focused A/B would be needed to quantify the RR guide benefit. Evidence
   captures `docs/evidence/fleet-rr-guides-{raster,path}-20261221.png`.
+
+## Coloured-metal F0 slice (2026-12-21)
+
+`u9` now holds `rgb = sqrt(saturate(F0.rgb))` from the full `ResolveHitSurface` F0 instead of a
+replicated scalar. LabPBR metal blocks build F0 from the block albedo (`LoadMaterial` /
+`ApplyLabPbrTextures`), so gold/copper keep their tint in RR's `specularAlbedo` guide and in the
+Java preview (which copies the same `u9` to `t8` via the additive export
+`dx12RtPathTraceSpecularGuideCopy`). The four RR signals, `u6`, `u7`, `u8`, the descriptor counts
+(`PATH_TRACE_UAV_COUNT=11`, `PATH_TRACE_DESCRIPTORS=26`, both unchanged since the emission slice)
+and the RR albedo-free contract are unchanged. Exact
+layout, ABI impact, tests and residual risk: `PATH-TRACE-COLOURED-F0-2026-12-21.md`. No GPU/live
+validation was run in this slice.
