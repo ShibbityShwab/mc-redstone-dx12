@@ -43,10 +43,6 @@ public final class LodVoxelCache {
     private static final int WORKERS = 3;
     /** 待建队列上限。 */
     private static final int QUEUE_LIMIT = 16384;
-    /** 顶点坐标锚点对齐粒度（方块）。 */
-    private static final int ANCHOR_SNAP = 16384;
-    /** 相机离锚点超过这个距离就换锚点并重建缓存。 */
-    private static final int ANCHOR_SLACK = 8192;
 
     private record Key(int x, int z, int shift) {
     }
@@ -146,20 +142,28 @@ public final class LodVoxelCache {
     }
 
     /**
-     * 保证锚点在相机附近（{@link #ANCHOR_SNAP} 方块对齐）。走远了才换锚点并清空缓存，
+     * 保证锚点在相机附近（最近的一个 16384 方块网格线，距离不超过
+     * {@link LodAnchorGrid#SLACK}）。只有真正跨过半格中点才换锚点并清空缓存，
      * 因此正常游玩时顶点缓存一直有效。
      */
     public void ensureAnchor(int cameraBlockX, int cameraBlockZ) {
         int x = this.anchorX;
         int z = this.anchorZ;
-        if (x != Integer.MIN_VALUE
-            && Math.abs(cameraBlockX - x) < ANCHOR_SLACK
-            && Math.abs(cameraBlockZ - z) < ANCHOR_SLACK) {
+        if (LodAnchorGrid.isStable(cameraBlockX, x) && LodAnchorGrid.isStable(cameraBlockZ, z)) {
             return;
         }
         synchronized (this) {
-            this.anchorX = Math.floorDiv(cameraBlockX, ANCHOR_SNAP) * ANCHOR_SNAP;
-            this.anchorZ = Math.floorDiv(cameraBlockZ, ANCHOR_SNAP) * ANCHOR_SNAP;
+            // Double-check inside the lock, and always move to the NEAREST grid line.
+            // The old lower-line snap put every camera in the outer half of a cell more
+            // than ANCHOR_SLACK from the anchor: ensureAnchor() then re-selected the same
+            // anchor and cleared ready/missing every frame (forest pose z=-484 vs anchor
+            // -16384 was 15900 blocks away), so ready meshes never accumulated.
+            if (LodAnchorGrid.isStable(cameraBlockX, this.anchorX)
+                && LodAnchorGrid.isStable(cameraBlockZ, this.anchorZ)) {
+                return;
+            }
+            this.anchorX = LodAnchorGrid.nearest(cameraBlockX);
+            this.anchorZ = LodAnchorGrid.nearest(cameraBlockZ);
             this.ready.clear();
             this.missing.clear();
             // 不 pending.clear()：队列里已有同一批 key 的任务，清掉 pending 会让
