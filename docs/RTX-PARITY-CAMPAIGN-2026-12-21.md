@@ -1219,3 +1219,13 @@ exit; the file has been re-aligned after this launch.
   key `cloud_status_pin_fix_round47`; new doc `docs/CLOUD-OPTION-PIN-FIX-20261222.md`,
   parity Materials row/owner brief updated. `noenv-v3` remains validated canonical vector;
   full pack clouds under enabled game option are expected game behaviour.
+- **Round-47 live hand-back:** deploy initially picked the freshly rebuilt non-canonical
+  cargo DLL (`e8556818…`) for the live client; restored known-good canonical DLL
+  `02877688…` / jar `58698790…` to factory, default instance and both deploy candidates
+  (`renderer/out/dx12_mc.dll`, `renderer/target/release/redstone_native.dll`) then
+  relaunched. Pack removed/options restored; world reset template hash OK,
+  resourcePacks[], clouds true/128, no residual cloudStatus, configs aligned. Tracked live
+  client **PID 4104** (owned48) in-world live-forest all-on with canonical artifacts: launch
+  row **64.2 fps**, masks **1.0000/1.0000**, capture yes; steady FG t≈31.5 s:
+  rendered1233/presented2180, uplift **1.77×**, prepareOk1233/1233, guard released, HUD
+  failures0; vanilla startup atlas sprites1332 flags0 size2048.
