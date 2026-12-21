@@ -86,9 +86,47 @@ FrozenAB2 has terrain below the sky builds; intentionally steep downward frames 
   then retest after every renderer change through the command center. Quality runs compare captures for
   ghosting/colour/emissive/glass/water/ragged edges and should be reviewed by scene/shot id.
 
-## Baseline + evidence state
+## First real pass — baseline recorded 2026-12-21
 
-- Suite definitions parse and plan successfully (`showcase-performance.json`, `showcase-quality.json`).
-- All six generators pass their offline checks; IDs/states checked against the local 26.4 jar.
-- **No showcase PNG/fps row exists yet** — the first in-world pass is the next step when the GPU/client
-  is quiet. Until then these are authored and statically verified scenarios, not a performance result.
+After the user closed Minecraft and PrismLauncher, all six scenes ran in the factory-owned world on the
+quiet GPU with DLL `8522e5373d84ccbe…` + jar and the common all-on launch overrides. **27/27 shots
+captured, 27/27 rows `warnings=[]`, all capture.ok=true.** Every scene built its arena, every summon
+executed, every motion path stayed in bounds, and no command/settle/pose warning was emitted.
+
+| Scene | Shots | fps per shot | Mean fps | Mask raw / resolved |
+|---|---:|---|---:|---|
+| 01 Lumen Atrium | 5 | 52.3, 40.3, 41.1, 45.2, 40.5 | **43.9** | 1.000 / 1.000 |
+| 02 Soul Forge | 5 | 46.8, 41.1, 38.8, 41.7, 43.9 | **42.5** | 1.000 / 0.995 |
+| 03 Crimson Horde | 5 | 64.2, 52.1, 49.5, 50.5, 48.1 | **52.9** | 0.836 / 0.835 |
+| 04 Redstone Foundry | 5 | 73.7, 38.9, 40.8, 57.4, 55.9 | **53.3** | 1.000 / 0.997 |
+| 05 Crystalline Cavern | 5 | 61.3, 56.0, 57.3, 52.1, 53.4 | **56.0** | 1.000 / 0.992 |
+| 06 Vista Skyloop | 4 | 64.1, 73.9, 43.1, 61.7 | **60.7** | 1.000 / 1.000 |
+
+Moving shots applied the expected deterministic motion frames: Atrium pan 270; Forge smelters pan 270
+and soulrise crane 268; Horde pans 256/343/334/299; Foundry flyovers 353/273/295/314; Cavern glide 119
+and moving capture 117; Vista glide 184 and moving pan 117. Each row's `motion` block records applied
+yaw/pitch/delta and start/end pose. `frameTimesMs` p50/p95 and complete GPU timing pass data are in the
+JSONL evidence copies.
+
+### Evidence
+
+- `docs/evidence/showcase-baseline-20261221/showcase-baseline-contact-sheet.png` — six real hero captures.
+- Six `*-hero.png` (2560×1440 real frames) and six `showcase-perf-*.jsonl` row files in the same folder.
+- Raw bench rows/captures: `bench/matrix-showcase-perf-{atrium,forge,horde,foundry,cavern,vista}*.jsonl`
+  and matching PNGs.
+
+### First-pass observations to investigate
+
+- **Lumen Atrium is heavily washed out / over-bright** in the hero and related shots even with bright
+  white quartz and gold under the all-on path-trace/NRC/FG profile; this is a genuine visual finding
+  for the backlog (exposure/clipping vs NRC additive lift), not a command failure. Keep the baseline
+  frame for before/after comparison.
+- Crimson Horde raw/resolved masks are ~0.836/0.835 while every other scene is ≥0.992 resolved. That is
+  a scene-specific signal worth checking (large unlit dark colosseum silhouette/covers much of the frame
+  and bossbar/player hand); do not silently compare it to the old garden mask baseline.
+- Foundry hero is a dark aerial with the 570-lamp matrix appearing small/far; the lamp flyover and night
+  shots are the closer stress views. Consider tightening the hero framing in a later iteration, but keep
+  this row set as the original baseline.
+- These fps numbers are single-pass baseline observations on the all-on profile, not yet repeated
+  counterbalanced A/Bs. Quality-suite parallel captures have not been run yet; this pass used the
+  serial matrix path for every scene.
