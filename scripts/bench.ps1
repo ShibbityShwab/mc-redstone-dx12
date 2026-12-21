@@ -70,6 +70,9 @@ param(
     [int]$SettleTimeoutFrames = 1800,
     [int]$SettleWallSec = 30,
     [switch]$NoBuild,
+    # Keep the instance's cloud options for interactive/playable launches; benchmark
+    # captures pin clouds off for deterministic sky-build arenas (see Set-Options).
+    [switch]$NoCloudPin,
     [string]$DllPath = '',
     [switch]$DryRun,
     [switch]$NoReport,
@@ -346,15 +349,17 @@ function Set-Options([string]$mcDir, [int]$width, [int]$height, [int]$guiScale,
     # (Atrium glass vault, Cavern ceiling, Vista rings), making serial captures non-reproducible
     # across runs/world resets. Pin them off for benchmark captures and restore the user's
     # values at the end, like inactivityFpsLimit above.
-    $cloudSaved = @{}
-    foreach ($cloudKey in @('renderClouds', 'cloudRange')) {
-        $cm = Select-String -Path $opt -Pattern ("^{0}:(.*)$" -f [regex]::Escape($cloudKey)) |
-            Select-Object -First 1
-        if ($cm) { $cloudSaved[$cloudKey] = $cm.Matches[0].Groups[1].Value }
+    if (-not $NoCloudPin) {
+        $cloudSaved = @{}
+        foreach ($cloudKey in @('renderClouds', 'cloudRange')) {
+            $cm = Select-String -Path $opt -Pattern ("^{0}:(.*)$" -f [regex]::Escape($cloudKey)) |
+                Select-Object -First 1
+            if ($cm) { $cloudSaved[$cloudKey] = $cm.Matches[0].Groups[1].Value }
+        }
+        if ($cloudSaved.Count -gt 0) { $script:origCloudOptions[$opt] = $cloudSaved }
+        Set-KeyFile $opt 'renderClouds' '"false"' ':'
+        Set-KeyFile $opt 'cloudRange' '64' ':'
     }
-    if ($cloudSaved.Count -gt 0) { $script:origCloudOptions[$opt] = $cloudSaved }
-    Set-KeyFile $opt 'renderClouds' '"false"' ':'
-    Set-KeyFile $opt 'cloudRange' '64' ':'
     if ($audioOff) {
         foreach ($k in @('soundCategory_master', 'soundCategory_music', 'soundCategory_record',
                 'soundCategory_weather', 'soundCategory_block', 'soundCategory_hostile',
