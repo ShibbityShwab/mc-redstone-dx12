@@ -73,7 +73,10 @@ import java.util.Locale;
  *
  * <p><b>Opt-in look-dev knobs (all default OFF / default 1.0, unset keeps the previous source
  * bit-for-bit):</b> {@code DX12_PT_PRIMARY_EMISSION_SCALE} (default 1.0; 0 disables the additive
- * primary-emission term for A/B), and for the full-primary history only
+ * primary-emission term for A/B), {@code DX12_PT_GUIDED_CARRIER_EXPOSURE} (default 1.0;
+ * uniform linear multiplier on the sRGB-decoded guided raster carrier, clamped to [0.1, 4.0],
+ * applied before guided modulation/emission; primary emission is independent), and for the
+ * full-primary history only
  * {@code DX12_PT_FULL_HISTORY_VALIDATE=1} (per-pixel coverage + guide-hash tag in the unused
  * RGBA16F history alpha; mismatched history is rejected or down-weighted),
  * {@code DX12_PT_FULL_HISTORY_CLAMP} (relative window, default 0.25),
@@ -125,6 +128,15 @@ final class Dx12PathTracePass {
      * ambient fill / specular composite.
      */
     static final String GUIDED_MODULATION_ENV = "DX12_PT_GUIDED_MODULATION";
+    /**
+     * Guided-preview carrier exposure multiplier (default 1.0 = passthrough). Non-default values
+     * scale the sRGB-decoded raster carrier in linear light before guided modulation and before
+     * the independent additive primary-emission term. Clamped to [0.1, 4.0]; blank, unparsable
+     * or non-finite values fall back to 1.0. Full-primary has its own exposure path and never
+     * reads this switch. Unset/1.0 keeps the generated guided shader source byte-for-byte
+     * identical to the previous source. Runtime look-dev A/B knob, not a shipped default.
+     */
+    static final String GUIDED_CARRIER_EXPOSURE_ENV = "DX12_PT_GUIDED_CARRIER_EXPOSURE";
     /**
      * Guided-modulation RR opt-in: by default {@code DX12_PT_GUIDED_MODULATION=1} runs the guided
      * preview on the RAW path signals (the native path-trace four-signal RR dispatch is skipped;
@@ -184,6 +196,9 @@ final class Dx12PathTracePass {
     static final float FULL_PRIMARY_HISTORY_CLAMP_BIAS = 0.02f;
     static final float PRIMARY_EMISSION_SCALE_DEFAULT = 1.0f;
     static final float PRIMARY_EMISSION_SCALE_MAX = 4.0f;
+    static final float GUIDED_CARRIER_EXPOSURE_DEFAULT = 1.0f;
+    static final float GUIDED_CARRIER_EXPOSURE_MIN = 0.1f;
+    static final float GUIDED_CARRIER_EXPOSURE_MAX = 4.0f;
     static final float AUTO_EXPOSURE_MIN_GAIN = 0.05f;
     static final float AUTO_EXPOSURE_MAX_GAIN = 8.0f;
 
@@ -216,6 +231,8 @@ final class Dx12PathTracePass {
         "outColor += AcesFitted(NonNeg(PrimaryEmission.Load(int3(p, 0)).rgb));";
     static final String FULL_PRIMARY_EMISSION_ADD =
         "radiance += NonNeg(PrimaryEmission.Load(int3(p, 0)).rgb);";
+    /** The exact default carrier decode statement in the guided composite source. */
+    static final String GUIDED_CARRIER_DECODE = "float3 sceneLinear = SrgbToLinear(scene);";
 
     /** Environment switches, read once at class initialization (JVM class-init is thread-safe). */
     static final boolean FULL_PRIMARY = flag(System.getenv(FULL_PRIMARY_ENV));
@@ -250,6 +267,8 @@ final class Dx12PathTracePass {
         FULL_PRIMARY_HISTORY_MISMATCH_WEIGHT_DEFAULT, 0.0f, 1.0f);
     static final float PRIMARY_EMISSION_SCALE =
         emissionScale(System.getenv(PRIMARY_EMISSION_SCALE_ENV));
+    static final float GUIDED_CARRIER_EXPOSURE =
+        guidedCarrierExposure(System.getenv(GUIDED_CARRIER_EXPOSURE_ENV));
     static final float GUIDED_SPECULAR_SCALE = guidedSpecularScale(
         System.getenv(GUIDED_SPECULAR_ENV));
     static final boolean GUIDED_MODULATION = flag(System.getenv(GUIDED_MODULATION_ENV));
@@ -475,6 +494,7 @@ final class Dx12PathTracePass {
         """.replace("static const float PT_SPECULAR_SCALE = 0.20;",
             "static const float PT_SPECULAR_SCALE = "
                 + guidedSpecularLiteral(GUIDED_SPECULAR_SCALE) + ";")
+            .replace(GUIDED_CARRIER_DECODE, guidedCarrierDecode(GUIDED_CARRIER_EXPOSURE))
             .replace(GUIDED_EMISSION_ADD, guidedEmissionAdd(PRIMARY_EMISSION_SCALE));
 
     /**
@@ -1513,6 +1533,24 @@ final class Dx12PathTracePass {
         }
     }
 
+    /**
+     * {@code DX12_PT_GUIDED_CARRIER_EXPOSURE}: linear multiplier on the sRGB-decoded guided
+     * raster carrier. Default 1.0; finite values are clamped to [0.1, 4.0]; null/blank,
+     * unparsable and non-finite values fall back to 1.0.
+     */
+    static float guidedCarrierExposure(String value) {
+        return boundedFinite(value, GUIDED_CARRIER_EXPOSURE_DEFAULT,
+            GUIDED_CARRIER_EXPOSURE_MIN, GUIDED_CARRIER_EXPOSURE_MAX);
+    }
+
+    /** Guided-preview carrier decode; the exact original statement at exposure 1.0. */
+    static String guidedCarrierDecode(float exposure) {
+        if (exposure == 1.0f) {
+            return GUIDED_CARRIER_DECODE;
+        }
+        return "float3 sceneLinear = SrgbToLinear(scene) * " + hlsf(exposure) + ";";
+    }
+
     /** HLSL float literal for compile-time shader constants. */
     static String hlsf(float value) {
         return String.format(Locale.ROOT, "%.6f", value);
@@ -1759,6 +1797,7 @@ final class Dx12PathTracePass {
     private boolean previewModeLogged;
     private boolean guidedRrNoticeLogged;
     private boolean emissionScaleLogged;
+    private boolean guidedCarrierExposureLogged;
     private boolean signalModeLogged;
     private boolean dedicatedGuideLogged;
     private boolean legacyGuideFallbackLogged;
@@ -2292,6 +2331,18 @@ final class Dx12PathTracePass {
                 + " (four-signal path trace; denoised by native AMD RR when guides are ready)");
             System.err.flush();
         }
+        // Guided carrier exposure is compiled only into the guided composite (plain and history);
+        // the full-primary preview has its own exposure path and the debug views have no carrier.
+        if (PREVIEW_MODE == MODE_GUIDED && GUIDED_CARRIER_EXPOSURE != 1.0f
+            && !guidedCarrierExposureLogged) {
+            guidedCarrierExposureLogged = true;
+            System.err.println("[rt-path-trace] guided carrier exposure="
+                + GUIDED_CARRIER_EXPOSURE + " env=" + GUIDED_CARRIER_EXPOSURE_ENV
+                + " (default 1.0; applied to sRGB-decoded raster carrier before guided"
+                + " modulation/emission; " + PRIMARY_EMISSION_SCALE_ENV
+                + " remains independent)");
+            System.err.flush();
+        }
         if (!signalModeLogged) {
             signalModeLogged = true;
             System.err.println("[rt-path-trace] path signal mode="
@@ -2539,6 +2590,7 @@ final class Dx12PathTracePass {
         primaryEmissionLogged = false;
         primaryEmissionMissingLogged = false;
         emissionScaleLogged = false;
+        guidedCarrierExposureLogged = false;
         f0GuideLogged = false;
         f0GuideFallbackLogged = false;
         dedicatedGuideFrames = 0;
