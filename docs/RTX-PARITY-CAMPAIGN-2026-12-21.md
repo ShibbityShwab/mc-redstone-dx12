@@ -500,6 +500,14 @@ exit; the file has been re-aligned after this launch.
   unchanged diagnostic-only; serial matrix remains trusted. Evidence
   `docs/evidence/two-client-probe-20261222/`, doc `docs/TWO-CLIENT-PARALLEL-PROBE-20261222.md`.
   GPU runs/docs only; no code/default change.
+- **Round-19 live hand-back (docs commit `ff81c0a`):** after probes, a leftover PrismLauncher
+  console for `--launch DX12-26.4-factory` briefly blocked preflight; it was an orphan console
+  from our own probe launch with no javaw child and exited/closed cleanly without touching
+  any game process. Relaunch succeeded. Tracked live client **PID 3648** (owned48) is in-world
+  at live-forest max-quality all-on on DLL `02877688…`: launch row **49.9 fps**, masks
+  **1.0000/1.0000**, capture yes; steady FG at t≈31.8 s: rendered1090/presented1912, uplift
+  **1.75×**, prepareOk1090/1090, guard released, HUD failures0. `resourcePacks:[]`, clouds
+  true/128, configs aligned; vanilla startup atlas sprites1332 flags0 size2048.
 
 ## Round 16 addendum (goal round 15 continuation)
 
