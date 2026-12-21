@@ -1,9 +1,11 @@
 # RedstonePBR 1.1.0 PR pack tested as the canonical non-vanilla pack (2026-12-22)
 
-Status: **RedstonePBR 1.1.0 is the right pack to test, but raw/full PR packaging is not
-plug-and-play on current `main`.** Use the minimal relocated + 1/32-alpha-calibrated copy for
-renderer testing now; full bundled pack exposes a separate black-banner regression.
-No shipped default, loader code, or PR branch was merged/changed.
+Status: **RedstonePBR 1.1.0 is the canonical non-vanilla test pack and the full pack works
+after current-main preprocessing with the fixed helper.** Earlier attribution of black
+banners to the bundled vanilla asset tree was a false lead: the old helper had corrupted
+`particle/sga_s.png`. Build the full pack with the fixed relocation+1/32-alpha calibration
+(leaving `sga_s.png` byte-identical); banners then render correctly. No shipped default,
+loader code, or PR branch was merged/changed.
 
 PR inspected: `feat/redstone-pbr-1.1` commit `57cdb7c`, artifact
 `dist/RedstonePBR-1.1.0.zip` (8,165,862 B, SHA-256 `6af42862…`). Evidence:
@@ -50,39 +52,34 @@ Vista glide8.2/pan26.48). Mean luma109.61→109.85, p99 220.50→220.49, all≥2
 dark<8 .2689→.3769%. Normal-map relief + calibrated subtle emission are visible and palette
 matches control on block surfaces.
 
-### 3. Full PR zip regresses banners; minimal pack does not
+### 3. Black banners were caused by the old helper corrupting `particle/sga_s.png`
 
-- **Full PR zip (bundled vanilla assets/custom atlas):** colored standing banners in Foundry
-  (`foundry-be-pan`) and Vista render **black** vs colored no-pack control. The v1 relocated
-  pack showed the same black-banner behavior. Full PR log also reported `labpbr_s=1332`
-  instead of 1322.
-- **Full-minus-atlas variant** (deleted only `assets/minecraft/atlases/blocks.json`, removed
-  pack.mcmeta filter, kept 14,432 entries): banners **still black**; log normalizes to
-  `labpbr_s=1322`; Foundry luma `[140.0,112.0,121.6,144.5,83.5]`. So the custom atlas/filter
-  is not the cause of the black banners (it only confused the sidecar count). Banner textures
-  inside the pack are byte-identical to vanilla (`base.png` sha prefix `ee3c0b5e…`).
-- **Elimination trials:** a full-minus-shaders variant (93 bundled shader files removed) and
-  a full-minus-entity-textures variant (762 entity texture entries removed) both still render
-  banners **black** on the single `foundry-be-pan` shot (luma 121.8 / 121.7, capture OK,
-  warnings[]). `models/block` (2,953), `blockstates` (1,313), `models/item` (1,314), `items`
-  (1,686), GUI textures (627), item textures (836), environment (14), and shaders (93) in
-  the pack are all byte-identical to the vanilla client jar. The trigger is therefore the
-  presence of the redundant full vanilla asset tree through our loader path, not a content
-  mismatch; the exact code path is not yet located. Minimal payload avoids it.
-- **Minimal pack:** created from the calibrated relocated PR zip keeping only
-  `assets/minecraft/textures/block/`, `textures/labpbr/`, `redstone_pbr/`, `pack.png`, and a
-  pack.mcmeta without the atlas filter (4,075 entries). Foundry re-run: banners colored
-  correctly like control; `foundry-be-pan` visual match; hero MAE **0.73** vs same-session
-  control; per-shot mean luma minimal `[140.1,111.7,122.4,144.5,83.4]` vs control
-  `[139.8,111.5,122.4,144.6,83.1]`. Log `sprites=1332 labpbr_s=1322 labpbr_n=1322 flags=3
-  size=2048x2048`.
-- Minimal pack artifact:
-  `docs/evidence/pr110-pack-test-20261222/RedstonePBR-1.1.0-em1_32-relocated-minimal.zip`.
-- The black-banner regression is tied to the bundled vanilla asset tree, not the PBR sidecar
-  data or sidecar relocation. Likely our loader/renderer mishandles pack-provided non-atlas/
-  entity textures even when byte-identical to vanilla; those bundled entity assets are
-  redundant for block PBR. Ship/use the minimal pack until the renderer's pack-texture path
-  is fixed.
+- **Corrected root cause:** the old helper treated every PNG ending `_s.png` as a specular
+  sidecar, including the ordinary `assets/minecraft/textures/particle/sga_s.png`. Scaling
+  that particle's alpha by 1/32 made colored standing banners render black. Every earlier
+  full-pack variant (`full`, no-atlas, no-shaders, no-entity, no-models) was built from that
+  corrupted calibrated zip and therefore stayed black. Minimal worked only because it
+  excluded the particle tree.
+- **Fixed-helper full pack:** rebuilt from the raw PR zip with
+  `--factor 0.03125 --relocate-sidecars` using fixed helper (`specularPngs=1322`,
+  relocatedSidecars=2644, nonSentinelAlphaChanged=58118, alphaZeroPreserved=493818,
+  sentinel255Preserved=0; `sga_s.png` SHA-256 prefix `9d70856a97d3` identical to original).
+  Output `RedstonePBR-1.1.0-em1_32-relocated-v2full.zip`, 8,200,725 B, SHA-256
+  `952c749475b6f89f1f6e7b1ae3837e2c4197553b3283fcde43f362cf062e1d3c` (ignored build artifact).
+  Single `foundry-be-pan`: banners colored correctly, luma122.5, capture OK/warnings[].
+  Full Foundry5: luma `[140.0,111.9,121.9,144.4,83.5]` vs control
+  `[139.8,111.5,122.4,144.6,83.1]`, hero MAE **0.90**, be-pan MAE12.62 (moving pan timing),
+  all capture OK/warnings[]; log `sprites=1332 labpbr_s=1322 labpbr_n=1322 decodeFail=0
+  flags=3 size=2048x2048 _s.emissiveTexels=64075 _s.alpha255=0`.
+- **Earlier elimination trials explained:** full-minus-atlas still had `labpbr_s=1322` but
+  black banners; full-minus-shaders/noshader/no-entity/no-models also black; all bundled
+  files were byte-identical to vanilla jar. That was because the corrupted `sga_s.png` is
+  inside `assets/minecraft/textures/particle/`, which none of those exclusions removed
+  (except the minimal pack). The bundled asset tree is not a blocker.
+- **Minimal pack also works** (4,075 entries; archived at
+  `docs/evidence/pr110-pack-test-20261222/RedstonePBR-1.1.0-em1_32-relocated-minimal.zip`);
+  Foundry hero MAE0.73 vs control, luma `[140.1,111.7,122.4,144.5,83.4]`. It remains a
+  convenient small test artifact but is no longer required.
 
 ### 4. World-state drift affected cross-round comparison
 
@@ -95,13 +92,12 @@ clean/reset world before promotion.**
 
 ## Recommendation
 
-1. Use RedstonePBR 1.1.0 as the canonical non-vanilla test vector, via the **minimal
-   relocated + alpha1/32-calibrated** copy until the full-pack banner regression is fixed.
+1. Use RedstonePBR 1.1.0 as the canonical non-vanilla test vector, as the **full relocated +
+   alpha1/32-calibrated** copy built with the fixed helper (or the equivalent minimal copy).
 2. Treat relocation + emission calibration as required current-main preprocessing; push the
    relocation/minimal-emission contract into the PR pipeline so raw PR zip works natively.
-3. Renderer follow-ups: investigate black banners from pack-provided non-atlas/entity
-   textures (atlas removal did not fix it), decode new PR 1.1.0 `_s.B` porosity/SSS and
-   `_n.A/B` height/AO fields (main shaders are still v1 contract; not yet validated).
-   The calibration helper now has `--minimal` to produce the canonical pack and excludes
-   the `particle/sga_s.png` suffix false positive; see
-   `docs/LABPBR-PACK-CALIBRATION-20261221.md`.
+3. Renderer follow-ups: decode new PR 1.1.0 `_s.B` porosity/SSS and `_n.A/B` height/AO
+   fields (main shaders are still v1 contract; not yet validated). The fixed calibration
+   helper excludes the `particle/sga_s.png` suffix false positive and has `--minimal` for a
+   compact pack; see `docs/LABPBR-PACK-CALIBRATION-20261221.md`. No renderer banner fix is
+   needed for the correctly built pack.

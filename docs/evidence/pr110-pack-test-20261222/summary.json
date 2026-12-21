@@ -179,8 +179,38 @@
       "full_minus_entity_textures": "skipped762 entity texture entries (including banners, byte-identical to vanilla jar); single Foundry be-pan still black banners, luma121.7, capture OK/warnings[]",
       "asset_identity": "models/block2953, blockstates1313, models/item1314, items1686, gui textures627, item textures836, environment14, shaders93 all byte-identical to vanilla client jar; only block sidecars differ plus PR atlas/meta and calibration of particle/sga_s (now fixed)",
       "remaining": "presence of the redundant full vanilla asset tree triggers black banners even when content is identical; custom atlas/filter, shaders and entity textures individually ruled out. Minimal block+labpbr payload works and avoids the loader path."
+    },
+    "corrected_root_cause": "Old helper corrupted assets/minecraft/textures/particle/sga_s.png (alpha scaled 1/32), which renders banner cloth/patterns black under this renderer. That corrupted particle was carried by every old-calibrated full variant (full, noatlas, noshader, noentity, nomodels), producing the false full-asset-tree attribution. Rebuilding full PR1.1.0 with fixed helper (sga_s byte-identical) renders all banners colored correctly and log labpbr_s=1322. Minimal pack worked because it excluded particle/sga_s.",
+    "v2full_fixed_helper": {
+      "artifact": "RedstonePBR-1.1.0-em1_32-relocated-v2full.zip",
+      "command": "python eval/labpbr_pack_calibrate.py PR1.1.0-pr.zip out.zip --factor 0.03125 --relocate-sidecars --json",
+      "entries": 14433,
+      "specularPngs": 1322,
+      "relocatedSidecars": 2644,
+      "nonSentinelAlphaChanged": 58118,
+      "alphaZeroPreserved": 493818,
+      "sentinel255Preserved": 0,
+      "sga_s_sha256_prefix": "9d70856a97d3 (byte-identical to original PR zip)",
+      "single_bepan": "luma122.5 capture OK warnings[]; banners colored correctly",
+      "foundry_full5_luma": [
+        140.0,
+        111.9,
+        121.9,
+        144.4,
+        83.5
+      ],
+      "control_luma": [
+        139.8,
+        111.5,
+        122.4,
+        144.6,
+        83.1
+      ],
+      "foundry_hero_mae_vs_control": 0.9,
+      "foundry_bepan_mae_vs_control": 12.62,
+      "mechanism": "sprites=1332 labpbr_s=1322 labpbr_n=1322 decodeFail=0 flags=3 size=2048x2048 _s.emissiveTexels=64075 _s.alpha255=0"
     }
   },
   "world_state_note": "Same-session no-pack control r20ctrl-20261222 is authoritative for pack comparison. Old pinned-20261221 vs new control drift mean6.84 (max31.73) because current factory world has drifted (e.g., shared beige cloud/terrain shapes in Horde hero and horizon hills in Foundry hero appear in both pack and no-pack current runs). Baseline refresh candidate should be re-captured from clean world template before promotion.",
-  "conclusion": "RedstonePBR 1.1.0 is the right canonical pack to test, but for current main use the minimal relocated+alpha1/32-calibrated copy; full bundled-assets pack needs atlas/banner regression investigation, and raw pack needs relocation+emission calibration."
+  "conclusion": "RedstonePBR 1.1.0 full pack is usable after current fixed helper (relocation+1/32 alpha calibration, particle/sga_s untouched): banners colored correctly, Foundry full5 matches control palette/luma, static hero MAE0.90. Minimal pack also works but is unnecessary now. Raw pack still needs relocation+calibration; main does not yet decode PR new porosity/SSS/height fields."
 }

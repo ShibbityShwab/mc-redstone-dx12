@@ -601,6 +601,35 @@ exit; the file has been re-aligned after this launch.
   rendered1281/presented2282, uplift **1.78×**, prepareOk1281/1281, guard released, HUD
   failures0; vanilla startup atlas sprites1332 flags0 size2048.
 
+## Round 24 addendum (goal round 23 continuation) — black-banner false lead corrected
+
+- **Root cause found: old calibration helper corrupted `particle/sga_s.png`.** Testing the
+  full PR1.1.0 pack rebuilt with the fixed helper (`--factor0.03125 --relocate-sidecars`,
+  no `--minimal`, so `sga_s.png` stays byte-identical SHA prefix `9d70856a97d3`) rendered
+  **banners colored correctly**. Old helper scaled `sga_s.png` alpha1/32; that corrupted
+  particle was inherited by every earlier full/no-atlas/no-shader/no-entity/no-models
+  variant, which explains all black-banner results and invalidates the temporary
+  "bundled asset tree triggers loader bug" attribution.
+- **Corrected canonical artifact:** `RedstonePBR-1.1.0-em1_32-relocated-v2full.zip`,
+  8,200,725 B, SHA-256 `952c749475b6f89f1f6e7b1ae3837e2c4197553b3283fcde43f362cf062e1d3c`,
+  14,433 entries, specularPngs1,322, relocatedSidecars2,644, nonSentinelAlphaChanged58,118,
+  alphaZeroPreserved493,818, sentinel255Preserved0. Single `foundry-be-pan`: banners colored,
+  luma122.5, capture OK/warnings[]. Full Foundry5: luma
+  `[140.0,111.9,121.9,144.4,83.5]` vs same-session control
+  `[139.8,111.5,122.4,144.6,83.1]`, hero MAE**0.90**, be-pan MAE12.62 (moving pan timing),
+  all capture OK/warnings[]; mechanism `sprites=1332 labpbr_s=1322 labpbr_n=1322 decodeFail=0
+  flags=3 size=2048x2048 _s.emissiveTexels=64075 _s.alpha255=0`. Minimal pack (hero MAE0.73)
+  also remains valid but is no longer required for banner correctness. Full relocated+
+  1/32-calibrated PR1.1.0 is now the canonical non-vanilla test vector. Docs
+  `PR110-RESOURCEPACK-TEST-20261222.md`, `LABPBR-PACK-CALIBRATION-20261221.md`, parity row,
+  evidence summary/PNGs/JSONLs corrected. No code/default/PR merge; GPU runs/docs only.
+- **Round-24 live hand-back:** v2full test pack removed, `resourcePacks:[]`, clouds true/128,
+  configs aligned. Tracked live client **PID 25228** (owned48) is in-world at live-forest
+  max-quality all-on on DLL `02877688…`: launch row **56.0 fps**, masks **1.0000/1.0000**,
+  capture yes; steady FG at t≈38.0 s: rendered1289/presented2304, uplift **1.79×**,
+  prepareOk1289/1289, guard released, HUD failures0; vanilla startup atlas sprites1332 flags0
+  size2048.
+
 ## Round 22 addendum (goal round 21 continuation)
 
 - **Pack calibration helper fixed and made canonical-pack reproducible (code `7fc85e4`).**

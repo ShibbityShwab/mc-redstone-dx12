@@ -80,3 +80,22 @@ _s.emissiveTexels=60851 _s.alpha255=0` (original pack logged 65,426 emissive tex
   `test_minimal_strips_bundled_assets_and_filter_but_keeps_pbr_payload`. Pack-helper suite
   **6 tests PASS**; full eval suite **126 tests, 1 skipped, PASS**. No renderer/Java/default
   change.
+
+### Correction: the particle false positive was the black-banner bug (2026-12-22)
+
+- The old helper's alpha scaling of `particle/sga_s.png` was not harmless: under this
+  renderer it turned colored standing banners **black** (Foundry/Vista). That corrupted
+  particle was present in every earlier full-pack build, including the no-atlas/no-shader/
+  no-entity/no-models variants, which produced the temporary incorrect attribution to the
+  bundled vanilla asset tree.
+- Rebuilding the **full** PR1.1.0 pack with the fixed helper
+  (`--factor 0.03125 --relocate-sidecars`, no `--minimal`) leaves `sga_s.png` byte-identical
+  (`sha256` prefix `9d70856a97d3`) and renders banners colored correctly. Artifact
+  `RedstonePBR-1.1.0-em1_32-relocated-v2full.zip`, 8,200,725 B, SHA-256
+  `952c749475b6f89f1f6e7b1ae3837e2c4197553b3283fcde43f362cf062e1d3c`, entries14,433,
+  specularPngs1,322, relocatedSidecars2,644, nonSentinelAlphaChanged58,118. Foundry full5:
+  luma `[140.0,111.9,121.9,144.4,83.5]` vs control `[139.8,111.5,122.4,144.6,83.1]`, hero
+  MAE0.90, all capture OK/warnings[]; log `sprites=1332 labpbr_s=1322 labpbr_n=1322
+  decodeFail=0 flags=3 size=2048x2048 _s.emissiveTexels=64075`.
+- `--minimal` remains a compact alternative (banners also correct), but is no longer required
+  for banner correctness. Use the full fixed-helper or minimal relocated+calibrated pack.
