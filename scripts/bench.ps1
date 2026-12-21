@@ -319,6 +319,7 @@ function Write-Profile([string]$cfg, $profileMap, [string]$tagValue, [int]$insta
 }
 
 $script:origInactivity = @{}
+$script:origCloudOptions = @{}
 function Set-Options([string]$mcDir, [int]$width, [int]$height, [int]$guiScale,
     [bool]$audioOff) {
     $opt = Join-Path $mcDir 'options.txt'
@@ -341,6 +342,19 @@ function Set-Options([string]$mcDir, [int]$width, [int]$height, [int]$guiScale,
     $m = Select-String -Path $opt -Pattern '^inactivityFpsLimit:(.*)$' | Select-Object -First 1
     if ($m) { $script:origInactivity[$opt] = $m.Matches[0].Groups[1].Value }
     Set-KeyFile $opt 'inactivityFpsLimit' '"minimized"' ':'
+    # Vanilla clouds are camera/time dependent and intersect the showcase sky-build arenas
+    # (Atrium glass vault, Cavern ceiling, Vista rings), making serial captures non-reproducible
+    # across runs/world resets. Pin them off for benchmark captures and restore the user's
+    # values at the end, like inactivityFpsLimit above.
+    $cloudSaved = @{}
+    foreach ($cloudKey in @('renderClouds', 'cloudRange')) {
+        $cm = Select-String -Path $opt -Pattern ("^{0}:(.*)$" -f [regex]::Escape($cloudKey)) |
+            Select-Object -First 1
+        if ($cm) { $cloudSaved[$cloudKey] = $cm.Matches[0].Groups[1].Value }
+    }
+    if ($cloudSaved.Count -gt 0) { $script:origCloudOptions[$opt] = $cloudSaved }
+    Set-KeyFile $opt 'renderClouds' '"false"' ':'
+    Set-KeyFile $opt 'cloudRange' '64' ':'
     if ($audioOff) {
         foreach ($k in @('soundCategory_master', 'soundCategory_music', 'soundCategory_record',
                 'soundCategory_weather', 'soundCategory_block', 'soundCategory_hostile',
@@ -704,6 +718,11 @@ function Restore-Shipped([string]$cfg) {
 foreach ($s in $slots) { Restore-Shipped (Resolve-ConfigPath $s.Mc) }
 foreach ($k in $script:origInactivity.Keys) {
     Set-KeyFile $k 'inactivityFpsLimit' $script:origInactivity[$k] ':'
+}
+foreach ($opt in $script:origCloudOptions.Keys) {
+    foreach ($cloudKey in $script:origCloudOptions[$opt].Keys) {
+        Set-KeyFile $opt $cloudKey $script:origCloudOptions[$opt][$cloudKey] ':'
+    }
 }
 
 if (-not $KeepClient) {

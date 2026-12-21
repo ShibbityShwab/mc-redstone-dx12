@@ -166,3 +166,21 @@ exit; the file has been re-aligned after this launch.
   1.77×, prepareOk 1216/1216, guard released, HUD failures 0; `resourcePacks:[]`, configs
   realigned. Code unchanged since round-3 factory unit/smoke PASS runs; this round added only
   docs/evidence and stop/start GPU runs.
+
+## Round 5 addendum (goal round 4 continuation)
+
+- **Showcase reproducibility root cause isolated: vanilla clouds.** Current-build control's
+  pale overlays/white roof on Atrium glass-vault, Cavern and Vista were caused by
+  `renderClouds:"true"` (cloud layer intersecting y=180–215 sky-build arenas). Controlled
+  options tests: `cloudRange:64` alone no effect; `renderClouds:"fast"` worsens Atrium; with
+  `renderClouds:"false"` Cavern luma/p99 match baseline exactly (97.4/96.5, p99
+  207.4/220.3) and Vista all four shots match baseline within 0.1–0.2 luma/identical p99;
+  Atrium glass-vault restores blue glass roof visually. Residual Atrium shots 0/2/4
+  brightness variance remains (~7–19 luma vs v1).
+- **Harness fix integrated in `scripts/bench.ps1`:** every benchmark capture saves/pins
+  `renderClouds:"false", cloudRange:64` and restores the user's values at exit. Verified
+  `cloudpin-atrium` without manual option edit matched manual clouds-off luma
+  `[122.5,117.8,113.6,107.1,136.3]`; options restored to true/128 after run. Details
+  `docs/SHOWCASE-REPRO-ROOTCAUSE-20261221.md`.
+- Factory unit/smoke and live client needed revalidation after the bench.ps1 change in the
+  next closeout step.
