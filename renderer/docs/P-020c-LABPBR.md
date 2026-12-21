@@ -122,14 +122,15 @@ flags-word contract.
   emission is replaced by `saturate(baseAlbedo) * emissive * 4.0`. Primary RR albedo-free guide
   packing happens after this, so the guide sees the per-texel diffuse albedo and scalar F0 (for
   metal, `f0.x` is the albedo red channel — the scalar-F0 BRDF approximation is unchanged).
-* Normal mapping: `_n` is decoded to tangent space and rotated through a box-projected
-  orthonormal frame derived from the geometric face normal and Minecraft's +u/+v texture axes
-  (`Y`-dominant: T=+X, B=+Z; `X`-dominant: T=+Z, B=+Y; else T=+X, B=+Y). The mapped normal is
-  blended `normalize(lerp(N, mapped, 0.35))` (bounded to 35%), accepted only when
-  `dot(perturbed, N) > 0.05`, else N is kept. This is a detail perturbation for direct diffuse
-  and GGX continuation/reflection; it does not rotate per-face UVs (grass tops/side rotations,
-  arbitrary models) and is not a full tangent-space PBR normal map. Ray-origin bias still uses
-  the resulting N, bounded by the 35% blend.
+* Normal mapping: `_n` is decoded to tangent space and rotated through the sign-correct
+  Minecraft default-cube face frame (`LabPbrFaceUVTangentBasis`): UP T=+X,B=+Z; DOWN
+  T=+X,B=-Z; WEST T=+Z,B=-Y; EAST T=-Z,B=-Y; NORTH T=-X,B=-Y; SOUTH T=+X,B=-Y
+  (`T x B = -N`, DirectX Y-down). For tilted normals the basis is Gram-Schmidt projected into
+  the shading plane. The mapped normal is blended `normalize(lerp(N, mapped, 0.35))` (bounded
+  to 35%), accepted only when `dot(perturbed, N) > 0.05`, else N is kept. This is a detail
+  perturbation for direct diffuse and GGX continuation/reflection; custom per-face UV rotations
+  or mirrored model faces are still not represented and it is not a general tangent-space PBR
+  normal map. Ray-origin bias still uses the resulting N, bounded by the 35% blend.
 
 ## 5. Verification run in this slice
 
@@ -144,7 +145,9 @@ gradlew.bat test --offline --no-daemon               BUILD SUCCESSFUL (110 tests
 gradlew.bat build --offline --no-daemon              BUILD SUCCESSFUL
 ```
 
-New CPU tests: `LabPbrAtlasTest` (Java), `labpbr_sidecar_decode_mirrors_the_shader_contract`
+New CPU tests: `LabPbrAtlasTest` (Java), `labpbr_sidecar_decode_mirrors_the_shader_contract`,
+`labpbr_default_face_tangent_basis_matches_minecraft_face_uvs` (six-face T/B/handedness + tilted
+orthonormality + shader source pins),
 (Rust), expanded `hit_attribute_srv_and_shading_contract_is_pinned` tokens (t12/t13/b2/decode/
 apply sites), `rtpso` descriptor/root-signature pins (14 SRVs, UAV base 14, 18 descriptors,
 root parameter 4 b2), and an ignored GPU probe
@@ -162,8 +165,10 @@ atlas vs fallback; compiled, not run).
 * `_s` B porosity/SSS and `_n` B AO/A height are decoded but not shaded. The block-average
   fallback reads A (not B) as emissive, G >= 230 as metal and squared R as roughness, but it
   carries no dielectric F0 or predefined-metal N/K table; those remain per-texel-atlas-only.
-* The box-projected tangent frame ignores UV rotation/mirroring and is not a true per-face
-  tangent basis; normal perturbation is deliberately bounded to 35%.
+* The corrected default-cube face frame still ignores custom per-face UV rotation/mirroring and
+  is not a general tangent basis for arbitrary models; normal perturbation is deliberately
+  bounded to 35%. The earlier `abs(N)` frame was wrong on 5/6 default faces (reviewed in
+  `docs/PBR-PACK-REVIEW.md` on branch `dsh-95668fda-c3de` F1).
 * In a LabPBR pack, a sprite without a `_s` sidecar gets the neutral default (roughness 0.70,
   F0 0.04) instead of the block-average heuristic. Vanilla packs (zero sidecars) are unaffected.
 * The sidecar atlas upload buffer is retained with the texture and replaced on the next rebuild

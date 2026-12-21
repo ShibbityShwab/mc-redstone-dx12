@@ -1125,6 +1125,62 @@ pub fn labpbr_blue(blue: u8) -> (f32, f32) {
     }
 }
 
+/// CPU mirror of the shader's Minecraft default-cube-face LabPBR tangent frame.
+///
+/// Returns `(T, B)` in world space where `T` follows Minecraft's +u texture axis and `B` follows
+/// its +v (down) axis for DirectX Y-down normal maps, so `T x B = -N` for all six axis-aligned
+/// faces. The old `abs(N)` frame matched only UP and inverted B on DOWN/NORTH/SOUTH/WEST/EAST and
+/// T on NORTH/EAST. For tilted normals the selected world axis is projected into the shading plane
+/// exactly like `LabPbrFaceUVTangentBasis` in `rt_path_trace.hlsl`.
+pub fn labpbr_default_face_tangent_basis(n: [f32; 3]) -> ([f32; 3], [f32; 3]) {
+    let n = normalize(n);
+    let an = [n[0].abs(), n[1].abs(), n[2].abs()];
+    let (t0, b0) = if an[1] >= an[0] && an[1] >= an[2] {
+        (
+            [1.0, 0.0, 0.0],
+            if n[1] < 0.0 {
+                [0.0, 0.0, -1.0]
+            } else {
+                [0.0, 0.0, 1.0]
+            },
+        )
+    } else if an[0] >= an[2] {
+        (
+            if n[0] < 0.0 {
+                [0.0, 0.0, 1.0]
+            } else {
+                [0.0, 0.0, -1.0]
+            },
+            [0.0, -1.0, 0.0],
+        )
+    } else {
+        (
+            if n[2] < 0.0 {
+                [-1.0, 0.0, 0.0]
+            } else {
+                [1.0, 0.0, 0.0]
+            },
+            [0.0, -1.0, 0.0],
+        )
+    };
+    let t = {
+        let v = t0;
+        let d = dot(n, v);
+        normalize([v[0] - n[0] * d, v[1] - n[1] * d, v[2] - n[2] * d])
+    };
+    let b_perp = {
+        let d = dot(n, b0);
+        [b0[0] - n[0] * d, b0[1] - n[1] * d, b0[2] - n[2] * d]
+    };
+    let dt = dot(t, b_perp);
+    let b = normalize([
+        b_perp[0] - t[0] * dt,
+        b_perp[1] - t[1] * dt,
+        b_perp[2] - t[2] * dt,
+    ]);
+    (t, b)
+}
+
 /// Record the offscreen path-trace dispatch on the caller's open list.
 ///
 /// Preconditions are typed errors, mirroring the existing water-reflection pass: no main TLAS,
@@ -5898,6 +5954,63 @@ mod tests {
         assert_eq!(labpbr_blue(64), (1.0, 0.0));
         assert_eq!(labpbr_blue(65), (0.0, 0.0));
         assert!((labpbr_blue(255).1 - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn labpbr_default_face_tangent_basis_matches_minecraft_face_uvs() {
+        // u = T along Minecraft's +u, v = B along +v (down), DirectX Y-down LabPBR normal map.
+        // T x B = -N for all six default cube faces. The old abs(N) frame matched only UP.
+        let cases = [
+            ([0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]), // UP
+            ([0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0]), // DOWN
+            ([-1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, -1.0, 0.0]), // WEST
+            ([1.0, 0.0, 0.0], [0.0, 0.0, -1.0], [0.0, -1.0, 0.0]), // EAST
+            ([0.0, 0.0, -1.0], [-1.0, 0.0, 0.0], [0.0, -1.0, 0.0]), // NORTH
+            ([0.0, 0.0, 1.0], [1.0, 0.0, 0.0], [0.0, -1.0, 0.0]), // SOUTH
+        ];
+        let close = |a: [f32; 3], b: [f32; 3]| (0..3).all(|i| (a[i] - b[i]).abs() < 1e-6);
+        for (n, expected_t, expected_b) in cases {
+            let (t, b) = labpbr_default_face_tangent_basis(n);
+            assert!(close(t, expected_t), "T for N={n:?}: got {t:?}");
+            assert!(close(b, expected_b), "B for N={n:?}: got {b:?}");
+            let handed = cross(t, b);
+            assert!(
+                close(handed, [-n[0], -n[1], -n[2]]),
+                "T x B must be -N for {n:?}"
+            );
+            assert!(dot(t, n).abs() < 1e-6);
+            assert!(dot(b, n).abs() < 1e-6);
+            assert!(dot(t, b).abs() < 1e-6);
+        }
+        // Tilted shading normal: orthonormal, right-signed basis projected into the tangent plane.
+        let tilted = normalize([0.8, 0.6, 0.3]);
+        let (t, b) = labpbr_default_face_tangent_basis(tilted);
+        assert!((dot(t, t) - 1.0).abs() < 1e-5);
+        assert!((dot(b, b) - 1.0).abs() < 1e-5);
+        assert!(dot(t, b).abs() < 1e-5);
+        assert!(dot(t, tilted).abs() < 1e-5);
+        assert!(dot(b, tilted).abs() < 1e-5);
+        let handed = cross(t, b);
+        for i in 0..3 {
+            assert!((handed[i] + tilted[i]).abs() < 1e-5);
+        }
+        // Source pins: the shader now uses the sign-correct face-UV helper, not the abs(N) box.
+        let shader =
+            redstone_shaders::source(redstone_shaders::ShaderId::RtPathTrace).replace("\r\n", "\n");
+        for token in [
+            "void LabPbrFaceUVTangentBasis(float3 N, out float3 T, out float3 B)",
+            "LabPbrFaceUVTangentBasis(N, T, B);",
+            "b0 = N.y < 0.0 ? float3(0.0, 0.0, -1.0) : float3(0.0, 0.0, 1.0);",
+            "t0 = N.x < 0.0 ? float3(0.0, 0.0, 1.0) : float3(0.0, 0.0, -1.0);",
+            "t0 = N.z < 0.0 ? float3(-1.0, 0.0, 0.0) : float3(1.0, 0.0, 0.0);",
+            "B = normalize(bPerp - T * dot(T, bPerp));",
+        ] {
+            assert!(shader.contains(token), "missing shader token {token:?}");
+        }
+        assert!(
+            !shader.contains("Box-projected tangent frame from the geometric face normal"),
+            "old abs(N) tangent box must be gone"
+        );
     }
 
     #[test]

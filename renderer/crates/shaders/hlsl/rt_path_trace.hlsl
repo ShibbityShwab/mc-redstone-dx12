@@ -1110,6 +1110,41 @@ LabPbrTexel SampleLabPbrSidecars(HitAttributesSample attributes, float atlasFoot
 // geometric normal stay bit-exact. The normal perturbation is bounded to a 35% blend toward the
 // mapped detail normal and only accepted in the geometric normal's hemisphere, so ray-origin
 // offsets along N stay on the visible side of the surface.
+//
+// Default Minecraft cube-face UV axes in world space (+u = tangent, +v = bitangent, DirectX Y-down
+// LabPBR normal map; T x B = -N). A plain abs(N) box frame matches only the UP face: it inverts
+// the bitangent on DOWN and all four vertical faces, and also inverts the tangent on NORTH/EAST.
+void LabPbrFaceUVTangentBasis(float3 N, out float3 T, out float3 B)
+{
+    const float3 an = abs(N);
+    float3 t0;
+    float3 b0;
+    if (an.y >= an.x && an.y >= an.z)
+    {
+        // UP: T=+X, B=+Z; DOWN: T=+X, B=-Z.
+        t0 = float3(1.0, 0.0, 0.0);
+        b0 = N.y < 0.0 ? float3(0.0, 0.0, -1.0) : float3(0.0, 0.0, 1.0);
+    }
+    else if (an.x >= an.z)
+    {
+        // WEST (-X): T=+Z; EAST (+X): T=-Z; both B=-Y.
+        t0 = N.x < 0.0 ? float3(0.0, 0.0, 1.0) : float3(0.0, 0.0, -1.0);
+        b0 = float3(0.0, -1.0, 0.0);
+    }
+    else
+    {
+        // NORTH (-Z): T=-X; SOUTH (+Z): T=+X; both B=-Y.
+        t0 = N.z < 0.0 ? float3(-1.0, 0.0, 0.0) : float3(1.0, 0.0, 0.0);
+        b0 = float3(0.0, -1.0, 0.0);
+    }
+    // Keep an orthonormal right-signed basis in the shading plane for tilted/rotated normals
+    // (Gram-Schmidt B against T, preserving the +v sign). On the six axis-aligned faces the
+    // projection is a no-op and the vectors stay exact unit axes.
+    T = normalize(t0 - N * dot(N, t0));
+    const float3 bPerp = b0 - N * dot(N, b0);
+    B = normalize(bPerp - T * dot(T, bPerp));
+}
+
 void ApplyLabPbrTextures(HitAttributesSample attributes, float atlasFootprint, inout float3 N,
                          inout float3 albedo, inout float roughness, inout float3 f0,
                          inout float3 emission)
@@ -1134,27 +1169,12 @@ void ApplyLabPbrTextures(HitAttributesSample attributes, float atlasFootprint, i
     }
     if (texel.validNormal)
     {
-        // Box-projected tangent frame from the geometric face normal and the Minecraft texture
-        // axes (+u right, +v down). Minecraft block faces are axis-aligned, so this is a stable
-        // orthonormal basis; it does not rotate with per-face UV rotations (documented limit).
-        const float3 an = abs(N);
+        // Sign-correct Minecraft default-cube face tangent frame (+u right, +v down,
+        // DirectX Y-down normal map, T x B = -N). The basis is projected into the shading plane
+        // for non-axis-aligned normals; custom per-face UV rotations are still a documented limit.
         float3 T;
         float3 B;
-        if (an.y >= an.x && an.y >= an.z)
-        {
-            T = float3(1.0, 0.0, 0.0);
-            B = float3(0.0, 0.0, 1.0);
-        }
-        else if (an.x >= an.z)
-        {
-            T = float3(0.0, 0.0, 1.0);
-            B = float3(0.0, 1.0, 0.0);
-        }
-        else
-        {
-            T = float3(1.0, 0.0, 0.0);
-            B = float3(0.0, 1.0, 0.0);
-        }
+        LabPbrFaceUVTangentBasis(N, T, B);
         const float3 mapped = normalize(T * texel.normalTS.x + B * texel.normalTS.y
                                         + N * texel.normalTS.z);
         const float3 perturbed = normalize(lerp(N, mapped, 0.35));
