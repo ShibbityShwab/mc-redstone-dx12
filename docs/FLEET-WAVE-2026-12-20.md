@@ -2163,6 +2163,27 @@ remaining cost is NRC update + path trace (~89% of frame), which ARE displayed (
 is composited additively over the preview even in passthrough; path indirect feeds it) and need
 separate quality/cost work, not a free skip.
 
+### Round 110 — NRC training cadence A/B (negative result; no production change)
+
+After the default RR skip, the remaining forest GPU frame is `nrc_update`8.48 ms + `path_trace`
+8.05 ms. Tested whether NRC cost is training: temporary bench override for `nrc_train_every`
+(reverted; no product code changed) at the same forest pose, max-quality all-on, DLL `ea778169…`,
+`-GpuTiming`, warm-up300, rows nrc_train_every=1/2/4:
+
+| row | fps | GPU frame mean | path_trace mean | nrc_update mean | masks raw/res |
+|---|---:|---:|---:|---:|---|
+| every1 | 44.62 | 18.82 ms | 8.13 ms | 8.62 ms | 1.0 / 1.0 |
+| every2 | 44.56 | 18.16 ms | 7.87 ms | 8.25 ms | 1.0 / 1.0 |
+| every4 | 46.94 | 17.89 ms | 7.74 ms | 8.15 ms | 1.0 / 1.0 |
+
+Cutting training by 4× saves only ~0.47 ms of `nrc_update` and ~1–5% fps; **full-grid NRC inference**
+dominates the 8 ms, not training samples. No quality tradeoff was adopted. The remaining path
+trace + NRC costs are displayed (NRC additive correction; path indirect diffuse feeds it). Further
+reduction requires either explicit quality choices (`nrc_res_div`, path signal set) or a dedicated
+NRC-only path-signal fast mode; not claimed. Evidence
+`docs/evidence/fleet-forest-nrc-cadence-20261221.json`. Live relaunched on optimized main build
+(DLL `ea778169…`) after this A/B.
+
 ## Goal round 17 — R-002 root cause fixed with dedicated RR-independent primary guide
 
 `guide-channel-fix` diagnosed round 16's sparse material guide:

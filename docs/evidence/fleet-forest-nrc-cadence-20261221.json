@@ -1,0 +1,42 @@
+{
+  "scenario": "bench/scenarios/forest-nrc-cadence.json at user forest pose, max-quality all-on, DLL ea778169, -GpuTiming",
+  "rows": [
+    {
+      "id": "forest-nrc-every1",
+      "fps": 44.617364,
+      "gpuFrameMeanMs": 18.823969,
+      "pathTraceMeanMs": 8.130568,
+      "nrcUpdateMeanMs": 8.61592,
+      "nrc_train_every_effective": "1",
+      "masks": [
+        "776=1.000",
+        "776=1.000"
+      ]
+    },
+    {
+      "id": "forest-nrc-every2",
+      "fps": 44.556931,
+      "gpuFrameMeanMs": 18.15836,
+      "pathTraceMeanMs": 7.870558,
+      "nrcUpdateMeanMs": 8.249781,
+      "nrc_train_every_effective": "2",
+      "masks": [
+        "1242=1.000",
+        "1242=1.000"
+      ]
+    },
+    {
+      "id": "forest-nrc-every4",
+      "fps": 46.93725,
+      "gpuFrameMeanMs": 17.894171,
+      "pathTraceMeanMs": 7.73523,
+      "nrcUpdateMeanMs": 8.147691,
+      "nrc_train_every_effective": "4",
+      "masks": [
+        "1704=1.000",
+        "1704=1.000"
+      ]
+    }
+  ],
+  "conclusion": "NRC training cadence 1 vs2 vs4 changed nrc_update only 8.62->8.25->8.15ms and fps 44.6->44.6->46.9 (~5% at4); full-grid inference dominates NRC cost, not training samples. No production change made; bench override experiment reverted. Remaining path trace~8ms + NRC inference~8ms are displayed; further reduction needs quality/cost decision (e.g., nrc_res_div) or NRC-only path-signal mode."
+}
