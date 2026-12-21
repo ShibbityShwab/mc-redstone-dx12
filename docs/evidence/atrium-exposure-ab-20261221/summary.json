@@ -1,0 +1,162 @@
+[
+  {
+    "arm": "control-allon",
+    "fps": 59.677489,
+    "gpuFrameMs": {
+      "count": 75,
+      "mean": 16.511431,
+      "p50": 16.07656,
+      "p95": 20.03616,
+      "max": 21.16252
+    },
+    "warnings": [],
+    "rt": "sections=202 built=421 tris=321732 tlas=yes",
+    "captureDelta": {
+      "sections": 0,
+      "built": 0,
+      "tris": 0,
+      "tlasChanged": false,
+      "uploadTry": 0,
+      "uploadOk": 0,
+      "uploadRejected": 0,
+      "uploadBytes": 0,
+      "placeholderIdx": 0,
+      "removed": 0,
+      "skipLayer": 0,
+      "skipMissing": 0,
+      "skipSmall": 0
+    },
+    "capture": {
+      "png": "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12\\bench\\matrix-atrium-ab2-20261221-ab-atrium-control-allon-atrium-hero-colonnade.png",
+      "ok": true
+    }
+  },
+  {
+    "arm": "no-path-trace",
+    "fps": 52.353576,
+    "gpuFrameMs": {
+      "count": 75,
+      "mean": 17.973221,
+      "p50": 16.95836,
+      "p95": 24.5888,
+      "max": 25.78704
+    },
+    "warnings": [],
+    "rt": "sections=202 built=421 tris=321732 tlas=yes",
+    "captureDelta": {
+      "sections": 0,
+      "built": 0,
+      "tris": 0,
+      "tlasChanged": false,
+      "uploadTry": 0,
+      "uploadOk": 0,
+      "uploadRejected": 0,
+      "uploadBytes": 0,
+      "placeholderIdx": 0,
+      "removed": 0,
+      "skipLayer": 0,
+      "skipMissing": 0,
+      "skipSmall": 0
+    },
+    "capture": {
+      "png": "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12\\bench\\matrix-atrium-ab2-20261221-ab-atrium-no-pathtrace-atrium-hero-colonnade.png",
+      "ok": true
+    }
+  },
+  {
+    "arm": "no-nrc",
+    "fps": 75.351083,
+    "gpuFrameMs": {
+      "count": 76,
+      "mean": 9.68405,
+      "p50": 8.87412,
+      "p95": 13.43904,
+      "max": 13.51792
+    },
+    "warnings": [],
+    "rt": "sections=202 built=421 tris=321732 tlas=yes",
+    "captureDelta": {
+      "sections": 0,
+      "built": 0,
+      "tris": 0,
+      "tlasChanged": false,
+      "uploadTry": 0,
+      "uploadOk": 0,
+      "uploadRejected": 0,
+      "uploadBytes": 0,
+      "placeholderIdx": 0,
+      "removed": 0,
+      "skipLayer": 0,
+      "skipMissing": 0,
+      "skipSmall": 0
+    },
+    "capture": {
+      "png": "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12\\bench\\matrix-atrium-ab2-20261221-ab-atrium-no-nrc-atrium-hero-colonnade.png",
+      "ok": true
+    }
+  },
+  {
+    "arm": "no-rtx-lights",
+    "fps": 58.21977,
+    "gpuFrameMs": {
+      "count": 76,
+      "mean": 16.853548,
+      "p50": 15.97408,
+      "p95": 22.16176,
+      "max": 24.92
+    },
+    "warnings": [],
+    "rt": "sections=202 built=421 tris=321732 tlas=yes",
+    "captureDelta": {
+      "sections": 0,
+      "built": 0,
+      "tris": 0,
+      "tlasChanged": false,
+      "uploadTry": 0,
+      "uploadOk": 0,
+      "uploadRejected": 0,
+      "uploadBytes": 0,
+      "placeholderIdx": 0,
+      "removed": 0,
+      "skipLayer": 0,
+      "skipMissing": 0,
+      "skipSmall": 0
+    },
+    "capture": {
+      "png": "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12\\bench\\matrix-atrium-ab2-20261221-ab-atrium-no-rtxlights-atrium-hero-colonnade.png",
+      "ok": true
+    }
+  },
+  {
+    "arm": "emission-scale-zero",
+    "fps": 59.15807,
+    "gpuFrameMs": {
+      "count": 76,
+      "mean": 16.640297,
+      "p50": 15.93904,
+      "p95": 21.29828,
+      "max": 23.39244
+    },
+    "warnings": [],
+    "rt": "sections=202 built=421 tris=321732 tlas=yes",
+    "captureDelta": {
+      "sections": 0,
+      "built": 0,
+      "tris": 0,
+      "tlasChanged": false,
+      "uploadTry": 0,
+      "uploadOk": 0,
+      "uploadRejected": 0,
+      "uploadBytes": 0,
+      "placeholderIdx": 0,
+      "removed": 0,
+      "skipLayer": 0,
+      "skipMissing": 0,
+      "skipSmall": 0
+    },
+    "capture": {
+      "png": "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12\\bench\\matrix-ab-atrium-emission0-atrium-hero-colonnade.png",
+      "ok": true
+    }
+  }
+]
