@@ -1038,3 +1038,24 @@ exit; the file has been re-aligned after this launch.
   rendered1202/presented2112, uplift **1.76×**, prepareOk1202/1202, guard released, HUD
   failures0; vanilla startup atlas sprites1332 flags0 size2048. No Java/native change this
   round; bench.ps1 parallel path only, gates from round36 remain valid.
+
+## Round 39 addendum — exit-wait hardened full two-client pass clean
+
+- `q-settle6-20261223-*`, fresh reset, final jar `58698790…`, exit-wait hardened rebuild:
+  **58/58 captures OK, all 58 warnings[]** (transient Horde settle warning did not appear).
+  **Max slot luma gap1.54**, **mean slot MAE4.07**, max MAE21.72 (Cavern moving pan; both
+  visually inspected valid same-scene frames, slight camera timing).
+- Heroes: Atrium120.79/120.90 MAE0.93; Forge54.26/54.39 MAE1.06; Horde140.28/139.98
+  MAE0.79; Foundry139.62/139.72 MAE0.90; Cavern95.99/95.86 MAE1.20; Vista rings184.37/184.56
+  MAE0.96; **Vista wing159.84/159.72 MAE0.99** (same cyan palette; purple frame did not
+  reproduce); Vista moving pan191.01/191.47 MAE1.53. Residual intermittent palette
+  divergence from q-settle5 did not reproduce after exit-wait hardening. Parallel remains
+  quality-only (no fps/mask gating) with moving timing; serial matrix unchanged/trusted.
+  Evidence `q-settle6-*`12 JSONLs, stats, Vista wing PNGs, updated summary/docs/parity.
+- **Round-39 live hand-back:** world reset from template (hash OK), `resourcePacks:[]`, clouds
+  true/128, configs aligned. Tracked live client **PID 22460** (owned48) is in-world at
+  live-forest max-quality all-on on DLL `02877688…` with jar `58698790…`: launch row
+  **62.9 fps**, masks **1.0000/1.0000**, capture yes; steady FG at t≈31.6 s:
+  rendered1239/presented2199, uplift **1.77×**, prepareOk1239/1239, guard released, HUD
+  failures0; vanilla startup atlas sprites1332 flags0 size2048. No Java/native change this
+  round; gates from round36 remain valid.
