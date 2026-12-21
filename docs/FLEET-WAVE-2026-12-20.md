@@ -2118,6 +2118,51 @@ this on `main` soon.
   `rt_path_trace=1`, FG guard, RR, NRC: **26.9 fps**, masks raw/resolved **1.0000/1.0000**, capture
   ok; config aligned all-on; client left running.
 
+### Rounds 108–109 — user fps complaint: GPU profile at user's forest pose and default path-RR skip
+
+User reported 15–18 fps and asked why DirectX isn't optimized. Live stats showed app presents
+~18.7/s with FG guard engaged while moving (presented ~37/s when released), 2560×1440 max-quality
+all-on, forest pose. Took client to profile.
+
+**New timing coverage (`c97d3e0`):** seven world subpass labels appended to GPU ring, ordinals
+16–22 selectors2–8: `world_sky`, `world_clouds`, `world_water_mask`, `world_outline`,
+`world_see_through`, `world_always_on_top`, `world_always_on_top_depth`. No ABI change; 128-query
+budget unchanged; `redstone-gpu --lib` 275 pass (timing16), native88, Java168 tests, ABI check OK.
+Runtime at the forest pose with `-GpuTiming`: `world_sky` observed mean **0.033 ms** in before run
+and **0.036 ms** after; `anomalies=0`, `droppedOverflow=0`, all drops0. The other six labels were
+absent at this pose (omitted, not zero-filled); their runtime occurrence is still unverified at
+other poses.
+
+**Profile before (`fleet-forest-perf-profile`, scenario `bench/scenarios/live-forest-profile.json`,
+user saved pose 130.65,66,-484.32 yaw−104.1 pitch38.7, all-on max quality + `-GpuTiming`):**
+fps **36.64**, p50 frame time25.40 ms, GPU frame mean **25.12 ms** p50 24.61 p95 29.66. Pass means:
+`path_trace` **7.484 ms (29.8%)**, `path_trace_rr` **7.271 ms (28.9%)**, `nrc_update` **8.124 ms
+(32.3%)**, `fsr_upscale`0.722, `world_raster`0.285, `path_trace_rr_copy`0.227, `gbuffer`0.201,
+`rt_build`0.103, `fg_prepare`0.103, `world_sky`0.033, `present_blit`0.019 ms. The path-preview
+stack (path trace + RR + NRC) is **92%** of the GPU frame; raster world is tiny.
+
+**Optimization (`7a0e6c4`):** guided modulation is off by default, so the displayed passthrough
+composite consumes neither the four RR-denoised path buckets nor their copy; RR was still burning
+7.27 ms. `path_trace_rr_bypass_decision` now skips the 4-signal RR dispatch by default (and for the
+raw guided opt-in); it still runs when `DX12_PT_FULL_PRIMARY=1` or explicit `DX12_PT_RR_ALLOW=1`
+requests RR-denoised buckets; `DX12_PT_RR_BYPASS=1` still forces raw. NRC's raw
+`path_trace_indirect` handoff and emission add are independent of RR outputs. ffx tests **160 pass**
+(decision table updated for default passthrough, full-primary, allow, forced bypass).
+Runtime native diag confirms `path-trace 4-signal RR bypassed: guided modulation is off (default
+passthrough) …`, and no dispatch lines in the after run.
+
+**Profile after (`fleet-forest-perf-after-rrskip`, DLL
+`ea778169001ecc623ee0fe5848b5ec9112c70df5771e0c82144ce8628f77c0fd`):** fps **41.84 (+14.2%)**,
+GPU frame mean **18.56 ms (−26.1%)** p50 17.91 p95 25.48. Pass means: `nrc_update` **8.48 ms (46%)**,
+`path_trace` **8.05 ms (43%)**, `fsr_upscale`0.736, `world_raster`0.301, `gbuffer`0.195,
+`rt_build`0.107, `fg_prepare`0.104, `world_sky`0.036, `present_blit`0.018 ms; `path_trace_rr` and
+copy are gone. `anomalies=0`, `droppedOverflow=0`. Evidence:
+`docs/evidence/fleet-forest-perf-profile-before-after-20261221.json` and the two copied JSONL rows.
+Result: max all-on still ~24 rendered fps moving under FG guard in this forest (36→42 static profile);
+remaining cost is NRC update + path trace (~89% of frame), which ARE displayed (NRC path correction
+is composited additively over the preview even in passthrough; path indirect feeds it) and need
+separate quality/cost work, not a free skip.
+
 ## Goal round 17 — R-002 root cause fixed with dedicated RR-independent primary guide
 
 `guide-channel-fix` diagnosed round 16's sparse material guide:

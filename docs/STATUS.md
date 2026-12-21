@@ -593,6 +593,16 @@ PASS; guards world reset36 files/save unchanged59 files/watcher28 stall0s/DRED3 
 removals/0 device removed. Evidence docs/evidence/factory-smoke-pass-20261221.json + a1 log,
 factory-unit-pass-20261221.json. Signed matrix baseline left untouched (different protocol and
 maskHand intentionally skipped for RR). Main merge follows; live restored from main.
+**Rounds 108–109 — fps optimization after user complaint:** new world subpass timing c97d3e0
+(world_sky observed0.033/0.036ms anomalies0 dropped0; other six labels absent at forest pose).
+User forest profile all-on2560x1440 before DLLf979: fps36.64 GPUframe25.12ms = path_trace7.484
+(29.8%) + path_trace_rr7.271 (28.9%) + nrc_update8.124 (32.3%) + fsr.722 + raster.285 + minor.
+Skip unused default path RR (7a0e6c4; still runs full-primary/RR_ALLOW; NRC raw handoff independent):
+after DLL ea778169 fps41.84 (+14.2%) GPUframe18.56ms (−26.1%) = nrc8.48 (46%) + path_trace8.05
+(43%) + fsr.736 + raster.301 etc; anomalies0 drops0. Evidence
+docs/evidence/fleet-forest-perf-profile-before-after-20261221.json. ffx160/gpu275/native88/Java168
+pass. Remaining NRC+path trace displayed → needs separate cost/quality slice. Branch timing-subpasses
+merged to main/pushed; live relaunched optimized build.
 Default-hybrid no-regression: after pinning LOD off in the bench shipped-profile, a focused
 direct smoke measured 103.9 fps (p50 9.44 ms, p99 12.64 ms, windowFocused=true, masks within ~1.5%).
 Automated factory smoke rows were marked `windowFocused=false` by the new telemetry and were
