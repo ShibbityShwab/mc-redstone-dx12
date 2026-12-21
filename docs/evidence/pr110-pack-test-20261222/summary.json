@@ -212,5 +212,82 @@
     }
   },
   "world_state_note": "Same-session no-pack control r20ctrl-20261222 is authoritative for pack comparison. Old pinned-20261221 vs new control drift mean6.84 (max31.73) because current factory world has drifted (e.g., shared beige cloud/terrain shapes in Horde hero and horizon hills in Foundry hero appear in both pack and no-pack current runs). Baseline refresh candidate should be re-captured from clean world template before promotion.",
-  "conclusion": "RedstonePBR 1.1.0 full pack is usable after current fixed helper (relocation+1/32 alpha calibration, particle/sga_s untouched): banners colored correctly, Foundry full5 matches control palette/luma, static hero MAE0.90. Minimal pack also works but is unnecessary now. Raw pack still needs relocation+calibration; main does not yet decode PR new porosity/SSS/height fields."
+  "conclusion": "RedstonePBR 1.1.0 full pack is usable after current fixed helper (relocation+1/32 alpha calibration, particle/sga_s untouched): banners colored correctly, Foundry full5 matches control palette/luma, static hero MAE0.90. Minimal pack also works but is unnecessary now. Raw pack still needs relocation+calibration; main does not yet decode PR new porosity/SSS/height fields.",
+  "pr110v2_full_showcase": {
+    "pack": "RedstonePBR-1.1.0-em1_32-relocated-v2full.zip sha256952c7494... full 14433 entries relocated+1/32 via fixed helper",
+    "control": "r20ctrl-20261222 same-session no-pack cloud-pinned",
+    "shots": 29,
+    "captures_ok": true,
+    "warnings": 0,
+    "mae_mean": 4.94,
+    "mae_min": 0.713,
+    "mae_max": 29.83,
+    "per_scene_mae": {
+      "atrium": [
+        1.18,
+        0.98,
+        8.78,
+        1.28,
+        3.28
+      ],
+      "forge": [
+        1.01,
+        2.98,
+        8.49,
+        9.89,
+        0.98
+      ],
+      "horde": [
+        1.23,
+        6.04,
+        10.15,
+        6.99,
+        2.21
+      ],
+      "foundry": [
+        0.78,
+        2.39,
+        0.76,
+        4.49,
+        7.65
+      ],
+      "cavern": [
+        1.19,
+        1.24,
+        0.9,
+        2.13,
+        19.31
+      ],
+      "vista": [
+        5.46,
+        0.71,
+        29.83,
+        0.83
+      ]
+    },
+    "control_mean_luma_mean": 109.6079,
+    "pack_mean_luma_mean": 109.8721,
+    "pack_max_luma_mean": 186.0,
+    "control_mean_luma_p99": 220.4993,
+    "pack_mean_luma_p99": 220.5441,
+    "pack_max_luma_p99": 234.56,
+    "control_mean_ge220": 2.6813,
+    "pack_mean_ge220": 2.6852,
+    "pack_max_ge220": 21.014,
+    "control_mean_all_ge245": 0.0114,
+    "pack_mean_all_ge245": 0.0146,
+    "pack_max_all_ge245": 0.264,
+    "control_mean_dark_lt8": 0.2689,
+    "pack_mean_dark_lt8": 0.2498,
+    "pack_max_dark_lt8": 1.5402,
+    "visual_review": "All six paired sheets reviewed: Foundry banners now colored correctly like control (be-pan MAE0.76, hero0.78); Vista banners/panels colored correctly, static0.71/0.83; Horde and other scenes match palette/texture with shared world drift in both arms. No black banners or wrong-texture/chroma artifacts.",
+    "one_pass_fps_context": {
+      "atrium": 43.3,
+      "forge": 40.6,
+      "horde": 52.8,
+      "foundry": 58.8,
+      "cavern": 56.2,
+      "vista": 65.6
+    }
+  }
 }

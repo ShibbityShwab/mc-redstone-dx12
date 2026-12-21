@@ -90,6 +90,31 @@ shapes show in both current pack and current no-pack Horde hero; horizon hills i
 hero). **Use same-session controls for pack A/B, and recapture the baseline candidate from a
 clean/reset world before promotion.**
 
+### 5. Corrected full-pack 29-shot showcase (`pr110v2`, fixed helper)
+
+Full `RedstonePBR-1.1.0-em1_32-relocated-v2full.zip` (`952c7494…`) cloud-pinned all-on vs
+same-session no-pack control `r20ctrl-20261222`:
+
+- **Both arms 29/29 captures OK, 29/29 warnings[]**; mechanism `sprites=1332
+  labpbr_s=1322 labpbr_n=1322 decodeFail=0 flags=3 size=2048x2048 _s.emissiveTexels=64075`.
+- MAE mean **4.94** (min0.71 / max29.83); per-scene:
+  - Atrium 1.18, 0.98, 8.78 (pan), 1.28, 3.28.
+  - Forge 1.01, 2.98, 8.49, 9.89, 0.98.
+  - Horde 1.23, 6.04, 10.15, 6.99, 2.21.
+  - Foundry 0.78, 2.39, **0.76 (banners now match)**, 4.49, 7.65.
+  - Cavern 1.19, 1.24, 0.90, 2.13, 19.31 (pan).
+  - Vista 5.46, 0.71, 29.83 (pan), 0.83.
+- Mean luma109.61→109.87, p99220.50→220.54, luma≥220 2.681→2.685%, all≥245
+  .0114→.0146% (max shot .264%), dark<8 .2689→.2498%.
+- Visual review all six paired sheets: Foundry banners colored correctly (be-pan MAE0.76),
+  Vista banners/panels colored correctly, Horde/other scenes faithful with no black banners
+  or wrong-texture/chroma artifacts. Shared world drift (Horde beige slabs, Foundry horizon)
+  appears equally in both same-session arms. One-pass fps context: Atrium43.3, Forge40.6,
+  Horde52.8, Foundry58.8, Cavern56.2, Vista65.6.
+
+Evidence in `docs/evidence/pr110-pack-test-20261222/`: `pr110v2-full-<scene>.jsonl` six,
+`pr110v2-paired-<scene>.png` six paired sheets, `pr110v2-paired-report.json`, updated summary.
+
 ## Recommendation
 
 1. Use RedstonePBR 1.1.0 as the canonical non-vanilla test vector, as the **full relocated +

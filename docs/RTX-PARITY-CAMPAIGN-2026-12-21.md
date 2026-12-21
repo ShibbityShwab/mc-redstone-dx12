@@ -577,6 +577,33 @@ exit; the file has been re-aligned after this launch.
   prepareOk1138/1138, guard released, HUD failures0; vanilla startup atlas sprites1332 flags0
   size2048.
 
+## Round 25 addendum (goal round 24 continuation) — corrected full PR1.1.0 29-shot showcase
+
+- **Full corrected PR1.1.0 pack (`v2full`, sha`952c7494…`, relocated+1/32 via fixed helper,
+  `sga_s` untouched) completed cloud-pinned all-on 29-shot showcase vs same-session no-pack
+  `r20ctrl-20261222`.** Both arms **29/29 captures OK, 29/29 warnings[]**; mechanism
+  `sprites=1332 labpbr_s=1322 labpbr_n=1322 decodeFail=0 flags=3 size=2048x2048
+  _s.emissiveTexels=64075`. MAE mean**4.94** (min0.71/max29.83) vs old corrupted-sga full
+  run5.91 (max26.48). Per-scene MAE: Atrium1.18/0.98/8.78/1.28/3.28; Forge
+  1.01/2.98/8.49/9.89/0.98; Horde1.23/6.04/10.15/6.99/2.21; Foundry
+  0.78/2.39/**0.76**/4.49/7.65 (banners now match control); Cavern1.19/1.24/0.90/2.13/19.31;
+  Vista5.46/0.71/29.83/0.83. Mean luma109.61→109.87, p99220.50→220.54, luma≥220
+  2.681→2.685%, all≥245 .0114→.0146% (max shot.264%), dark<8 .2689→.2498%. One-pass fps
+  context: Atrium43.3, Forge40.6, Horde52.8, Foundry58.8, Cavern56.2, Vista65.6. Visual
+  review all six paired sheets: banners colored correctly in Foundry/Vista, no black
+  banners/wrong-texture/chroma artifacts, shared world drift equally in both same-session
+  arms. Evidence `docs/evidence/pr110-pack-test-20261222/pr110v2-full-*.jsonl` (6),
+  `pr110v2-paired-*.png` (6), `pr110v2-paired-report.json`, updated summary; doc
+  `PR110-RESOURCEPACK-TEST-20261222.md` section5 and parity row updated. Full relocated+
+  1/32-calibrated pack is validated canonical non-vanilla vector; owner promotion pending,
+  PR porosity/SSS/height/AO decode still open. No code/default change; GPU runs/docs only.
+- **Round-25 live hand-back:** v2full test pack removed, `resourcePacks:[]`, clouds true/128,
+  configs aligned. Tracked live client **PID 20652** (owned48) is in-world at live-forest
+  max-quality all-on on DLL `02877688…`: launch row **60.6 fps**, masks **1.0000/1.0000**,
+  capture yes; steady FG at t≈31.4 s: rendered1251/presented2217, uplift **1.77×**,
+  prepareOk1251/1251, guard released, HUD failures0; vanilla startup atlas sprites1332 flags0
+  size2048.
+
 ## Round 23 addendum (goal round 22 continuation)
 
 - **Black-banner elimination trials on full PR1.1.0 pack.** Single `foundry-be-pan` shot was
