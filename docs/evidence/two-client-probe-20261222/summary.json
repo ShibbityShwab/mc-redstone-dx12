@@ -35,5 +35,58 @@
     "warnings": [],
     "result": "static images visually valid but moving-pan-fg corrupt in BOTH slots: i1 blurred image/icon-like frame (luma151.0), i2 blurred cyan slabs/icon overlay (luma150.5), MAE67.28; avenue/rings/wings also large slot diffs likely timing/visual differences. Disabling native HUD does not fix parallel capture corruption.",
     "conclusion": "Parallel corruption persists FG off and HUD native off; likely swapchain/present-dump or GPU concurrency state. Suite remains diagnostic-only."
-  }
+  },
+  "settle_delay_fix": {
+    "code": "Dx12BenchEntrypoint: parallel slots now set captureStartFrame=frames+PARALLEL_CAPTURE_SETTLE_FRAMES(45) and tickCapture waits until frames>=captureStartFrame before capture; gives presented swapchain/RR/FG/texture parity time to settle (serial FPS phase previously provided this implicitly).",
+    "focused_vista": {
+      "tag": "q-settle-20261223-vista",
+      "rows": 8,
+      "captures_ok": true,
+      "warnings": 0,
+      "slot_luma": {
+        "avenue": [
+          178.4,
+          178.2
+        ],
+        "rings": [
+          184.7,
+          184.4
+        ],
+        "moving-pan": [
+          191.3,
+          189.7
+        ],
+        "wing": [
+          160.4,
+          159.8
+        ]
+      },
+      "slot_mae": [
+        5.04,
+        0.74,
+        13.62,
+        1.67
+      ],
+      "visual": "both moving-pan images valid scene frames, slight pan timing difference; no blur/icon corruption"
+    },
+    "full_six_scene": {
+      "tags": "q-settle-20261223-*",
+      "rows": 58,
+      "captures_ok": true,
+      "warnings": 0,
+      "max_luma_gap": 6.24,
+      "max_mae": 25.12,
+      "mean_mae": 7.72,
+      "static_examples": {
+        "forge_hero_mae": 1.25,
+        "foundry_hero_mae": 1.79,
+        "vista_rings_mae": 0.71,
+        "vista_wing_mae": 0.83,
+        "cavern_hero_mae": 2.92
+      },
+      "moving": "differences due frame timing (luma still close, e.g. Foundry flyover106.86/106.92 MAE25.12; Cavern pan77.09/77.76 MAE19.11; Vista pan190.67/189.23 MAE11.41); visually inspected worst pairs all valid scene frames",
+      "visual": "all58 rows capture OK/warnings[], no blurred/icon/tiny-hotbar corruption; prior corrupt examples replaced by valid frames"
+    }
+  },
+  "conclusion_fix": "Parallel two-client corruption is fixed by a 45-frame presented-frame settle window before capture; initial focused Vista and full six-scene58-row pass all valid/warnings[]. Java bench-only change; serial matrix unaffected."
 }

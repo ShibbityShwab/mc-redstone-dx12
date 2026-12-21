@@ -1,9 +1,10 @@
 # Two-client parallel capture probe — still corrupt with FG on/off (2026-12-22)
 
-Status: **defect reproduced on current deterministic deploy/cloud-pinned build; not fixed.**
-Parallel two-client capture remains diagnostic-only; serial matrix captures remain trusted.
-This round added probe evidence/docs only; `eval/suites/showcase-quality.json` was not
-modified or promoted.
+Status (updated round 36): **fixed by a 45-frame presented-frame settle window before
+parallel capture** (`docs/PARALLEL-CAPTURE-SETTLE-FIX-20261222.md`). Focused Vista and a
+full six-scene two-client quality pass (58 rows) are valid with warnings[]. The parallel
+lane remains quality-only (no fps claims) with moving-shot timing variation; serial matrix
+is still the trusted fps lane. Earlier sections below record the pre-fix defect evidence.
 
 Evidence: `docs/evidence/two-client-probe-20261222/` (focused FG-on Forge/Vista JSONLs,
 full FG-off 12 JSONLs, five visually inspected corrupt PNGs, per-shot stats, summary).
@@ -57,3 +58,20 @@ vanilla HUD), `amd_fg=1`: 8 rows capture OK, warnings[]. Static frames looked va
 the native HUD does not fix parallel capture corruption. Evidence:
 `q-nohud-vista-i{1,2}.jsonl`, `q-nohud-vista-i{1,2}-moving-pan-corrupt.png`, updated summary.
 Parallel lane remains diagnostic-only; serial captures trusted.
+
+## Round 36 fix — 45-frame presented-frame settle window
+
+Root cause: parallel slots skipped the serial FPS phase and captured on the very first
+post-warm-up frame, reading a not-yet-settled presented swapchain. `Dx12BenchEntrypoint`
+now sets `captureStartFrame = frames + 45` for parallel slots and `tickCapture` waits until
+that frame before starting capture. Java build **198 tests**; final jar `58698790…`.
+
+- Focused Vista (intermediate jar): 8 rows warnings[]; moving pan191.3/189.7 MAE13.62, both
+  valid scene frames; static rings MAE0.74.
+- **Full six-scene two-client quality** (`q-settle-20261223-*`): **58/58 rows capture OK,
+  all warnings[]**; max slot luma gap6.24; moving-shot differences are pan/frame timing.
+  Visually inspected worst pairs (Foundry lamp-flyover, Cavern pan) both valid frames.
+- Focused Vista with final jar `58698790…`: 8 rows warnings[]; avenue178.0/178.2 MAE6.24,
+  rings184.2/184.4 MAE0.99, moving pan190.0/190.6 MAE5.69, wing159.8/159.7 MAE1.06.
+
+Evidence `q-settle-*` JSONLs/PNGs/stats under `docs/evidence/two-client-probe-20261222/`.

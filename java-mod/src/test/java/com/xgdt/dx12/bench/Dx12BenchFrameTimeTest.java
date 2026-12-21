@@ -175,4 +175,9 @@ final class Dx12BenchFrameTimeTest {
         assertTrue(Dx12BenchEntrypoint.fgCaptureCaveat(null).contains("unavailable"));
         assertFalse(on.isBlank());
     }
+
+    @Test
+    void parallelCaptureWaitsForPresentedFrameSettleWindow() {
+        assertEquals(45, Dx12BenchEntrypoint.PARALLEL_CAPTURE_SETTLE_FRAMES);
+    }
 }

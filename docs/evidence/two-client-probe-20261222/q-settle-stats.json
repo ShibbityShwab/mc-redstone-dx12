@@ -1,0 +1,234 @@
+[
+  {
+    "scene": "atrium",
+    "id": "atrium-hero-colonnade",
+    "i1_luma": 120.77,
+    "i2_luma": 120.15,
+    "mae": 6.35,
+    "p99diff": 91.0
+  },
+  {
+    "scene": "atrium",
+    "id": "atrium-reflection-closeup",
+    "i1_luma": 113.99,
+    "i2_luma": 111.95,
+    "mae": 14.66,
+    "p99diff": 132.0
+  },
+  {
+    "scene": "atrium",
+    "id": "atrium-pan-flythrough",
+    "i1_luma": 107.53,
+    "i2_luma": 107.07,
+    "mae": 17.19,
+    "p99diff": 128.0
+  },
+  {
+    "scene": "atrium",
+    "id": "atrium-glass-vault",
+    "i1_luma": 105.61,
+    "i2_luma": 103.15,
+    "mae": 7.89,
+    "p99diff": 92.0
+  },
+  {
+    "scene": "atrium",
+    "id": "atrium-ember-apse",
+    "i1_luma": 133.63,
+    "i2_luma": 127.39,
+    "mae": 14.19,
+    "p99diff": 118.0
+  },
+  {
+    "scene": "forge",
+    "id": "forge-hero-lava",
+    "i1_luma": 54.22,
+    "i2_luma": 54.27,
+    "mae": 1.25,
+    "p99diff": 11.0
+  },
+  {
+    "scene": "forge",
+    "id": "forge-pool-closeup",
+    "i1_luma": 61.62,
+    "i2_luma": 60.68,
+    "mae": 3.54,
+    "p99diff": 38.0
+  },
+  {
+    "scene": "forge",
+    "id": "forge-pan-smelters",
+    "i1_luma": 63.37,
+    "i2_luma": 63.48,
+    "mae": 9.12,
+    "p99diff": 62.0
+  },
+  {
+    "scene": "forge",
+    "id": "forge-crane-soulrise",
+    "i1_luma": 61.69,
+    "i2_luma": 61.9,
+    "mae": 9.02,
+    "p99diff": 49.0
+  },
+  {
+    "scene": "forge",
+    "id": "forge-soul-anvil-closeup",
+    "i1_luma": 74.57,
+    "i2_luma": 74.94,
+    "mae": 2.72,
+    "p99diff": 73.0
+  },
+  {
+    "scene": "horde",
+    "id": "crimson-hero",
+    "i1_luma": 139.89,
+    "i2_luma": 137.82,
+    "mae": 3.4,
+    "p99diff": 102.0
+  },
+  {
+    "scene": "horde",
+    "id": "crimson-herd-pan",
+    "i1_luma": 90.93,
+    "i2_luma": 90.59,
+    "mae": 4.44,
+    "p99diff": 38.0
+  },
+  {
+    "scene": "horde",
+    "id": "crimson-crowd-sweep",
+    "i1_luma": 107.91,
+    "i2_luma": 108.24,
+    "mae": 7.21,
+    "p99diff": 64.0
+  },
+  {
+    "scene": "horde",
+    "id": "crimson-balcony-dolly",
+    "i1_luma": 123.06,
+    "i2_luma": 120.68,
+    "mae": 4.61,
+    "p99diff": 115.0
+  },
+  {
+    "scene": "horde",
+    "id": "crimson-lava-night",
+    "i1_luma": 59.35,
+    "i2_luma": 58.51,
+    "mae": 7.69,
+    "p99diff": 59.0
+  },
+  {
+    "scene": "foundry",
+    "id": "foundry-hero",
+    "i1_luma": 139.68,
+    "i2_luma": 138.9,
+    "mae": 1.79,
+    "p99diff": 38.0
+  },
+  {
+    "scene": "foundry",
+    "id": "foundry-lamp-flyover",
+    "i1_luma": 106.86,
+    "i2_luma": 106.92,
+    "mae": 25.12,
+    "p99diff": 156.0
+  },
+  {
+    "scene": "foundry",
+    "id": "foundry-be-pan",
+    "i1_luma": 123.53,
+    "i2_luma": 123.85,
+    "mae": 11.46,
+    "p99diff": 119.0
+  },
+  {
+    "scene": "foundry",
+    "id": "foundry-coolant-pan",
+    "i1_luma": 142.76,
+    "i2_luma": 142.76,
+    "mae": 3.09,
+    "p99diff": 27.0
+  },
+  {
+    "scene": "foundry",
+    "id": "foundry-night-glow",
+    "i1_luma": 81.34,
+    "i2_luma": 81.39,
+    "mae": 4.06,
+    "p99diff": 36.0
+  },
+  {
+    "scene": "cavern",
+    "id": "cavern-hero-bridge",
+    "i1_luma": 95.91,
+    "i2_luma": 96.51,
+    "mae": 2.92,
+    "p99diff": 55.0
+  },
+  {
+    "scene": "cavern",
+    "id": "cavern-reflection-low",
+    "i1_luma": 83.97,
+    "i2_luma": 86.26,
+    "mae": 15.32,
+    "p99diff": 155.0
+  },
+  {
+    "scene": "cavern",
+    "id": "cavern-tunnel-exposure",
+    "i1_luma": 77.05,
+    "i2_luma": 76.13,
+    "mae": 11.35,
+    "p99diff": 128.0
+  },
+  {
+    "scene": "cavern",
+    "id": "cavern-prism-glide",
+    "i1_luma": 93.48,
+    "i2_luma": 94.01,
+    "mae": 2.52,
+    "p99diff": 50.0
+  },
+  {
+    "scene": "cavern",
+    "id": "cavern-pan-moving-capture",
+    "i1_luma": 77.09,
+    "i2_luma": 77.76,
+    "mae": 19.11,
+    "p99diff": 135.0
+  },
+  {
+    "scene": "vista",
+    "id": "vista-avenue-glide",
+    "i1_luma": 178.2,
+    "i2_luma": 177.78,
+    "mae": 1.0,
+    "p99diff": 13.0
+  },
+  {
+    "scene": "vista",
+    "id": "vista-colossal-rings-static",
+    "i1_luma": 184.43,
+    "i2_luma": 184.07,
+    "mae": 0.71,
+    "p99diff": 4.0
+  },
+  {
+    "scene": "vista",
+    "id": "vista-moving-pan-fg",
+    "i1_luma": 190.67,
+    "i2_luma": 189.23,
+    "mae": 11.41,
+    "p99diff": 122.0
+  },
+  {
+    "scene": "vista",
+    "id": "vista-wing-waterfall",
+    "i1_luma": 159.82,
+    "i2_luma": 159.8,
+    "mae": 0.83,
+    "p99diff": 7.0
+  }
+]

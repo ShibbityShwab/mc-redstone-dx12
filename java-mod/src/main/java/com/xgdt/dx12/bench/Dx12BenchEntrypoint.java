@@ -176,6 +176,8 @@ public final class Dx12BenchEntrypoint implements ClientModInitializer {
     private int focusFramesUnfocused;
     private int focusFramesUnknown;
     private int captureStartFrame = -1;
+    /** Post-warm-up presented-frame settle frames used by parallel slots before capture. */
+    static final int PARALLEL_CAPTURE_SETTLE_FRAMES = 45;
     private boolean captureStarted;
     private volatile boolean captureDone;
     private volatile boolean captureOk;
@@ -1294,7 +1296,11 @@ public final class Dx12BenchEntrypoint implements ClientModInitializer {
                 }
             }
             if (this.parallel) {
-                this.captureStartFrame = -1;
+                // Parallel slots skip the serial FPS phase. Give their presented swapchain the
+                // same short settle window (texture/atlas uploads, RR/FG history) before the
+                // present-dump capture; capturing on the very first post-warm-up frame produced
+                // blurred/stale presented frames in two-client quality runs.
+                this.captureStartFrame = this.frames + PARALLEL_CAPTURE_SETTLE_FRAMES;
                 this.phase = P_CAPTURE;
             } else {
                 this.fpsStartFrame = this.frames + 10;
@@ -1502,6 +1508,9 @@ public final class Dx12BenchEntrypoint implements ClientModInitializer {
             this.uiProbeShotStarted = true;
             this.captureStarted = true;
             startCapture(client);
+            return;
+        }
+        if (this.parallel && !this.captureStarted && this.frames < this.captureStartFrame) {
             return;
         }
         if (!this.captureStarted) {
