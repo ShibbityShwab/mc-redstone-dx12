@@ -1584,6 +1584,58 @@ pipelines (no Rust/HLSL/ABI change; default guided path untouched):
 - Goal active (round 36/120). Next: diagnose/fix the flower-pose proxy speckles, consider Reinhard
   default, confirm NRC tail reset, owner baseline refresh, coloured-metal F0, real meshes.
 
+## Round 37 — user-reported motion overlay investigation (frame generation primary suspect)
+
+**User report:** while moving, a white cloudy overlay that looks like screen-space
+reflections/shadows/light lags behind by a couple of seconds; a new shadow/reflection “map”
+projects from the bottom of the screen and slides into place when they stop, then re-projects
+again on the next movement.
+
+- Recovered the exact live garden pose from factory save player NBT (`players/data/…dat`):
+  feet Pos `(68.1604, 69.0415, -300.8091)`, Rotation `(yaw 26.9999°, pitch 31.6500°)` → bench
+  camera pose `[68.16, 70.67, -300.81, 27.0, 31.65]`. Added reproducible scenarios
+  `bench/scenarios/garden-artifact.json` (static), `garden-motion-slow.json` (slow mouse-like
+  yaw 0.12°/frame, pitch 0.02°/frame, capture during motion at garden pose) and
+  `max-quality-motion-slow.json` (same slow motion at fixed smoke pose).
+- **Static garden capture reproduces the white/yellow pixelated splotches** around foliage/flowers
+  (`fleet-garden-static`, DLL `396c9ad8…`, 27.1 fps, masks 1.0000; capture
+  [evidence/garden-artifact-static-allon-20261221.png](evidence/garden-artifact-static-allon-20261221.png);
+  live proxy log `blockEntities=3 particles=61 boxes=64`). But:
+  - with **`DX12_PT_PROXIES=0`** (all TLAS proxies off) the same splotches remain
+    ([evidence/garden-artifact-noproxy-20261221.png](evidence/garden-artifact-noproxy-20261221.png));
+  - with **`rt_path_trace=0`** (hybrid RR route, raster carrier) the same splotches remain
+    ([evidence/garden-artifact-notrace-20261221.png](evidence/garden-artifact-notrace-20261221.png) —
+    29.9 fps, masks raw 0.768/resolved 0.694 lower on hybrid);
+  → the static splotches are **not TLAS proxy cubes** and are present in raster/hybrid content at
+  this pose, likely vanilla ambient particles/flower foliage rendered by the raster carrier (the
+  earlier round-36 “proxy artifact” attribution is corrected/retracted). They are distinct from
+  the reported motion-lagging cloudy overlay.
+- **Single-frame slow-motion captures could not reproduce the multi-second overlay:** all-on at
+  fixed pose looked clean ([evidence/garden-artifact-motion-allon-20261221.png](evidence/garden-artifact-motion-allon-20261221.png));
+  garden slow-motion FG-on (captured generated frame without HUD/crosshair) and FG-off (HUD present)
+  both looked clean; RR-off (`rt_denoise=0 rt_hand_denoise=0`, path trace on, masks resolved missing)
+  also clean ([nofg](evidence/garden-artifact-motion-nofg-20261221.png), [norr](evidence/garden-artifact-motion-norr-20261221.png)).
+  FG diagnostics show interpolation was generally active (`interpolation dispatch #N -> OK`,
+  `stats rendered… generated… uplift`, `prepareFail=0`) with brief motion-gate engagements at pose
+  transitions; a single still cannot show temporal trailing, so this is inconclusive for the
+  reported seconds-long overlay.
+- **Live isolation test in progress:** relaunched live on the user's garden pose with **frame
+  generation temporarily OFF (`amd_fg=0`)**, everything else max-quality (path trace, RR, NRC,
+  RT shadows/reflections, FSR4). Row `fleet-diagnostic-nofg`: 29.6 fps, masks 1.0000, capture ok.
+  User then moved the camera; two CUA captures ~1.2 s apart during movement looked clean
+  landscape/trees with **no visible white overlay**: [evidence/live-nofg-user-moving-20261221.webp](evidence/live-nofg-user-moving-20261221.webp),
+  [evidence/live-nofg-user-moving2-20261221.webp](evidence/live-nofg-user-moving2-20261221.webp).
+  This points to **FSR frame generation / interpolated-frame path** as the primary suspect
+  (generated frames are presented between rendered ones and the overlay lags on movement). It is
+  provisional — needs user confirmation that the overlay is gone with FG off, and then a proper
+  FG fix (motion-vector/UI composition/history/clock handling) before restoring all-on.
+- **Current live state is a diagnostic profile:** max-quality all other features ON, `amd_fg=0`,
+  client left running/config aligned at the garden pose for the user to confirm. This intentionally
+  deviates from all-on until FG is fixed/cleared. No code change this round beyond added scenarios.
+  Next: user confirmation → isolate FG stages (predict/prepare/interpolation/present callback,
+  motion vectors on rotation, UI/HUD composition, generated-frame reuse) → fix or gate; revert
+  diagnostic config to amd_fg=1.
+
 ## Goal round 17 — R-002 root cause fixed with dedicated RR-independent primary guide
 
 `guide-channel-fix` diagnosed round 16's sparse material guide:

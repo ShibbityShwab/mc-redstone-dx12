@@ -422,6 +422,17 @@ fleet-round36-live 30.6fps masks1.0 timing off config aligned on new DLL; screen
 pose shows persistent white/yellow speckled proxy-cube artifacts around foliage/flowers across two
 captures → open proxy artifact (likely particle/ambient proxy cubes), not claimed clean; not caused
 by timing (off path no calls). Next: investigate/fix proxy speckles. Goal active.
+**Round 37 — user-reported motion overlay (white cloudy overlay lagging seconds):** recovered
+garden pose from player NBT (camera[68.16,70.67,-300.81,27.0,31.65]); added garden-artifact,
+garden-motion-slow, max-quality-motion-slow scenarios. Static garden splotches reproduce but
+persist with DX12_PT_PROXIES=0 AND rt_path_trace=0/hybrid → not TLAS proxies (retract proxy
+attribution); likely raster ambient particle/flower content, distinct from motion overlay.
+Single-frame slow-motion captures all-on/nofg/norr looked clean (inconclusive). Live isolation:
+relaunched max-quality diagnostic with **amd_fg=0**, row fleet-diagnostic-nofg 29.6fps masks1.0;
+user moved, two CUA captures ~1.2s apart clean landscape no white overlay → **FSR frame generation
+primary suspect**, provisional pending user confirmation. Live left running diagnostic amd_fg=0
+(not all-on) at garden pose, config aligned. Next: confirm, isolate/fix FG (motion vectors/UI/
+generated frame), restore amd_fg=1. Goal active.
 Default-hybrid no-regression: after pinning LOD off in the bench shipped-profile, a focused
 direct smoke measured 103.9 fps (p50 9.44 ms, p99 12.64 ms, windowFocused=true, masks within ~1.5%).
 Automated factory smoke rows were marked `windowFocused=false` by the new telemetry and were
