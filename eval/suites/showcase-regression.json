@@ -1,0 +1,16 @@
+{
+  "schema": "redstone.eval.suite/1",
+  "name": "showcase-regression",
+  "description": "CPU-only REDSTONE SHOWCASE regression gate over the newest captured showcase rows in bench/ versus the committed baseline evidence (29 shots: 5/5/5/5/5/4). Validates capture/warning/dimension integrity, per-shot and scene-mean fps floors, mask floors with the documented Horde exception, and fails clearly when a capture is missing. No client, GPU or PowerShell is launched. Run after a showcase-performance (or, with --allow-no-fps, showcase-quality) capture: python eval/showcase_gate.py --json",
+  "qualityParallel": 2,
+  "jobs": [
+    {
+      "id": "showcase-regression-gate",
+      "kind": "correctness",
+      "title": "Showcase / regression gate (29 shots, CPU only)",
+      "type": "command",
+      "argv": ["python", "eval/showcase_gate.py", "--json"],
+      "tags": ["showcase", "regression", "gates", "cpu", "no-gpu"]
+    }
+  ]
+}
