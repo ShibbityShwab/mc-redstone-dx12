@@ -832,3 +832,29 @@ exit; the file has been re-aligned after this launch.
   capture yes; steady FG at t≈31.3 s: rendered1257/presented2227, uplift **1.77×**,
   prepareOk1257/1257, guard released, HUD failures0; vanilla startup atlas sprites1332
   flags0 size2048.
+
+## Round 31 addendum — banner-only proxy exclusion experiment insufficient, reverted
+
+- Tested an uncommitted Java fix in `PathTraceEntityCapture`: exclude `BannerBlockEntity`
+  from kind-3 proxy capture by default (`DX12_PT_BANNER_PROXIES=1` rollback) + unit test +
+  exclusion log. Isolated Java build **BUILD SUCCESSFUL** (197 tests), temporary jar
+  `345670cac…` deployed. `bannerfix2` single be-pan and `bannerfix3` full Foundry5 rendered
+  banners colored, warnings[], log `banner proxy excluded: …BannerBlockEntity`.
+- **But fresh full29 `clean3-20261223` with same jar:** all29 captures OK/warnings[] and
+  exclusion logged, yet Foundry be-pan banners still **black**. clean3 vs pack pr110v3 MAE
+  mean5.66/min0.65/max19.25; Foundry hero1.96, Horde0.84, Vista static0.65/0.73. Excluding
+  only banner proxies is insufficient/unreliable; other proxy kinds or native shadow
+  bias/state matter. Clean colored control remains rt_shadows=1 + DX12_PT_PROXIES=0 (all5
+  warnings[]).
+- **Reverted experiment; no code merged.** Main clean at `fd58c18`; rebuilt via worker
+  `lead-r15` and deployed jar back to **`0f6c7468eefd7923`** (3,033,254 B). Evidence
+  `bannerstability-clean3-bannerfix-foundry-black.png`,
+  `bannerstability-bannerfix3-foundry-colored.png`,
+  `bannerstability-clean3-foundry.jsonl`, updated summary/doc/parity. Next direction: native
+  shadow-ray bias/self-proxy fix or broader proxy policy, not a banner-only Java filter.
+- **Round-31 live hand-back:** world reset from template (hash OK), `resourcePacks:[]`, clouds
+  true/128, configs aligned. Tracked live client **PID 17576** (owned48) is in-world at
+  live-forest max-quality all-on on DLL `02877688…` with restored jar `0f6c7468…`: launch row
+  **57.4 fps**, masks **1.0000/1.0000**, capture yes; steady FG at t≈31.6 s:
+  rendered1252/presented2212, uplift **1.77×**, prepareOk1252/1252, guard released, HUD
+  failures0; vanilla startup atlas sprites1332 flags0 size2048.

@@ -260,3 +260,24 @@ updated summary.
   `bannerstability-shadows0-foundry.jsonl`, `bannerstability-shadows0-bepan-colored.png`,
   `bannerstability-noproxy-foundry.jsonl`, `bannerstability-noproxy-bepan-colored.png`,
   updated summary.
+
+### 11. Banner-only proxy exclusion experiment — insufficient, reverted (round 31)
+
+- Uncommitted experiment in `PathTraceEntityCapture`: excluded `BannerBlockEntity` from
+  kind-3 proxy capture by default (`DX12_PT_BANNER_PROXIES=1` rollback), added a test and a
+  one-shot exclusion log. Isolated build passed (197 Java tests), jar `345670ca…`.
+- Two runs colored: `bannerfix2` single be-pan and `bannerfix3` full Foundry5, all warnings[],
+  log `banner proxy excluded: net.minecraft.world.level.block.entity.BannerBlockEntity`.
+  But fresh full29 `clean3-20261223` with the same jar: **all29 captures OK/warnings[] and
+  exclusion logged, yet Foundry be-pan banners still black** (image archived). `clean3` vs
+  pack `pr110v3` MAE mean5.66/min0.65/max19.25; Foundry hero1.96, Horde0.84, Vista
+  static0.65/0.73.
+- So excluding only banner proxies is unreliable/insufficient; other proxy boxes (other
+  block entities/particles/entities) or native shadow bias/state also matter. The clean
+  colored control remains `rt_shadows=1` + `DX12_PT_PROXIES=0` (all5 warnings[]).
+- **Experiment reverted; main clean at `fd58c18`, jar rebuilt/deployed back to
+  `0f6c7468…` (3,033,254 B).** No code merged. Evidence:
+  `bannerstability-clean3-bannerfix-foundry-black.png`,
+  `bannerstability-bannerfix3-foundry-colored.png`,
+  `bannerstability-clean3-foundry.jsonl`, updated summary. Next direction: native shadow-ray
+  bias/self-proxy fix or broader proxy policy, not banner-only Java filter.
