@@ -7,9 +7,11 @@ raw-guided opt-in bypass), `b6d6b05` (runtime evidence), `9c973cb` (NRC fixed-ga
 
 ## Live client
 
-- Tag `fleet-round51-live`; final native DLL
-  `0885eb99e8ab1e3e733bb06a668b8eef5c3b15c8db7a5bcc6cf35a844e7ca601` + new jar
-  (`redstonerender-1.6.jar`, 167 Java tests green).
+- Latest tag `fleet-round52-live` (after final factory smoke); native DLL rebuilt by the smoke run:
+  `de0fb5f03dc167802aeb394df59b435bea088ff24736a585a55865593500d9dd` + new jar
+  (`redstonerender-1.6.jar`, 167 Java tests green). Earlier validated build
+  `0885eb99e8ab1e3e733bb06a668b8eef5c3b15c8db7a5bcc6cf35a844e7ca601` has the same source; only
+  build identity differs. Fresh launch row 24.9 fps masks1.0/1.0 capture ok.
 - Garden pose, max-quality all-on: `rt_path_trace=1`, `amd_fg=1` + FG interactive guard, RR
   (`rt_denoise=1`), NRC (`rt_nrc=1`), RT shadows, reflections/sky/lights, HDR, LOD 1024 quality2,
   HUD native, render_scale100. Row: 29.9 fps, masks raw/resolved 1.0000/1.0000, capture ok.
@@ -72,6 +74,13 @@ Corrected diagnosis in `docs/GUIDED-PREVIEW-GHOST-2026-12-21.md` and
   `static.abi_stub_audit` expect 10 additions/200 natives; tree is 11/208).
 
 ## Open items / owner decisions
+
+**Final factory smoke run `RUN-20261221-155125-3932df` (2026-12-21, current source):** verdict
+`fail`, sole gate `smoke.check` fps versus stale baseline; attempt1 median213.9 fps spread13.0%,
+masks.323/.316 PASS; attempt2 median212.1 fps spread3.5%, masks.307/.302 PASS; guards and
+no-regression log checks all pass (world reset/save unchanged, 58 watcher samples no stall/device
+loss, DRED6 creations0 removals). Summary `docs/evidence/factory-smoke-final-20261221.json`,
+logs `factory-smoke-final-a1-20261221.log` / `-a2-20261221.log`.
 
 1. **Owner approval requested:** refresh factory ABI pins to 11 additions/208 natives and smoke
    fps baseline to robust three-launch median 212.6 fps (spread 8.4%; stale baseline 118.8 fps,

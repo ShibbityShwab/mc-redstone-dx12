@@ -573,6 +573,16 @@ amd_fg0 rt_path_trace1 rt_denoise1 rt_nrc1: strafe-stop clean wall 38.3fps masks
 forward-stop 34.7fps masks1.0; strafe-moving clean 40.3fps masks1.0 cam x2401.10; warnings[].
 Live restored fleet-round51-live new DLL+jar garden all-on incl rt_path_trace1 amd_fg1+guard RR NRC
 29.9fps masks raw/resolved1.0/1.0 capture, config aligned; client running. Goal active.
+**Round 82 — final factory smoke run:** RUN-20261221-155125-3932df on current source, DLL rebuilt
+to de0fb5f03dc167802aeb394df59b435bea088ff24736a585a55865593500d9dd. Verdict fail, sole gate
+smoke fps vs stale118.8 baseline. Attempt1 launches200.0/213.9/227.8 median213.9 spread13.0%,
+masks raw.323/res.316 PASS, +80.1%; attempt2 210.2/217.8/212.1 median212.1 spread3.5%, masks
+.307/.302 PASS, +78.6%. No-regression log checks pass; guards pass world reset36 files sha
+eafb3de89ac8, save unchanged59 files, watcher58 samples max stall0s no freeze/device-loss/runaway,
+DRED armed6 device creations0 removals; duration294.7s. Evidence docs/evidence/
+factory-smoke-final-20261221.json and a1/a2 logs. Baseline/ABI pins still owner-gated not edited.
+Live relaunched fleet-round52-live DLLde0fb5f0 + jar garden all-on incl rt_path_trace1 FG guard
+RR/NRC 24.9fps masks raw/resolved1.0/1.0 capture ok, config aligned; client running. Goal active.
 Default-hybrid no-regression: after pinning LOD off in the bench shipped-profile, a focused
 direct smoke measured 103.9 fps (p50 9.44 ms, p99 12.64 ms, windowFocused=true, masks within ~1.5%).
 Automated factory smoke rows were marked `windowFocused=false` by the new telemetry and were

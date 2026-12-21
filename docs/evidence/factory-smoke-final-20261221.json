@@ -1,0 +1,51 @@
+{
+  "runId": "RUN-20261221-155125-3932df",
+  "tier": "smoke",
+  "verdict": "fail",
+  "durationSec": 294.7,
+  "gateFailures": [
+    "smoke.check"
+  ],
+  "commit": "9c973cb",
+  "dllSha256DeployedForSmoke": "0885eb99e8ab1e3e733bb06a668b8eef5c3b15c8db7a5bcc6cf35a844e7ca601",
+  "attempts": [
+    {
+      "attempt": 1,
+      "fps": [
+        200.0,
+        213.9,
+        227.8
+      ],
+      "median": 213.9,
+      "spreadPct": 13.0,
+      "maskRaw": 0.323,
+      "maskResolved": 0.316,
+      "fpsDeltaPct": 80.1,
+      "masksPass": true
+    },
+    {
+      "attempt": 2,
+      "fps": [
+        210.2,
+        217.8,
+        212.1
+      ],
+      "median": 212.1,
+      "spreadPct": 3.5,
+      "maskRaw": 0.307,
+      "maskResolved": 0.302,
+      "fpsDeltaPct": 78.6,
+      "masksPass": true
+    }
+  ],
+  "onlyGateFailure": "smoke fps versus stale committed baseline (118.8 fps); masks and all no-regression/log checks pass",
+  "guards": {
+    "guard.world_install": "pass",
+    "guard.client_watch_start": "pass",
+    "guard.save_before": "pass",
+    "guard.client_watch": "pass",
+    "guard.device_hung": "pass",
+    "guard.save_after": "pass"
+  },
+  "note": "Observed smoke launches run ~200-228 fps at the smoke pose; robust median 212-214 fps; fps gate awaits owner-approved baseline refresh."
+}

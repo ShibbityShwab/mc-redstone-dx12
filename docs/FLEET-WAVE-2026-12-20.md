@@ -2044,6 +2044,36 @@ ABI pins fail; gfx-scene safety and GPU-probe classification pass. Goal active.
   left running. Motion-overlay mitigation now has static + moving + stop flatbox evidence and a
   clean live capture; final user confirmation still welcome.
 
+### Round 82 — final factory smoke on current source (`RUN-20261221-155125-3932df`)
+
+Client was taken after ~5 min with no movement events; factory smoke tier ran on the current
+source (commit `9c973cb`, DLL rebuilt by the run to
+`de0fb5f03dc167802aeb394df59b435bea088ff24736a585a55865593500d9dd`). Result: **verdict fail,
+sole gate failure `smoke.check` fps versus the stale committed baseline**. Both robust-gate
+attempts:
+
+- attempt 1: launches **200.0 / 213.9 / 227.8 fps**, median **213.9**, spread **13.0%**, maskRaw
+  **0.323** (+5.1%), maskResolved **0.316** (+4.3%), fps delta **+80.1%**.
+- attempt 2: launches **210.2 / 217.8 / 212.1 fps**, median **212.1**, spread **3.5%**, maskRaw
+  **0.307** (-0.1%), maskResolved **0.302** (-0.3%), fps delta **+78.6%**.
+- Both: mask coverage PASS (2 series within 10%), all no-regression log lines ok (backend up, RT
+  first dispatch, hand denoise deferred for G-buffer RR, sun cone ratio1.00, FSR4 blit-path, HUD
+  composite, TLAS built tlasFail=0); water mask note only (pose has no water).
+- Guards: world reset from template (36 files, sha eafb3de89ac8), save before/after unchanged
+  (59 files, 51480937 bytes), client watcher 58 samples max stall0s, no freeze/device-lost/runaway,
+  0 device removals, DRED armed at6 device creations. Duration294.7s.
+- Evidence: `docs/evidence/factory-smoke-final-20261221.json`, full a1/a2 stdout logs
+  `docs/evidence/factory-smoke-final-a1-20261221.log` / `-a2-20261221.log`; factory run artifacts
+  `factory/runs/RUN-20261221-155125-3932df/`.
+- **Owner approval still required to refresh the stale smoke fps baseline** (118.8 fps; current
+  robust median 212–214 fps) and factory ABI pins (11 additions/208 natives). Baseline/policy not
+  edited.
+- Live relaunched afterward as `fleet-round52-live` on DLL `de0fb5f0…` + jar, garden pose,
+  max-quality all-on incl rt_path_trace=1, FG guard, RR/NRC: **24.9 fps** on this fresh launch,
+  masks raw/resolved **1.0000/1.0000**, capture ok; config aligned all-on. (Earlier same-source
+  build `0885eb99…` launched at29.9 fps; the run-built DLL differs only by non-reproducible build
+  identity/no prod change since5846ebd+test9c973cb.) Client left running.
+
 ## Goal round 17 — R-002 root cause fixed with dedicated RR-independent primary guide
 
 `guide-channel-fix` diagnosed round 16's sparse material guide:
