@@ -201,6 +201,19 @@ public class Dx12RenderPassBackend implements RenderPassBackend {
         return p.info().getLocation().toString();
     }
 
+    /**
+     * True when this backend pass is the 26.4 main world render pass and actually opened a native
+     * pass. Only that pass is bracketed by the opt-in {@code world_raster} GPU timing scope
+     * ({@link Dx12CommandEncoderBackend#beginWorldRasterTimingScope}); refused layouts and every
+     * other pass (sky, clouds, outline, see-through, always-on-top, water mask, shader-pack, RT,
+     * GUI, HUD) are excluded.
+     */
+    boolean usesWorldRasterTimingScope() {
+        return Dx12CommandEncoderBackend.worldRasterTimingScopeRequested()
+            && !this.refused
+            && Dx12CommandEncoderBackend.isWorldRasterPassLabel(this.plan.label());
+    }
+
     /** P27：本 pass 的 color[0] 纹理 native handle。 */
     public long colorTargetHandle() {
         return this.colorTargetHandle;
@@ -337,6 +350,9 @@ public class Dx12RenderPassBackend implements RenderPassBackend {
         this.uniforms.clear();
         this.textures.clear();
         this.hasDepth = this.plan.hasDepthAt(this.plan.currentSubpassIndex());
+        if (this.usesWorldRasterTimingScope()) {
+            target.endWorldRasterTimingScope();
+        }
         Dx12Native.dx12EndRenderPass(this.ctx);
         target.beginSubpassNative(this.plan);
         this.applyCurrentScissor();

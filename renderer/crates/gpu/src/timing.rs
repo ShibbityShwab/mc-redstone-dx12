@@ -87,7 +87,10 @@ pub const GPU_TIMING_ENV: &str = "DX12_GPU_TIMING";
 pub const TIMING_RING_SLOTS: usize = 8;
 
 /// Maximum number of timestamps one capture may record (two per pass span plus the frame end).
-pub const TIMING_MAX_QUERIES_PER_SLOT: u32 = 64;
+///
+/// 128 keeps the "two spans of every label plus the frame end" invariant (16 × 4 + 1 = 65)
+/// comfortably inside one capture even if a frame records the world raster pass more than once.
+pub const TIMING_MAX_QUERIES_PER_SLOT: u32 = 128;
 
 /// Total number of timestamp queries in the heap: one contiguous range per slot.
 pub const TIMING_HEAP_QUERIES: u32 = TIMING_RING_SLOTS as u32 * TIMING_MAX_QUERIES_PER_SLOT;
@@ -145,10 +148,14 @@ pub enum GpuPass {
     FgPrepare = 13,
     /// `dx12RtBuildScene`: the BLAS-build / TLAS-rebuild command batch recorded on the app list.
     RtBuild = 14,
+    /// The Java-emitted main world raster render pass (`dx12BeginRenderPass` with descriptor label
+    /// `Solid` or `Main` to the matching `dx12EndRenderPass`), marked through
+    /// `dx12GpuTimingScope`.
+    WorldRaster = 15,
 }
 
 /// Number of distinct instrumented passes.
-pub const GPU_PASS_COUNT: usize = 15;
+pub const GPU_PASS_COUNT: usize = 16;
 
 /// Report labels indexed by pass ordinal (`<label>_us` is the frame-line token).
 pub const GPU_PASS_LABELS: [&str; GPU_PASS_COUNT] = [
@@ -167,7 +174,15 @@ pub const GPU_PASS_LABELS: [&str; GPU_PASS_COUNT] = [
     "hud_composite",
     "fg_prepare",
     "rt_build",
+    "world_raster",
 ];
+
+/// Scope selector accepted by `dx12GpuTimingScope` for the Java-emitted main world raster pass.
+///
+/// The numeric values are the Java/native contract (pinned in
+/// `renderer/docs/GPU-TIMESTAMPS.md` and the source-contract tests); `0` and unknown ids are
+/// ignored by the native export.
+pub const TIMING_SCOPE_WORLD_RASTER: u32 = 1;
 
 impl GpuPass {
     /// Every pass in ordinal order.
@@ -187,6 +202,7 @@ impl GpuPass {
         GpuPass::HudComposite,
         GpuPass::FgPrepare,
         GpuPass::RtBuild,
+        GpuPass::WorldRaster,
     ];
 
     /// Ordinal used by the ring's open-span table.
@@ -197,6 +213,15 @@ impl GpuPass {
     /// Report label (without the `_us` suffix).
     pub const fn label(self) -> &'static str {
         GPU_PASS_LABELS[self as usize]
+    }
+
+    /// Resolve a `dx12GpuTimingScope` selector. Only the explicitly instrumented Java-emitted
+    /// scopes exist; anything else is ignored instead of guessing a pass.
+    pub const fn from_timing_scope(scope: u32) -> Option<GpuPass> {
+        match scope {
+            TIMING_SCOPE_WORLD_RASTER => Some(GpuPass::WorldRaster),
+            _ => None,
+        }
     }
 }
 
@@ -697,7 +722,7 @@ pub struct TimingHeader {
 /// Format (stable, line-oriented, spaces between tokens):
 ///
 /// ```text
-/// gpuTiming v1 enabled=1 freq=<hz> slots=8 max_queries=64 frames=<n> ... pending=<n>
+/// gpuTiming v1 enabled=1 freq=<hz> slots=8 max_queries=128 frames=<n> ... pending=<n>
 /// f seq=<n> full_us=<us> rt_shadow_us=<us> path_trace_us=<us> ...
 /// ```
 ///
@@ -1305,8 +1330,12 @@ mod tests {
 
         // A planned capture has already recorded its ResolveQueryData on its owner's list and
         // must not be stolen: its slot may not be reused before that submission is resolved.
-        assert_eq!(core.begin_pass(3, GpuPass::RtRadiance), Some(64));
-        assert_eq!(core.end_pass(3, GpuPass::RtRadiance), Some(65));
+        let slot_one_base = TIMING_MAX_QUERIES_PER_SLOT;
+        assert_eq!(core.begin_pass(3, GpuPass::RtRadiance), Some(slot_one_base));
+        assert_eq!(
+            core.end_pass(3, GpuPass::RtRadiance),
+            Some(slot_one_base + 1)
+        );
         let plan3 = core.plan_resolve(3).expect("plan for encoder 3");
         assert_eq!(plan3.slot, 1);
         assert_eq!(core.begin_pass(4, GpuPass::PathTrace), None);
@@ -1341,7 +1370,7 @@ mod tests {
         let reaped = ReapedSlot {
             slot: 2,
             seq: 7,
-            readback_offset: 2 * 64 * 8,
+            readback_offset: 2 * u64::from(TIMING_MAX_QUERIES_PER_SLOT) * 8,
             query_count: 6,
             spans: vec![
                 TimingSpan {
@@ -1435,7 +1464,7 @@ mod tests {
         assert!(head.starts_with("gpuTiming v1 enabled=1 "));
         assert!(head.contains("freq=10000000 "));
         assert!(head.contains("slots=8 "));
-        assert!(head.contains("max_queries=64 "));
+        assert!(head.contains("max_queries=128 "));
         assert!(head.contains("frames=12 "));
         assert!(head.contains("dropped_no_slot=1 "));
         assert!(head.contains("dropped_overflow=2 "));
@@ -1455,7 +1484,7 @@ mod tests {
         assert!(lines.next().is_none());
         assert_eq!(
             format_report(&TimingHeader::default(), &[]),
-            "gpuTiming v1 enabled=1 freq=0 slots=8 max_queries=64 frames=0 \
+            "gpuTiming v1 enabled=1 freq=0 slots=8 max_queries=128 frames=0 \
              dropped_no_slot=0 dropped_overflow=0 dropped_abandoned=0 dropped_empty=0 \
              pending=0 anomalies=0 report_dropped=0\n"
         );
@@ -1508,12 +1537,65 @@ mod tests {
                 "hud_composite",
                 "fg_prepare",
                 "rt_build",
+                "world_raster",
             ]
         );
         assert_eq!(GPU_PASS_LABELS.len(), GPU_PASS_COUNT);
         assert_eq!(GpuPass::ALL.len(), GPU_PASS_COUNT);
         // One frame-end timestamp plus at least two spans of every label must fit inside the
-        // 64-query capture slot; the ring still drops any capture that overruns at runtime.
+        // capture slot; the ring still drops any capture that overruns at runtime.
         assert!(GPU_PASS_COUNT * 4 + 1 <= TIMING_MAX_QUERIES_PER_SLOT as usize);
+        assert_eq!(GPU_PASS_COUNT * 4 + 1, 65);
+    }
+
+    #[test]
+    fn timing_scope_selectors_are_explicit_and_world_raster_is_appended() {
+        assert_eq!(TIMING_SCOPE_WORLD_RASTER, 1);
+        assert_eq!(
+            GpuPass::from_timing_scope(TIMING_SCOPE_WORLD_RASTER),
+            Some(GpuPass::WorldRaster)
+        );
+        // Zero and unknown ids are ignored rather than mapped to an arbitrary pass.
+        assert_eq!(GpuPass::from_timing_scope(0), None);
+        assert_eq!(GpuPass::from_timing_scope(2), None);
+        assert_eq!(GpuPass::from_timing_scope(u32::MAX), None);
+        // The new label is appended after every landed label so existing ordinals and report
+        // token order stay stable for gpuPassMs consumers.
+        assert_eq!(GpuPass::WorldRaster.ordinal(), 15);
+        assert_eq!(GPU_PASS_LABELS.last(), Some(&"world_raster"));
+    }
+
+    #[test]
+    fn world_raster_report_row_is_bounded_and_ordered_after_landed_labels() {
+        let mut core = TimingRingCore::new();
+        for pass in GpuPass::ALL {
+            assert!(
+                core.begin_pass(21, pass).is_some(),
+                "begin {}",
+                pass.label()
+            );
+            assert!(core.end_pass(21, pass).is_some(), "end {}", pass.label());
+        }
+        let plan = core.plan_resolve(21).expect("plan");
+        // 16 labels × 2 timestamps + the frame-end timestamp fit with headroom.
+        assert_eq!(plan.query_count, 33);
+        assert!(plan.query_count <= TIMING_MAX_QUERIES_PER_SLOT);
+        assert!(core.on_submitted(21, 5));
+        let reaped = core.poll(5);
+        assert_eq!(reaped.len(), 1);
+        assert_eq!(reaped[0].spans.len(), GPU_PASS_COUNT);
+        let ticks: Vec<u64> = (0..plan.query_count as u64).map(|i| i * 100).collect();
+        let (frame, anomalies) = summarize_reaped(&reaped[0], &ticks, 10_000_000);
+        assert_eq!(anomalies, 0);
+        assert_eq!(frame.passes.len(), GPU_PASS_COUNT);
+        // Summary ordinals are ascending with world_raster last, its span is exactly the two
+        // adjacent timestamps recorded by begin/end (10 us at 10 MHz / 100 ticks).
+        let last = frame.passes.last().expect("world raster row");
+        assert_eq!(last.0, GpuPass::WorldRaster.ordinal());
+        assert!((last.1 - 10.0).abs() < 1.0e-9);
+        let text = format_report(&TimingHeader::default(), &[frame]);
+        let frame_line = text.lines().nth(1).expect("frame line");
+        assert!(frame_line.contains(" rt_build_us="));
+        assert!(frame_line.ends_with(" world_raster_us=10.000"));
     }
 }

@@ -6,6 +6,7 @@ import com.mojang.renderpearl.api.pipeline.RenderPassLayout;
 import com.mojang.renderpearl.api.textures.GpuTextureView;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.Supplier;
 import net.fabricmc.api.EnvType;
 import net.fabricmc.api.Environment;
 import org.jspecify.annotations.Nullable;
@@ -44,6 +45,12 @@ import org.jspecify.annotations.Nullable;
  */
 @Environment(EnvType.CLIENT)
 final class Dx12RenderPassPlan {
+    /**
+     * 26.4 descriptor label supplier (for example "Main"/"Solid" for the world main pass, "Sky").
+     * Kept lazy: it is evaluated only by the opt-in timing path, so the default-off path does
+     * not call it at all.
+     */
+    private final @Nullable Supplier<String> labelSupplier;
     private final RenderPassLayout layout;
     private final List<RenderPassDescriptor.Attachment> attachments;
     private final RenderPass.@Nullable RenderArea renderArea;
@@ -61,9 +68,10 @@ final class Dx12RenderPassPlan {
     private final boolean allSubpassesRenderable;
     private int currentSubpass;
 
-    private Dx12RenderPassPlan(RenderPassLayout layout,
+    private Dx12RenderPassPlan(@Nullable Supplier<String> labelSupplier, RenderPassLayout layout,
         List<RenderPassDescriptor.Attachment> attachments,
         RenderPass.@Nullable RenderArea renderArea) {
+        this.labelSupplier = labelSupplier;
         this.layout = layout;
         this.attachments = attachments;
         this.renderArea = renderArea;
@@ -219,7 +227,8 @@ final class Dx12RenderPassPlan {
                 + (descriptor.label() == null ? "?" : descriptor.label().get())
                 + "' has no RenderPassLayout");
         }
-        return new Dx12RenderPassPlan(layout, descriptor.attachments(), descriptor.renderArea());
+        return new Dx12RenderPassPlan(descriptor.label(), layout, descriptor.attachments(),
+            descriptor.renderArea());
     }
 
     private static void checkIndex(int index, int attachmentCount, RenderPassLayout layout,
@@ -243,6 +252,15 @@ final class Dx12RenderPassPlan {
     /** Layout this plan executes. */
     RenderPassLayout layout() {
         return this.layout;
+    }
+
+    /** 26.4 descriptor label; empty when the descriptor carried none. Evaluated on demand. */
+    String label() {
+        if (this.labelSupplier == null) {
+            return "";
+        }
+        String label = this.labelSupplier.get();
+        return label == null ? "" : label;
     }
 
     List<RenderPassDescriptor.Attachment> attachments() {

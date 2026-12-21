@@ -1536,6 +1536,54 @@ pipelines (no Rust/HLSL/ABI change; default guided path untouched):
   **1.0000**, clean live [evidence/fleet-round35-live-20261221.webp](evidence/fleet-round35-live-20261221.webp);
   config aligned; client running. DLL `6b5251fd…` + jar (Java 156 tests); no code changes this round.
 
+## Round 36 — `world_raster` GPU timing label landed; live flower-pose proxy artifact observed
+
+`world-pass-timing` closed the main world/raster timing gap:
+
+- New timing label **`world_raster`** (ordinal 15, appended; all existing labels unchanged). Measures
+  the Java-emitted 26.4 main world render pass (`Solid`/`Main` descriptor): begins immediately after
+  `dx12BeginRenderPass` returns, ends immediately before matching `dx12EndRenderPass`. Covers world
+  raster draws inside that pass: sky/solid/cutout/translucent terrain, entities/block entities and
+  main-pass features, binding/scissor changes. Excludes pass begin/end transitions/clears/restores,
+  water mask, separate Sky/Clouds, Outline, See Through, Always on top, OIT, LOD, shader-pack, RT
+  composite, FSR, HUD/GUI, depth/MV capture and native RT/FFX/NRC dispatches (26.4 records those
+  after main pass closes, so no overlap/double-counting with existing labels). Disabled entirely
+  when `DX12_GPU_TIMING` is unset (no JNI call, no label evaluation, no command-list change).
+- New ABI-v2 export **`dx12GpuTimingScope(ctx, scope, begin)`** (scope 1 = world_raster) using the
+  existing timestamp ring; query budget per slot `64 → 128` (heap 8×128, readback 8192 B) so two
+  spans of all 16 labels + frame end fit (65 queries); header token `max_queries=128`; parser
+  token-based. ABI regenerated: `java=207 exports=199 manifest=209 implemented=150 stubs=59
+  unaccounted=0 additions=10` (new `dx12GpuTimingScope`). Factory policy pins still older
+  (owner-gated).
+- Tests: redstone-gpu timing **15** incl new scope selector/ordinal/report pins; native
+  source-contract pin; new Java `Dx12WorldRasterTimingScopeTest` 4 tests; Java full suite **160
+  tests, 0 failures**; rt 220/native 88 regression checks green; fmt OK. Docs GPU-TIMESTAMPS.md
+  updated with boundaries, caveats, ABI.
+- **Runtime `-GpuTiming` on rebuilt DLL `396c9ad87f6e0e56a6cad189175b666c5130734660a99d70d6f8ae03ee52378c`
+  + jar (`fleet-world-raster-timing`, max-quality all-on):** 31.1 fps, masks raw/resolved 1.0000,
+  capture yes, `gpuTimingEnabled=true`, **anomalies=0, dropped=0/0/0**. `gpuFrame` mean **29.592 ms**
+  (p50 29.117, p95 34.223, max 39.025). Pass means: `path_trace` 13.395 (p95 15.671),
+  `path_trace_rr` 6.554, `path_trace_rr_copy` 0.160, `nrc_update` 7.571 (p95 9.169), `fsr_upscale`
+  0.690, `gbuffer` 0.171, `rt_build` 0.108, `present_blit` 0.016, `fg_prepare` 0.097, **new
+  `world_raster` n=75 mean 0.259 ms, p95 0.295, max 0.330**. Raw row
+  [evidence/fleet-world-raster-timing-20261221.jsonl](evidence/fleet-world-raster-timing-20261221.jsonl).
+  This closes per-pass coverage for the main world raster pass; remaining excluded passes (water
+  mask, separate sky/clouds, OIT, etc.) are documented but not individually labeled. No validation
+  layer run; EndQuery inside open pass is valid D3D12 per source review but not debug-layer-observed.
+- **Live `fleet-round36-live`:** relaunched on new DLL `396c9ad8…` + jar; row 30.6 fps, masks
+  raw/resolved **1.0000**, timing off, config aligned; client left running. Clean-build live
+  screenshot [evidence/fleet-round36-live-20261221.webp](evidence/fleet-round36-live-20261221.webp)
+  was captured at a **flower/leaf-rich pose**, where it visibly shows **white/yellow speckled
+  flat-cube artifacts around foliage/flowers** (persisting across two captures 2 s apart). This is
+  not attributable to the timing build (timing off path has no JVM/native scope calls); likely the
+  64-slot particle/ambient proxy cubes (white/yellow proxy colour) appearing at this pose and
+  showing through the guided preview/RR. It was not visible at earlier wall/water poses. Recorded
+  as an open proxy artifact to investigate/tune (particle proxy colour/emission/alpha/size or
+  suppression of ambient particles); **not claimed clean**. The world template/pose was restored
+  by the bench/check runs and the client left running.
+- Goal active (round 36/120). Next: diagnose/fix the flower-pose proxy speckles, consider Reinhard
+  default, confirm NRC tail reset, owner baseline refresh, coloured-metal F0, real meshes.
+
 ## Goal round 17 — R-002 root cause fixed with dedicated RR-independent primary guide
 
 `guide-channel-fix` diagnosed round 16's sparse material guide:

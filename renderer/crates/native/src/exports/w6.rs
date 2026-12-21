@@ -799,3 +799,25 @@ pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12GpuTimingPoll(
     })
     .resolve::<ThrowRuntimeExAndDefault>()
 }
+
+// Opt-in GPU timestamp scope around a Java-emitted render pass (DX12_GPU_TIMING=1; scope 1 =
+// world_raster). Void and infallible: unknown scope ids, a missing/closed encoder or timing off
+// are silent no-ops, and the default-off path records nothing.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_xgdt_dx12_dx12_Dx12Native_dx12GpuTimingScope(
+    mut env: EnvUnowned<'_>,
+    _class: JClass<'_>,
+    ctx: jlong,
+    scope: jint,
+    begin: jboolean,
+) {
+    env.with_env(|_env| -> JniResult<()> {
+        crate::state::gpu_timing_scope(
+            crate::state::as_handle(ctx),
+            scope as u32,
+            begin != JNI_FALSE,
+        );
+        Ok(())
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
+}

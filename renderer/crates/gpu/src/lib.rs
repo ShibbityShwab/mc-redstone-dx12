@@ -147,8 +147,8 @@ pub use swapchain::{
 pub use timing::{
     GPU_PASS_COUNT, GPU_PASS_LABELS, GPU_TIMING_ENV, GpuPass, GpuPassTimers,
     TIMING_BYTES_PER_QUERY, TIMING_DISABLED_REPORT, TIMING_HEAP_QUERIES,
-    TIMING_MAX_QUERIES_PER_SLOT, TIMING_RING_SLOTS, TimingError, TimingHeader,
-    gpu_timing_requested, gpu_timing_requested_value,
+    TIMING_MAX_QUERIES_PER_SLOT, TIMING_RING_SLOTS, TIMING_SCOPE_WORLD_RASTER, TimingError,
+    TimingHeader, gpu_timing_requested, gpu_timing_requested_value,
 };
 
 /// Human-readable name of the backend implemented by this crate.

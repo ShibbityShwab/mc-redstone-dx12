@@ -409,6 +409,19 @@ drift/pack texture overrides, not isolated photometric A/B). Uninstall real-inst
 options restored from backup, backup+zip removed, resourcePacks[]. Final live fleet-round35-live
 vanilla default guided 28.9fps masks1.0 clean, config aligned, DLL6b5251fd+jar156 tests; no code
 changes this round; goal active.
+**Round 36 — world_raster GPU timing label:** new label ordinal15 appended (existing unchanged),
+measures Java 26.4 main world render pass Solid/Main from after BeginRenderPass to before matching
+EndRenderPass; excludes water mask/separate sky-clouds/OIT/LOD/HUD/GUI/RT/FFX/NRC. New ABI
+`dx12GpuTimingScope(ctx,scope,begin)` scope1; query budget128/slot; ABI java207/exports199/manifest209/
+implemented150/additions10. Java160 tests, gpu timing15, native pin, rt220 green; fmt OK.
+Runtime fleet-world-raster-timing DLL `396c9ad87f6e0e56a6cad189175b666c5130734660a99d70d6f8ae03ee52378c`
++jar -GpuTiming: 31.1fps masks1.0, anomalies0 drops0; gpuFrame mean29.592 p5029.117 p9534.223 max39.025;
+path_trace13.395 p9515.671, rr6.554, rr_copy.160, nrc7.571, fsr.690, gbuffer.171, rt_build.108,
+present.016, fg_prepare.097, **world_raster mean0.259ms p95.295 max.330 n75**. Final live
+fleet-round36-live 30.6fps masks1.0 timing off config aligned on new DLL; screenshot at flower/leaf
+pose shows persistent white/yellow speckled proxy-cube artifacts around foliage/flowers across two
+captures → open proxy artifact (likely particle/ambient proxy cubes), not claimed clean; not caused
+by timing (off path no calls). Next: investigate/fix proxy speckles. Goal active.
 Default-hybrid no-regression: after pinning LOD off in the bench shipped-profile, a focused
 direct smoke measured 103.9 fps (p50 9.44 ms, p99 12.64 ms, windowFocused=true, masks within ~1.5%).
 Automated factory smoke rows were marked `windowFocused=false` by the new telemetry and were

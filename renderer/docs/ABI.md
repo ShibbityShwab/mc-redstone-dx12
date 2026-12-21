@@ -7,14 +7,14 @@ regenerates this document. `python renderer/tools/abi/gen_abi.py` also regenerat
 ## Summary
 
 - Java class: `com.xgdt.dx12.dx12.Dx12Native`; every method is `public static native`.
-- Java native declarations: **206**.
+- Java native declarations: **207**.
 - Frozen C++ DLL (`native/out/dx12_mc.dll`, tag `cpp-reference-2026-12-13`) `Java_*` exports: **199**.
 - Frozen C++ DLL total named exports: **208**; the other **9** are standalone (non-JNI) C test entry points outside ABI v1.
 - Rust cdylib (`renderer/out/dx12_mc.dll`) must export the same **199** `Java_*` names; `gen_abi.py --check` gates the source-side contract.
 - Orphan exports (native symbol, no Java declaration): **2**.
-- ABI contract mode: **v2** — **9** declared v2 addition(s) on top of the frozen **199** `Java_*` exports.
-- **Implementation status (audited from the Rust source): 149 implemented, 59 intentional stubs, 0 unaccounted.**
-- Java descriptor snapshot: **206** signatures pinned in `renderer/tools/abi/data/java-signatures.txt`.
+- ABI contract mode: **v2** — **10** declared v2 addition(s) on top of the frozen **199** `Java_*` exports.
+- **Implementation status (audited from the Rust source): 150 implemented, 59 intentional stubs, 0 unaccounted.**
+- Java descriptor snapshot: **207** signatures pinned in `renderer/tools/abi/data/java-signatures.txt`.
 - Exports with no Java call site outside `Dx12Native.java`: **64** (7 implemented, 57 intentional stubs).
 
 The ABI is the drop-in replacement contract: same symbol names, same Java descriptors, same JNI
@@ -45,10 +45,11 @@ frozen export snapshot. `gen_abi.py --check` requires every addition to be:
 | `dx12RtPathTraceSetLabPbrAtlases` | P-020c per-texel LabPBR `_s`/`_n` sidecar maps for the opt-in path tracer (rt_path_trace=1): the existing exports carry no per-texel material texture data. This additive entry passes two tightly packed RGBA8 atlases laid out exactly like the stitched minecraft:blocks atlas (2048x2048, 16 MiB each; empty = absent); the native bridge uploads them once per generation into pipeline-owned RGBA8_UNORM textures bound at t12/t13 and clears the binding to keep the exact block-average fallback when a pack has no sidecars. Called only while the default-off opt-in key is enabled and only on atlas/resource-reload rebuilds. |
 | `dx12FfxSetProviderTuning` | F-010/F-011/F-014 Java-configurable FFX provider tuning: the frozen v1 ABI has no entry that carries an upscaler or Ray Regeneration key/value override from the settings screen. This additive entry stores one override per call (effect 0 = FSR4, 1 = RayRegen; key ordinal in SDK order; Float.NaN clears) and applies it with ffxConfigure when the provider context is next created, so defaults make no provider call. |
 | `dx12GpuTimingPoll` | X-033 / INF-01 opt-in asynchronous GPU pass timing: the frozen v1 ABI has no export that returns completed per-pass GPU timestamp summaries. This additive entry drains only captures whose submission fence already completed from the redstone-gpu timestamp ring and returns the self-describing `gpuTiming v1` text (microseconds per instrumented pass plus the whole-capture span). It is active only when the device session was created with DX12_GPU_TIMING=1; the default-off session and DLL return the `enabled=0` marker without creating a query heap or readback buffer. |
+| `dx12GpuTimingScope` | X-033 follow-up world/raster GPU timing coverage: the frozen ABI has no call that tells the native timestamp ring where a Java-emitted render pass begins or ends, so the main world raster pass recorded through generic dx12Draw*/dx12SetPipeline exports has no per-pass label. This additive void export records one opt-in timestamp at the open/close boundary (scope 1 = world_raster, pinned to the 26.4 main world render pass labels Main/Solid) on the caller's already-open command list through the existing timestamp ring and exactly the same ring rules as native pass spans. Java calls it only when DX12_GPU_TIMING=1 (default off: no JNI call and no command-list change); a disabled session, unknown scope id, missing/closed encoder or timing-off native session is a silent no-op. It never submits, waits or throws. |
 | `dx12RtPathTraceGuideCopy` | R-002/F-011-A round 17 dedicated primary-guide hand-off for the opt-in path tracer (rt_path_trace=1): the existing exports carry no way for the Java preview to read a native pipeline-owned texture, and round 16 showed the RR provider does not preserve the guide packed in the direct-signal alphas. This additive entry copies the pipeline-owned RGBA8_UNORM dedicated guide (u6: rgb diffuse albedo, alpha 128|F0_7 on covered, zero=sky) into the caller's own same-size RGBA8_UNORM preview target on the same command list; false keeps Java's legacy in-band alpha decoding. Called only while the default-off opt-in key is enabled. |
 | `dx12RtPathTraceEmissionCopy` | PT-08/P-020d additive full-resolution linear-HDR primary-emission hand-off for the opt-in path tracer (rt_path_trace=1): the four albedo-free RR signals cannot carry additive primary emission and RR must not modulate it. This additive entry copies the pipeline-owned RGBA16F emission channel (u10: terrain LoadMaterial/LabPBR or proxy emission clamped to [0,64], alpha covered, zero=sky) into the caller's own same-size RGBA16F preview target on the same command list; false disables the emission addition for that frame without changing non-emissive pixels. Called only while the default-off opt-in key is enabled. |
 
-At this revision: **9** additions — **mode v2**.
+At this revision: **10** additions — **mode v2**.
 
 ## Status audit
 
@@ -105,8 +106,8 @@ javap -p -s -classpath java-mod/build/classes/java/main com.xgdt.dx12.dx12.Dx12N
 python renderer/tools/abi/gen_abi.py --verify-javap renderer/tools/abi/data/java-signatures.javap.txt
 ```
 
-At generation time: **206** Java declarations (**197** frozen), **199** frozen `Java_*` exports, **2** orphans,
-**149 implemented / 59 intentional stubs / 0 unaccounted**, and
+At generation time: **207** Java declarations (**197** frozen), **199** frozen `Java_*` exports, **2** orphans,
+**150 implemented / 59 intentional stubs / 0 unaccounted**, and
 **0** descriptor differences. The old W0
 scaffold smoke record is historical; re-run the commands above (and `--verify-dll` against a
 freshly built DLL) for current evidence. No build script invokes this generator: regeneration is
@@ -114,7 +115,7 @@ a manual maintenance step, never part of `cargo build` or `scripts/build-rendere
 
 The factory unit tier re-runs this gate as `static.abi_contract` (`python factory/cli.py
 check-static`): it pins the frozen count, the reviewed exception list, zero unlisted/stale
-entries, the descriptor chain and `additions=9 mode=v2`.
+entries, the descriptor chain and `additions=10 mode=v2`.
 
 ## Counts
 
@@ -126,7 +127,7 @@ entries, the descriptor chain and `additions=9 mode=v2`.
 | `redstone-ffx` | 23 | 23 | 0 |
 | `redstone-diag` | 4 | 2 | 2 |
 | `redstone-abi` | 2 | 1 | 1 |
-| `redstone-native` | 18 | 7 | 11 |
+| `redstone-native` | 19 | 8 | 11 |
 
 | Target wave | exports | implemented | intentional stubs |
 |---|---|---|---|
@@ -135,7 +136,7 @@ entries, the descriptor chain and `additions=9 mode=v2`.
 | W3 | 10 | 8 | 2 |
 | W4 | 45 | 44 | 1 |
 | W5 | 24 | 24 | 0 |
-| W6 | 56 | 2 | 54 |
+| W6 | 57 | 3 | 54 |
 
 Waves follow `docs/PRODUCT.md` §7: W1 pure leaves, W2 device/heaps/command layer,
 W3 raster/HUD/blit passes, W4 DXR/RT, W5 FFX, W6 integration/parity. The wave is the generated
@@ -235,7 +236,7 @@ does not reproduce them:
 
 ### Declared but never called (adapter reachability, not status)
 
-**64 of 208** exports have zero `Dx12Native.<method>` call sites outside
+**64 of 209** exports have zero `Dx12Native.<method>` call sites outside
 the declaration class. That is an adapter/product-path fact, not a stub classification:
 7 of these are implemented in Rust and 57 are
 intentional stubs. Counts below are a static grep of `java-mod/src/main/java` at this commit.
@@ -309,7 +310,7 @@ intentional stubs. Counts below are a static grep of `java-mod/src/main/java` at
 
 ### Contract invariants
 
-**206** Java declarations (**197** frozen + **9** v2 additions) + **2** orphan exports = **199** frozen `Java_*` exports, in **mode v2**. `--check` fails if the
+**207** Java declarations (**197** frozen + **10** v2 additions) + **2** orphan exports = **199** frozen `Java_*` exports, in **mode v2**. `--check` fails if the
 Java list, the frozen export snapshot and the manifest disagree. Older revisions claimed 173
 exports; that figure is stale. `AGENTS.md` and `docs/PRODUCT.md` both state the current
 197 / 199 contract.
@@ -581,3 +582,4 @@ A status change is a reviewed change: update the manifest, the allowlist (if the
 | 206 | `dx12RtPathTraceEmissionCopy` | implemented | `public static native boolean dx12RtPathTraceEmissionCopy(long ctx, long emissionTexHandle)` | `(JJ)Z` | ABI v2 (PT-08/P-020d): copies the path-trace pipeline's dedicated RGBA16F linear-HDR primary-emission channel (u10, written by the raygen, never touched by RR) into the caller's own same-size RGBA16F preview target on the same open command list. Returns true only when the channel exists and the copy was recorded; false disables the Java preview's additive emission contribution for that frame while keeping non-emissive pixels unchanged. | `redstone-native` | W4 | 1 |
 | 207 | `dx12FfxSetProviderTuning` | implemented | `public static native void dx12FfxSetProviderTuning(int effect, int key, float value)` | `(IIF)V` | ABI v2: stores or clears one FidelityFX provider tuning override (effect 0 = FSR4 upscaler, 1 = Ray Regeneration; key ordinal in SDK order; Float.NaN clears). Clamped and applied with ffxConfigure when that provider's context is next created; no override and unchanged repeats make no provider call. | `redstone-native` | W5 | 1 |
 | 208 | `dx12GpuTimingPoll` | implemented | `public static native String dx12GpuTimingPoll()` | `()Ljava/lang/String;` | ABI v2 (X-033 / INF-01): non-blocking drain of completed opt-in GPU pass timing captures (DX12_GPU_TIMING=1 at session creation). Returns 'gpuTiming v1 enabled=0' when timing is off, otherwise a header line plus one 'f seq=... full_us=... <pass>_us=...' line per newly completed app-queue capture; never waits, submits or idles. | `redstone-native` | W6 | 1 |
+| 209 | `dx12GpuTimingScope` | implemented | `public static native void dx12GpuTimingScope(long ctx, int scope, boolean begin)` | `(JIZ)V` | ABI v2 (X-033 follow-up): opt-in GPU timestamp scope marker for a Java-emitted render pass. scope 1 = world_raster (the 26.4 main world render pass); begin=true/false records the opening/closing timestamp on the encoder's already-open command list through the redstone-gpu timestamp ring. Void and infallible: timing off, unknown scope id, missing/closed encoder are no-ops; never submits, waits or throws. | `redstone-native` | W6 | 2 |

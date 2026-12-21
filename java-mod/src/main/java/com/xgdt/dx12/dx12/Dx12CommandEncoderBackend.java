@@ -41,6 +41,15 @@ public class Dx12CommandEncoderBackend implements CommandEncoderBackend {
     private final List<Runnable> pendingCallbacks = new ArrayList<>();
     private @Nullable Dx12RenderPassBackend currentRenderPass;
     /**
+     * Opt-in GPU timing scope gate for the Java-emitted main world render pass (X-033 follow-up).
+     *
+     * <p>Mirrors the native session and bench gate exactly: only {@code DX12_GPU_TIMING=1} emits
+     * the {@code world_raster} timestamp pair. The default-off path performs no JNI call and
+     * records nothing on the command list.
+     */
+    private static final boolean GPU_TIMING_SCOPE_REQUESTED =
+        gpuTimingScopeRequested(System.getenv("DX12_GPU_TIMING"));
+    /**
      * P42：标记当前 submit() 走的是 ASYNC 路径。
      * P33 fix：命令列表的 begin / allocator reset 现在由**主线程**在帧开始时负责
      * （{@link #ensureListOpen()} → dx12BeginCommandList，内部按 fenceValue-2 等待
@@ -387,6 +396,59 @@ public class Dx12CommandEncoderBackend implements CommandEncoderBackend {
     }
 
     /**
+     * Strict opt-in gate for the Java-emitted {@code world_raster} timing scope: only the exact
+     * value {@code "1"} enables it, matching the native session and bench gate. Unset, {@code 0},
+     * {@code true}, whitespace and every other value keep the zero-JNI default path.
+     */
+    static boolean gpuTimingScopeRequested(@Nullable String value) {
+        return "1".equals(value);
+    }
+
+    /** True when this process opted into the Java-emitted world timing scope (DX12_GPU_TIMING=1). */
+    static boolean worldRasterTimingScopeRequested() {
+        return GPU_TIMING_SCOPE_REQUESTED;
+    }
+
+    /**
+     * True for the 26.4 vanilla main world render pass descriptor labels.
+     *
+     * <p>Verified against the deobfuscated 26.4 client ({@code LevelRenderer.addMainPass}): its
+     * label supplier returns {@code "Solid"} on the improved-transparency path and {@code "Main"}
+     * otherwise. No other pass in the frame graph / render-pass call sites uses these labels
+     * (sky, clouds, outline, see-through, always-on-top, water mask and OIT have their own), so
+     * matching exactly these two keeps the scope bounded to the main world raster pass.
+     */
+    static boolean isWorldRasterPassLabel(@Nullable String label) {
+        return "Main".equals(label) || "Solid".equals(label);
+    }
+
+    /**
+     * Open the opt-in {@code world_raster} GPU timestamp span for the 26.4 main world pass.
+     *
+     * <p>Called immediately after {@code dx12BeginRenderPass} (so the pass-attachment transitions
+     * and clears are excluded) and only when the pass was not refused. Default off: one boolean
+     * test, no JNI call, no command-list change.
+     */
+    void beginWorldRasterTimingScope(Dx12RenderPassPlan plan) {
+        if (GPU_TIMING_SCOPE_REQUESTED && isWorldRasterPassLabel(plan.label())) {
+            Dx12Native.dx12GpuTimingScope(this.ctx,
+                Dx12Native.GPU_TIMING_SCOPE_WORLD_RASTER, true);
+        }
+    }
+
+    /**
+     * Close the opt-in {@code world_raster} span immediately before {@code dx12EndRenderPass} (so
+     * the end-of-pass attachment restore is excluded). The caller has already checked that the
+     * pass actually opened this scope.
+     */
+    void endWorldRasterTimingScope() {
+        if (GPU_TIMING_SCOPE_REQUESTED) {
+            Dx12Native.dx12GpuTimingScope(this.ctx,
+                Dx12Native.GPU_TIMING_SCOPE_WORLD_RASTER, false);
+        }
+    }
+
+    /**
      * Record the native begin for the plan's active subpass.
      *
      * <p>Called once by {@link #createRenderPass} for subpass 0 and by
@@ -453,6 +515,7 @@ public class Dx12CommandEncoderBackend implements CommandEncoderBackend {
         Dx12Native.dx12BeginRenderPass(this.ctx, colorTextures, colorMips,
             colorClearFlags, clearColors, depthTexture, depthMip,
             depthClearFlag, depthClearValue, 0, 0, plan.width(), plan.height());
+        this.beginWorldRasterTimingScope(plan);
         if (Dx12Native.LOG_VERBOSE || (plan.isMultiSubpass() && gSubpassTransitions < 8)) {
             System.err.println("[dx12-java] subpass-begin " + plan.describeSubpass()
                 + " clears=" + clearCount + " viewport=0,0 " + plan.width() + "x" + plan.height());
@@ -467,6 +530,9 @@ public class Dx12CommandEncoderBackend implements CommandEncoderBackend {
             // The indexed batch records its native draws at flush time; it must run before the
             // pass closes, otherwise queued terrain draws would be silently dropped.
             pass.flushIndexedBatch();
+            if (pass.usesWorldRasterTimingScope()) {
+                this.endWorldRasterTimingScope();
+            }
         }
         Dx12Native.dx12EndRenderPass(this.ctx);
         this.currentRenderPass = null;

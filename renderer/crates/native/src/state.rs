@@ -3689,6 +3689,45 @@ impl Bridge {
         timers.drain_report()
     }
 
+    /// `dx12GpuTimingScope`: open/close one named opt-in GPU timestamp span on a Java-emitted
+    /// render pass (`scope` = [`redstone_gpu::TIMING_SCOPE_WORLD_RASTER`] for the 26.4 main world
+    /// pass).
+    ///
+    /// Diagnostic, opt-in and deliberately infallible: a missing session, timing off, an unknown
+    /// scope id, an unknown encoder or a closed command list is a silent no-op because the export
+    /// is `void` and must never disturb the frame. Every `begin`/`end` goes through the same
+    /// [`GpuPassTimers`] ring (and the same `ForeignDispatch` raw-list guard) as the native pass
+    /// spans; no query is created when timing is off.
+    fn gpu_timing_scope(&mut self, handle: u64, scope: u32, begin: bool) {
+        let Some(pass) = GpuPass::from_timing_scope(scope) else {
+            return;
+        };
+        let Bridge {
+            session,
+            encoders,
+            objects,
+            ..
+        } = self;
+        let Some(session) = session.as_mut() else {
+            return;
+        };
+        let Session {
+            device, gpu_timing, ..
+        } = session;
+        let Some(timers) = gpu_timing.as_mut() else {
+            return;
+        };
+        let Ok(encoder) = require_encoder_mut(encoders, objects, handle) else {
+            return;
+        };
+        let key = encoder.gpu_timing_key();
+        if begin {
+            timers.begin_pass(device, &mut encoder.context, key, pass);
+        } else {
+            timers.end_pass(&mut encoder.context, key, pass);
+        }
+    }
+
     /// `dx12RtSetSunCone`: record the wanted cone/sample count (applied by
     /// [`Bridge::rt_ensure_pipeline`]).
     fn rt_set_sun_cone(&mut self, angle_deg: f32, samples: i32) -> Result<(), BridgeError> {
@@ -10312,6 +10351,17 @@ pub(crate) fn gpu_timing_poll() -> String {
         .unwrap_or_else(|_| redstone_gpu::TIMING_DISABLED_REPORT.to_owned())
 }
 
+/// `dx12GpuTimingScope`: begin/end an opt-in GPU timestamp span for a Java-emitted render pass.
+///
+/// `scope` is the numeric selector shared with `Dx12Native.GPU_TIMING_SCOPE_WORLD_RASTER`
+/// (`1` = `world_raster`). Unknown selectors and a missing/disabled session are no-ops.
+pub(crate) fn gpu_timing_scope(handle: u64, scope: u32, begin: bool) {
+    let _ = with_bridge(|bridge| {
+        bridge.gpu_timing_scope(handle, scope, begin);
+        Ok(())
+    });
+}
+
 /// `dx12RtSetSunCone`: the Java-side `rt_sun_angle` / `rt_samples` values.
 pub(crate) fn rt_set_sun_cone(angle_deg: f32, samples: i32) -> Result<(), BridgeError> {
     with_bridge(|bridge| bridge.rt_set_sun_cone(angle_deg, samples))
@@ -11952,6 +12002,19 @@ mod tests {
         let java = include_str!(
             "../../../../java-mod/src/main/java/com/xgdt/dx12/bench/Dx12BenchEntrypoint.java"
         );
+        let java_encoder = include_str!(
+            "../../../../java-mod/src/main/java/com/xgdt/dx12/dx12/Dx12CommandEncoderBackend.java"
+        );
+        let java_backend = include_str!(
+            "../../../../java-mod/src/main/java/com/xgdt/dx12/dx12/Dx12RenderPassBackend.java"
+        );
+        let java_native =
+            include_str!("../../../../java-mod/src/main/java/com/xgdt/dx12/dx12/Dx12Native.java");
+        // The Java sources are checked in with CRLF line endings on Windows; normalize so the
+        // multi-line placement pins below are line-ending independent.
+        let java_encoder = java_encoder.replace("\r\n", "\n");
+        let java_backend = java_backend.replace("\r\n", "\n");
+        let java_native = java_native.replace("\r\n", "\n");
 
         assert_eq!(redstone_gpu::GPU_PASS_COUNT, GpuPass::ALL.len());
         for pass in GpuPass::ALL {
@@ -11961,6 +12024,13 @@ mod tests {
                 "GPU-TIMESTAMPS.md coverage table has no row for {}",
                 pass.label()
             );
+            if pass == GpuPass::WorldRaster {
+                // world_raster is the one Java-emitted scope: both boundaries go through the
+                // single dx12GpuTimingScope export and the shared CommandEncoder helper rather
+                // than two literal begin/end call sites in state.rs. Its anchors are pinned
+                // against the Java encoder below.
+                continue;
+            }
             let variant = format!("GpuPass::{pass:?}");
             assert!(
                 source.matches(&variant).count() >= 2,
@@ -11998,6 +12068,55 @@ mod tests {
         }
         let present_blit = ["GpuPass::", "PresentBlit"].concat();
         assert_eq!(source.matches(&present_blit).count(), 8);
+
+        // world_raster (X-033 follow-up) scope contract: a numeric selector pinned on both sides,
+        // one infallible native scope export, and Java begin/end placements that bracket only the
+        // 26.4 main world render pass.
+        assert_eq!(redstone_gpu::TIMING_SCOPE_WORLD_RASTER, 1);
+        assert_eq!(
+            GpuPass::from_timing_scope(redstone_gpu::TIMING_SCOPE_WORLD_RASTER),
+            Some(GpuPass::WorldRaster)
+        );
+        assert!(source.contains("GpuPass::from_timing_scope(scope)"));
+        assert!(source.contains("GpuPass::WorldRaster"));
+        assert!(java_native.contains("public static final int GPU_TIMING_SCOPE_WORLD_RASTER = 1;"));
+        assert!(java_native.contains(
+            "public static native void dx12GpuTimingScope(long ctx, int scope, boolean begin);"
+        ));
+        assert!(
+            java_encoder.contains("gpuTimingScopeRequested(System.getenv(\"DX12_GPU_TIMING\"))")
+        );
+        assert!(java_encoder.contains("return \"Main\".equals(label) || \"Solid\".equals(label);"));
+        let begin_render = java_encoder
+            .find("Dx12Native.dx12BeginRenderPass(this.ctx, colorTextures, colorMips,")
+            .expect("Java dx12BeginRenderPass call");
+        let open_scope = java_encoder
+            .find("this.beginWorldRasterTimingScope(plan);")
+            .expect("Java world scope begin");
+        assert!(begin_render < open_scope);
+        let close_scope = java_encoder
+            .find(
+                "if (pass.usesWorldRasterTimingScope()) {\n\
+                 \x20               this.endWorldRasterTimingScope();\n\
+                 \x20           }\n\
+                 \x20       }\n\
+                 \x20       Dx12Native.dx12EndRenderPass(this.ctx);",
+            )
+            .expect("Java world scope end immediately before dx12EndRenderPass");
+        assert!(open_scope < close_scope);
+        assert!(java_encoder.contains(
+            "Dx12Native.dx12GpuTimingScope(this.ctx,\n\
+             \x20               Dx12Native.GPU_TIMING_SCOPE_WORLD_RASTER, true);"
+        ));
+        assert!(java_encoder.contains(
+            "Dx12Native.dx12GpuTimingScope(this.ctx,\n\
+             \x20               Dx12Native.GPU_TIMING_SCOPE_WORLD_RASTER, false);"
+        ));
+        assert!(java_backend.contains(
+            "return Dx12CommandEncoderBackend.worldRasterTimingScopeRequested()\n\
+             \x20           && !this.refused\n\
+             \x20           && Dx12CommandEncoderBackend.isWorldRasterPassLabel(this.plan.label());"
+        ));
 
         // The bench switch owns the same exact environment gate the native session and Java bench
         // read; the default (no switch) clears it before any child launch.

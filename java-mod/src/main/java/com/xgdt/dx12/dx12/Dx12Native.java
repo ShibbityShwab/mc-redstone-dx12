@@ -1350,6 +1350,27 @@ public final class Dx12Native {
      */
     public static native String dx12GpuTimingPoll();
 
+    /**
+     * X-033 follow-up scope selector for {@link #dx12GpuTimingScope}: the Java-emitted main world
+     * raster render pass (26.4 descriptor labels {@code "Main"} / {@code "Solid"}). The numeric
+     * value is the Java/native contract ({@code TIMING_SCOPE_WORLD_RASTER} in
+     * {@code renderer/crates/gpu/src/timing.rs}).
+     */
+    public static final int GPU_TIMING_SCOPE_WORLD_RASTER = 1;
+
+    /**
+     * Opt-in GPU timestamp scope around a Java-emitted render pass (X-033 follow-up, ABI v2
+     * addition).
+     *
+     * <p>Called only when {@code DX12_GPU_TIMING=1} at class initialization. {@code begin=true}
+     * records the opening timestamp on {@code ctx}'s already-open command list and
+     * {@code begin=false} records the closing one; both are no-ops when the native session was
+     * created without {@code DX12_GPU_TIMING=1}, for an unknown scope selector or for an
+     * unknown/closed encoder. The export never submits, waits or throws. Scope {@code 1}
+     * ({@link #GPU_TIMING_SCOPE_WORLD_RASTER}) maps to the {@code world_raster} report label.
+     */
+    public static native void dx12GpuTimingScope(long ctx, int scope, boolean begin);
+
     // ------------------------------------------------------------------
     // AMD FSR Frame Generation 4.0.2ï¼ˆffx-api swapchain å˜ä½“ï¼‰
     // ------------------------------------------------------------------
