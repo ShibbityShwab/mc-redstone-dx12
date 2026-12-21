@@ -32,7 +32,7 @@
     "lamps": 570,
     "lamps_lit": 285,
     "shots": {
-      "foundry-hero": "Isometric hero from above the south-west corner: whole hall, lit/unlit lamp stripes, copper pillars, BE rows and coolant tank.",
+      "foundry-hero": "High-angle interior hero from above the logic rows looking north: the whole 570-lamp matrix fills the frame (five lit and five dark stripes), with the logic rows, copper pillars, north wall, ice strip and north end of the coolant tank.",
       "foundry-lamp-flyover": "Macro flythrough east over the 570-lamp matrix: emissive stripes, specular glints, translation ghosting over repeating geometry, ice/tank at the far edge.",
       "foundry-be-pan": "Block-entity close-up pan: chests, barrels, coloured shulkers, hoppers, enchanting tables, bells, anvils, beehives, pots, banners, lecterns.",
       "foundry-coolant-pan": "Glass/water coolant tank pan over the blue-ice channel towards the lamp grid: translucency sort, refraction, tint and reflection stress.",
@@ -40,22 +40,22 @@
     }
   },
   "pose": [
-    8528.5,
-    213.0,
-    6124.5,
-    -43.0,
-    22.0
+    8594.5,
+    202.0,
+    6198.5,
+    180.0,
+    42.0
   ],
   "scenarios": [
     {
       "id": "foundry-hero",
       "time": 6000,
       "pose": [
-        8528.5,
-        213.0,
-        6124.5,
-        -43.0,
-        22.0
+        8594.5,
+        202.0,
+        6198.5,
+        180.0,
+        42.0
       ],
       "warmup": 180,
       "samples": 1,

@@ -539,9 +539,9 @@ F_SHOTS = [
     {
         "id": "foundry-hero",
         "time": 6000,
-        "pose": (8528.5, 213.0, 6124.5, -43.0, 22.0),
+        "pose": (8594.5, 202.0, 6198.5, 180.0, 42.0),
         "warmup": 180,
-        "intent": "Isometric hero from above the south-west corner: whole hall, lit/unlit lamp stripes, copper pillars, BE rows and coolant tank.",
+        "intent": "High-angle interior hero from above the logic rows looking north: the whole 570-lamp matrix fills the frame (five lit and five dark stripes), with the logic rows, copper pillars, north wall, ice strip and north end of the coolant tank.",
     },
     {
         "id": "foundry-lamp-flyover",
@@ -591,6 +591,18 @@ F_BANNERS = [
     "white", "red", "orange", "yellow", "lime", "green", "cyan",
     "light_blue", "blue", "purple", "magenta", "pink", "black",
 ]
+
+# Offline hero-framing gate (see docs/FOUNDRY-HERO-FRAMING-2026-12-21.md).
+# Matrix top-face footprint: x 8566..8622, z 6160..6178 (10 rows on odd z, 57 columns), top at y=182.
+# Projection reference: Minecraft camera basis, 70 deg vertical FOV, 16:9 capture (2560x1440).
+# The old south-west aerial (8528.5, 213.0, 6124.5, -43.0, 22.0) fails these bounds
+# (matrix only 24.1% of frame width, 3.0-4.0 px per lamp row, 8 lamp centres occluded).
+F_HERO_MATRIX = (8566, 182, 6160, 8622, 182, 6178)
+F_HERO_VFOV_DEG = 70.0
+F_HERO_ASPECT = 16.0 / 9.0
+F_HERO_MIN_WIDTH_FRACTION = 0.70
+F_HERO_MIN_HEIGHT_FRACTION = 0.20
+F_HERO_MAX_ABS_NDC = 0.95
 
 
 def build_foundry() -> dict:
@@ -800,6 +812,15 @@ def build_foundry() -> dict:
         "require_summon_nbt": False,
         "summon_count": 0,
         "mob_count": 0,
+        "hero_framing": {
+            "shot": "foundry-hero",
+            "matrix": F_HERO_MATRIX,
+            "vfov_deg": F_HERO_VFOV_DEG,
+            "aspect": F_HERO_ASPECT,
+            "min_width_fraction": F_HERO_MIN_WIDTH_FRACTION,
+            "min_height_fraction": F_HERO_MIN_HEIGHT_FRACTION,
+            "max_abs_ndc": F_HERO_MAX_ABS_NDC,
+        },
     }
     return spec
 
@@ -830,6 +851,125 @@ def _parse_pose(value, where: str, errors: list[str]) -> tuple[float, float, flo
     return x, y, z, yaw, pitch
 
 
+def _project_to_ndc(pose, point, vfov_deg: float, aspect: float):
+    """Project a world point through the Minecraft camera basis to NDC (y up), or None if behind."""
+    px, py, pz, yaw, pitch = pose
+    y = math.radians(yaw)
+    p = math.radians(pitch)
+    fwd = (-math.sin(y) * math.cos(p), -math.sin(p), math.cos(y) * math.cos(p))
+    right = (-math.cos(y), 0.0, -math.sin(y))
+    up = (
+        right[1] * fwd[2] - right[2] * fwd[1],
+        right[2] * fwd[0] - right[0] * fwd[2],
+        right[0] * fwd[1] - right[1] * fwd[0],
+    )
+    vx, vy, vz = point[0] - px, point[1] - (py + 1.62), point[2] - pz
+    depth = vx * fwd[0] + vy * fwd[1] + vz * fwd[2]
+    if depth <= 0.01:
+        return None
+    sx = vx * right[0] + vy * right[1] + vz * right[2]
+    sy = vx * up[0] + vy * up[1] + vz * up[2]
+    th = math.tan(math.radians(vfov_deg) / 2.0)
+    tw = th * aspect
+    return sx / depth / tw, sy / depth / th, depth
+
+
+def _check_hero_framing(pose, motion, occupied, framing: dict, where: str):
+    """Validate the hero framing offline: whole matrix in frame, large enough, unobstructed.
+
+    Returns (errors, metrics).  No Minecraft process is involved: the occupancy grid is the
+    one implied by the validated build commands.
+    """
+    errors: list[str] = []
+    if any(abs(float(v)) > 0.0 for v in (motion or {}).values()):
+        errors.append(f"{where}: hero-framing gate requires a static pose (motion is non-zero)")
+    x0, ty, z0, x1, _ty1, z1 = framing["matrix"]
+    vfov = framing["vfov_deg"]
+    aspect = framing["aspect"]
+    corners = [(x0, ty, z0), (x1 + 1, ty, z0), (x1 + 1, ty, z1 + 1), (x0, ty, z1 + 1)]
+    projected = [_project_to_ndc(pose, corner, vfov, aspect) for corner in corners]
+    if any(p is None for p in projected):
+        errors.append(f"{where}: a corner of the hero lamp matrix is behind the camera")
+        return errors, {}
+    nxs = [p[0] for p in projected]
+    nys = [p[1] for p in projected]
+    width_fraction = (max(nxs) - min(nxs)) / 2.0
+    height_fraction = (max(nys) - min(nys)) / 2.0
+    max_abs_ndc = max(max(abs(v) for v in nxs), max(abs(v) for v in nys))
+    if max_abs_ndc > framing["max_abs_ndc"]:
+        errors.append(
+            f"{where}: hero lamp matrix leaves the frame (max |NDC| {max_abs_ndc:.3f} > "
+            f"{framing['max_abs_ndc']:.2f} at {vfov:g} deg vfov, aspect {aspect:.3f})"
+        )
+    if width_fraction < framing["min_width_fraction"]:
+        errors.append(
+            f"{where}: hero lamp matrix spans only {width_fraction:.3f} of the frame width "
+            f"(< {framing['min_width_fraction']:.2f})"
+        )
+    if height_fraction < framing["min_height_fraction"]:
+        errors.append(
+            f"{where}: hero lamp matrix spans only {height_fraction:.3f} of the frame height "
+            f"(< {framing['min_height_fraction']:.2f})"
+        )
+
+    px, py, pz, _yaw, _pitch = pose
+    eye = (px, py + 1.62, pz)
+    missing = 0
+    blocked = 0
+    visible = 0
+    first_blocked = None
+    for row in range(10):
+        for col in range(57):
+            lx, lz = x0 + col, z0 + 2 * row
+            lamp_cell = (lx, ty - 1, lz)
+            if lamp_cell not in occupied:
+                missing += 1
+                continue
+            target = (lx + 0.5, ty - 0.01, lz + 0.5)
+            dx, dy, dz = target[0] - eye[0], target[1] - eye[1], target[2] - eye[2]
+            distance = math.sqrt(dx * dx + dy * dy + dz * dz)
+            steps = max(1, int(distance / 0.1))
+            blocked_here = False
+            for s in range(1, steps + 1):
+                f = s / (steps + 1.0)
+                cell = (
+                    math.floor(eye[0] + dx * f),
+                    math.floor(eye[1] + dy * f),
+                    math.floor(eye[2] + dz * f),
+                )
+                if cell == lamp_cell:
+                    continue
+                if cell in occupied:
+                    blocked_here = True
+                    if first_blocked is None:
+                        first_blocked = (cell, lx, lz)
+                    break
+            if blocked_here:
+                blocked += 1
+            else:
+                visible += 1
+    if missing:
+        errors.append(f"{where}: hero matrix is missing {missing} of 570 lamp cells")
+    if blocked:
+        cell, lx, lz = first_blocked
+        errors.append(
+            f"{where}: {blocked} of 570 lamp top centres are occluded from the eye "
+            f"(first blocking cell {cell} on the ray to lamp column (x={lx}, z={lz}))"
+        )
+    metrics = {
+        "shot": framing["shot"],
+        "width_fraction": round(width_fraction, 4),
+        "height_fraction": round(height_fraction, 4),
+        "max_abs_ndc": round(max_abs_ndc, 4),
+        "visible_lamp_centres": visible,
+        "lamp_centres": 570,
+        "blocked_lamp_centres": blocked,
+        "missing_lamp_cells": missing,
+        "depth_range": (round(min(p[2] for p in projected), 2), round(max(p[2] for p in projected), 2)),
+    }
+    return errors, metrics
+
+
 def validate_scene(spec: dict, jar_blocks: set[str] | None, jar_entities: set[str] | None,
                    jar_state_texts: dict[str, str] | None) -> tuple[list[str], dict]:
     """Validate schema, commands, geometry, poses and entity placement."""
@@ -856,6 +996,8 @@ def validate_scene(spec: dict, jar_blocks: set[str] | None, jar_entities: set[st
     ids: list[str] = []
     cam_columns: list[tuple[float, float]] = []
     cam_points: list[tuple[float, float, float]] = []
+    poses_by_id: dict[str, tuple[float, float, float, float, float]] = {}
+    motions_by_id: dict[str, dict[str, float]] = {}
     first_summon_at: int | None = None
     last_kill_at: int | None = None
 
@@ -915,6 +1057,9 @@ def validate_scene(spec: dict, jar_blocks: set[str] | None, jar_entities: set[st
             errors.append(f"{where}: motionDuringCapture without motion")
         if pose is not None:
             px, py, pz, yaw, pitch = pose
+            if isinstance(rid, str):
+                poses_by_id[rid] = pose
+                motions_by_id[rid] = md
 
             def check_camera(fx: float, fy: float, fz: float, tag: str) -> None:
                 if not (cx0 <= fx <= cx1 and cy0 <= fy + 1.62 <= cy1 and cz0 <= fz <= cz1):
@@ -1075,6 +1220,21 @@ def validate_scene(spec: dict, jar_blocks: set[str] | None, jar_entities: set[st
                          and cz0 <= bbox[2] and bbox[5] <= cz1):
         errors.append(f"{name}: placed-block bbox {bbox} leaves the cleared box {clear}")
 
+    # Offline hero-framing gate (Foundry only): the 570-lamp matrix must be whole,
+    # large and unobstructed in the declared reference frame.
+    hero_metrics = None
+    framing = spec.get("hero_framing")
+    if framing is not None:
+        hero_id = framing["shot"]
+        hero_pose = poses_by_id.get(hero_id)
+        if hero_pose is None:
+            errors.append(f"{name}: hero-framing shot '{hero_id}' is missing or has no valid pose")
+        else:
+            hero_errors, hero_metrics = _check_hero_framing(
+                hero_pose, motions_by_id.get(hero_id), occupied, framing, f"{name} {hero_id}"
+            )
+            errors += hero_errors
+
     # Entity accounting.
     entity_counts = Counter(s[0] for s in summons)
     mob_count = sum(v for k, v in entity_counts.items() if k != "armor_stand")
@@ -1158,6 +1318,7 @@ def validate_scene(spec: dict, jar_blocks: set[str] | None, jar_entities: set[st
         "distinct_blocks": len(blocks_used),
         "blocks": sorted(blocks_used),
         "shots": ids,
+        "hero_framing": hero_metrics,
     }
     return errors, metrics
 
@@ -1257,6 +1418,14 @@ def main(argv: list[str] | None = None) -> int:
             f"  summons={metrics['summons']} mobs={metrics['mobs']} entities={metrics['entity_counts']}"
         )
         print(f"  shots={metrics['shots']}")
+        hf = metrics.get("hero_framing")
+        if hf:
+            print(
+                f"  heroFraming={hf['shot']} matrixWidthFraction={hf['width_fraction']} "
+                f"matrixHeightFraction={hf['height_fraction']} maxAbsNDC={hf['max_abs_ndc']} "
+                f"visibleLampCentres={hf['visible_lamp_centres']}/{hf['lamp_centres']} "
+                f"depthRange={hf['depth_range']}"
+            )
 
     if all_errors:
         print(f"\nVALIDATION FAILED ({len(all_errors)} error(s)):", file=sys.stderr)
