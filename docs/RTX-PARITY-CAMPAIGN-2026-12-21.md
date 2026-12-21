@@ -1017,3 +1017,24 @@ exit; the file has been re-aligned after this launch.
   **63.2 fps**, masks **1.0000/1.0000**, capture yes; steady FG at t≈31.4 s:
   rendered1265/presented2246, uplift **1.78×**, prepareOk1265/1265, guard released, HUD
   failures0; vanilla startup atlas sprites1332 flags0 size2048.
+
+## Round 38 addendum — sequence probe clean; wait for exiting slot javaw
+
+- `q-seq` fresh reset, final jar `58698790…`, rebuilt slots, **Cavern then Vista**: both jobs
+  passed warnings[]; Cavern hero95.8/95.9 MAE0.93, tunnel77.0/77.0 MAE1.18, pan76.8/76.9
+  MAE3.41; Vista avenue178.2/178.3 MAE3.12, rings184.3/184.4 MAE0.58, moving pan
+  190.7/190.9 MAE8.64, **wing159.8/159.8 MAE0.86**. Purple Vista wing in q-settle5 is
+  intermittent, not deterministic from preceding Cavern.
+- Hardened `New-InstanceCopy` (`f34eb0f`): after closing p2 launcher wrapper it waits up
+  to8 s for previous slot javaw to exit before deleting/copying slot dir (force-stops only
+  exact harness-owned slot process at deadline), preventing half-updated save/texture
+  state. Script syntax parsed. Parallel remains diagnostic/quality-only, not claimed fully
+  clean pending repeated full passes; serial matrix unaffected. Evidence `q-seq-*` JSONLs/
+  summary/doc/parity.
+- **Round-38 live hand-back:** world reset from template (hash OK), `resourcePacks:[]`, clouds
+  true/128, configs aligned. Tracked live client **PID 17084** (owned48) is in-world at
+  live-forest max-quality all-on on DLL `02877688…` with jar `58698790…`: launch row
+  **55.5 fps**, masks raw/resolved **0.9990/0.9540**, capture yes; steady FG at t≈31.4 s:
+  rendered1202/presented2112, uplift **1.76×**, prepareOk1202/1202, guard released, HUD
+  failures0; vanilla startup atlas sprites1332 flags0 size2048. No Java/native change this
+  round; bench.ps1 parallel path only, gates from round36 remain valid.
