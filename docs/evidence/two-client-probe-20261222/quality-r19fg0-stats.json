@@ -1,0 +1,408 @@
+[
+  {
+    "scene": "atrium",
+    "id": "atrium-hero-colonnade",
+    "i1_luma": 118.58,
+    "i2_luma": 117.79,
+    "i1_p99": 233.4,
+    "i2_p99": 233.5,
+    "mae": 6.57,
+    "p99diff": 90.0,
+    "size": [
+      360,
+      640
+    ]
+  },
+  {
+    "scene": "atrium",
+    "id": "atrium-reflection-closeup",
+    "i1_luma": 114.18,
+    "i2_luma": 112.31,
+    "i1_p99": 233.8,
+    "i2_p99": 233.6,
+    "mae": 14.53,
+    "p99diff": 131.0,
+    "size": [
+      360,
+      640
+    ]
+  },
+  {
+    "scene": "atrium",
+    "id": "atrium-pan-flythrough",
+    "i1_luma": 105.95,
+    "i2_luma": 105.26,
+    "i1_p99": 231.3,
+    "i2_p99": 230.8,
+    "mae": 11.48,
+    "p99diff": 95.0,
+    "size": [
+      360,
+      640
+    ]
+  },
+  {
+    "scene": "atrium",
+    "id": "atrium-glass-vault",
+    "i1_luma": 104.19,
+    "i2_luma": 102.0,
+    "i1_p99": 194.3,
+    "i2_p99": 193.7,
+    "mae": 7.37,
+    "p99diff": 89.0,
+    "size": [
+      360,
+      640
+    ]
+  },
+  {
+    "scene": "atrium",
+    "id": "atrium-ember-apse",
+    "i1_luma": 131.5,
+    "i2_luma": 125.52,
+    "i1_p99": 234.3,
+    "i2_p99": 233.9,
+    "mae": 14.16,
+    "p99diff": 118.0,
+    "size": [
+      360,
+      640
+    ]
+  },
+  {
+    "scene": "forge",
+    "id": "forge-hero-lava",
+    "i1_luma": 54.47,
+    "i2_luma": 56.79,
+    "i1_p99": 150.1,
+    "i2_p99": 155.4,
+    "mae": 4.51,
+    "p99diff": 97.0,
+    "size": [
+      360,
+      640
+    ]
+  },
+  {
+    "scene": "forge",
+    "id": "forge-pool-closeup",
+    "i1_luma": 62.16,
+    "i2_luma": 66.56,
+    "i1_p99": 153.6,
+    "i2_p99": 154.6,
+    "mae": 6.67,
+    "p99diff": 94.0,
+    "size": [
+      360,
+      640
+    ]
+  },
+  {
+    "scene": "forge",
+    "id": "forge-pan-smelters",
+    "i1_luma": 62.15,
+    "i2_luma": 61.79,
+    "i1_p99": 151.8,
+    "i2_p99": 152.0,
+    "mae": 8.26,
+    "p99diff": 89.0,
+    "size": [
+      360,
+      640
+    ]
+  },
+  {
+    "scene": "forge",
+    "id": "forge-crane-soulrise",
+    "i1_luma": 62.49,
+    "i2_luma": 61.62,
+    "i1_p99": 152.6,
+    "i2_p99": 152.3,
+    "mae": 15.91,
+    "p99diff": 97.0,
+    "size": [
+      360,
+      640
+    ]
+  },
+  {
+    "scene": "forge",
+    "id": "forge-soul-anvil-closeup",
+    "i1_luma": 73.57,
+    "i2_luma": 73.93,
+    "i1_p99": 154.6,
+    "i2_p99": 169.5,
+    "mae": 11.81,
+    "p99diff": 121.0,
+    "size": [
+      360,
+      640
+    ]
+  },
+  {
+    "scene": "horde",
+    "id": "crimson-hero",
+    "i1_luma": 137.27,
+    "i2_luma": 137.17,
+    "i1_p99": 205.9,
+    "i2_p99": 205.9,
+    "mae": 0.62,
+    "p99diff": 6.0,
+    "size": [
+      360,
+      640
+    ]
+  },
+  {
+    "scene": "horde",
+    "id": "crimson-herd-pan",
+    "i1_luma": 89.56,
+    "i2_luma": 89.66,
+    "i1_p99": 205.9,
+    "i2_p99": 205.9,
+    "mae": 9.01,
+    "p99diff": 68.0,
+    "size": [
+      360,
+      640
+    ]
+  },
+  {
+    "scene": "horde",
+    "id": "crimson-crowd-sweep",
+    "i1_luma": 107.64,
+    "i2_luma": 108.54,
+    "i1_p99": 205.9,
+    "i2_p99": 205.9,
+    "mae": 13.97,
+    "p99diff": 112.0,
+    "size": [
+      360,
+      640
+    ]
+  },
+  {
+    "scene": "horde",
+    "id": "crimson-balcony-dolly",
+    "i1_luma": 124.3,
+    "i2_luma": 31.69,
+    "i1_p99": 191.9,
+    "i2_p99": 190.9,
+    "mae": 98.94,
+    "p99diff": 237.0,
+    "size": [
+      360,
+      640
+    ]
+  },
+  {
+    "scene": "horde",
+    "id": "crimson-lava-night",
+    "i1_luma": 58.92,
+    "i2_luma": 59.49,
+    "i1_p99": 171.3,
+    "i2_p99": 171.1,
+    "mae": 16.25,
+    "p99diff": 106.0,
+    "size": [
+      360,
+      640
+    ]
+  },
+  {
+    "scene": "foundry",
+    "id": "foundry-hero",
+    "i1_luma": 137.88,
+    "i2_luma": 137.46,
+    "i1_p99": 205.9,
+    "i2_p99": 204.9,
+    "mae": 1.46,
+    "p99diff": 21.0,
+    "size": [
+      360,
+      640
+    ]
+  },
+  {
+    "scene": "foundry",
+    "id": "foundry-lamp-flyover",
+    "i1_luma": 103.37,
+    "i2_luma": 110.03,
+    "i1_p99": 204.0,
+    "i2_p99": 229.2,
+    "mae": 29.15,
+    "p99diff": 216.0,
+    "size": [
+      360,
+      640
+    ]
+  },
+  {
+    "scene": "foundry",
+    "id": "foundry-be-pan",
+    "i1_luma": 125.45,
+    "i2_luma": 124.6,
+    "i1_p99": 205.9,
+    "i2_p99": 205.9,
+    "mae": 6.74,
+    "p99diff": 92.0,
+    "size": [
+      360,
+      640
+    ]
+  },
+  {
+    "scene": "foundry",
+    "id": "foundry-coolant-pan",
+    "i1_luma": 142.86,
+    "i2_luma": 142.66,
+    "i1_p99": 206.6,
+    "i2_p99": 206.6,
+    "mae": 6.82,
+    "p99diff": 66.0,
+    "size": [
+      360,
+      640
+    ]
+  },
+  {
+    "scene": "foundry",
+    "id": "foundry-night-glow",
+    "i1_luma": 79.18,
+    "i2_luma": 80.91,
+    "i1_p99": 177.1,
+    "i2_p99": 181.4,
+    "mae": 8.12,
+    "p99diff": 157.0,
+    "size": [
+      360,
+      640
+    ]
+  },
+  {
+    "scene": "cavern",
+    "id": "cavern-hero-bridge",
+    "i1_luma": 94.92,
+    "i2_luma": 95.68,
+    "i1_p99": 185.6,
+    "i2_p99": 185.5,
+    "mae": 2.57,
+    "p99diff": 55.0,
+    "size": [
+      360,
+      640
+    ]
+  },
+  {
+    "scene": "cavern",
+    "id": "cavern-reflection-low",
+    "i1_luma": 83.79,
+    "i2_luma": 85.99,
+    "i1_p99": 184.8,
+    "i2_p99": 189.4,
+    "mae": 14.58,
+    "p99diff": 152.0,
+    "size": [
+      360,
+      640
+    ]
+  },
+  {
+    "scene": "cavern",
+    "id": "cavern-tunnel-exposure",
+    "i1_luma": 76.93,
+    "i2_luma": 76.19,
+    "i1_p99": 162.9,
+    "i2_p99": 184.2,
+    "mae": 11.32,
+    "p99diff": 129.0,
+    "size": [
+      360,
+      640
+    ]
+  },
+  {
+    "scene": "cavern",
+    "id": "cavern-prism-glide",
+    "i1_luma": 93.13,
+    "i2_luma": 93.9,
+    "i1_p99": 185.7,
+    "i2_p99": 186.1,
+    "mae": 3.77,
+    "p99diff": 53.0,
+    "size": [
+      360,
+      640
+    ]
+  },
+  {
+    "scene": "cavern",
+    "id": "cavern-pan-moving-capture",
+    "i1_luma": 80.74,
+    "i2_luma": 140.53,
+    "i1_p99": 186.1,
+    "i2_p99": 194.2,
+    "mae": 73.61,
+    "p99diff": 169.0,
+    "size": [
+      360,
+      640
+    ]
+  },
+  {
+    "scene": "vista",
+    "id": "vista-avenue-glide",
+    "i1_luma": 177.76,
+    "i2_luma": 177.91,
+    "i1_p99": 229.8,
+    "i2_p99": 229.8,
+    "mae": 2.05,
+    "p99diff": 30.0,
+    "size": [
+      360,
+      640
+    ]
+  },
+  {
+    "scene": "vista",
+    "id": "vista-colossal-rings-static",
+    "i1_luma": 182.77,
+    "i2_luma": 183.16,
+    "i1_p99": 206.6,
+    "i2_p99": 206.6,
+    "mae": 0.85,
+    "p99diff": 5.0,
+    "size": [
+      360,
+      640
+    ]
+  },
+  {
+    "scene": "vista",
+    "id": "vista-moving-pan-fg",
+    "i1_luma": 109.28,
+    "i2_luma": 196.39,
+    "i1_p99": 187.0,
+    "i2_p99": 206.6,
+    "mae": 98.26,
+    "p99diff": 188.0,
+    "size": [
+      360,
+      640
+    ]
+  },
+  {
+    "scene": "vista",
+    "id": "vista-wing-waterfall",
+    "i1_luma": 158.49,
+    "i2_luma": 136.45,
+    "i1_p99": 186.8,
+    "i2_p99": 184.0,
+    "mae": 15.3,
+    "p99diff": 168.0,
+    "size": [
+      360,
+      640
+    ]
+  }
+]

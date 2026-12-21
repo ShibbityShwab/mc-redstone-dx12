@@ -484,6 +484,23 @@ exit; the file has been re-aligned after this launch.
   owned48) remains running in-world on all-on config (render_scale100/FG1/NRC1/path_trace1/
   rtx_sky1 verified), `resourcePacks:[]`, clouds true/128 — no relaunch or config drift.
 
+## Round 19 addendum (goal round 18 continuation)
+
+- **Two-client parallel capture probe on current deterministic harness → defect persists,
+  not FG-specific.** FG-on focused Forge/Vista: Forge clean/consistent; Vista moving-pan-fg
+  corrupt in both slots (i1 luma43.1 blurred red/purple + tiny icon; i2 luma197.7 sky/roof
+  wrong frame; MAE153.4) despite capture.ok/warnings[]. FG-off focused Vista appeared clean
+  once (4/4 slots, MAE0.69–4.03), but **full six-scene FG-off suite**: 58 rows all
+  capture.ok/warnings[] at640×360 yet ≥3 visually confirmed corrupt pairs — Horde
+  crimson-balcony-dolly i2 luma31.69 vs i1 124.30 MAE98.94 garbled geometry/hotbar; Vista
+  moving-pan i1 luma109.28 vs i2 196.39 MAE98.26 blurred blocks/tiny icon/hotbar; Cavern pan
+  i2 luma140.53 vs i1 80.74 MAE73.61 stretched icon/orange frame; Foundry lamp-flyover
+  MAE29.15 etc suspect. Corruption is not removed by deterministic deploy/cloud pin nor
+  disabling FG; capture/present concurrency path needs inspection. `showcase-quality.json`
+  unchanged diagnostic-only; serial matrix remains trusted. Evidence
+  `docs/evidence/two-client-probe-20261222/`, doc `docs/TWO-CLIENT-PARALLEL-PROBE-20261222.md`.
+  GPU runs/docs only; no code/default change.
+
 ## Round 16 addendum (goal round 15 continuation)
 
 - **Full 29-shot relocated calibrated-pack showcase completed → viable owner-review

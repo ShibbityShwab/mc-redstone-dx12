@@ -1,0 +1,27 @@
+{
+  "schema": "redstone.two-client-probe/1",
+  "date": "2026-12-22",
+  "harness": "deterministic deploy/cloud-pinned current build 5ae536f",
+  "fgon_probe": {
+    "tags": ["showcase-quality-r19-forge", "showcase-quality-r19-vista"],
+    "forge": "all5 slot-consistent, MAE0.71-9.30",
+    "vista": "moving-pan-fg corrupt both slots: i1 luma43.1 p9996.2 blurred red/purple texture + tiny icon; i2 luma197.7 p99206.6 sky/roof wrong frame; MAE153.38; other3 Vista shots MAE0.86-5.19"
+  },
+  "fg_off_focused_vista": {
+    "tag": "showcase-quality-r19nofg-vista",
+    "result": "this focused pass appeared clean: 4/4 both slots, MAE0.69-4.03"
+  },
+  "fg_off_full_six_scene": {
+    "tags": "showcase-quality-r19fg0-*",
+    "rows": 58,
+    "captures_ok": true,
+    "warnings": [],
+    "visually_confirmed_corrupt_pairs": [
+      "horde crimson-balcony-dolly i2: luma31.69 vs i1 124.30, MAE98.94, garbled fragmented geometry/hotbar visible",
+      "vista moving-pan-fg i1: luma109.28 vs i2 196.39, MAE98.26, blurred grey/orange blocks/tiny icon/hotbar",
+      "cavern pan-moving-capture i2: luma140.53 vs i1 80.74, MAE73.61, stretched icon/missing-texture-like orange frame"
+    ],
+    "other_large_slot_diffs": "foundry lamp-flyover MAE29.15 (luma103.37 vs110.03,p99diff216), vista wing-waterfall MAE15.30, atrium reflection/apse MAE14.53/14.16, forge crane15.91, cavern reflection14.58; motion timing possible, visual suspect",
+    "conclusion": "two-client parallel capture corruption persists with FG off and on current deterministic harness; all rows capture.ok/warnings empty. Not FG-specific. Serial matrix remains trusted."
+  }
+}
