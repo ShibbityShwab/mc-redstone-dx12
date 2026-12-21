@@ -600,5 +600,63 @@
     },
     "scope": "Removes all block-entity flat AABB proxies from path-trace TLAS; keeps entity/particle/held proxies. Eliminates banner blackness; trade-off: block-entity proxy GI/reflection/shadow contribution (chests/signs etc) no longer present. Clean4 vs clean2 static heroes mostly low MAE (Atrium0.47-0.89, Foundry hero1.07, Horde0.85, Cavern0.46-0.94, Vista0.62/0.84) with moving/timing higher.",
     "tests": "Java build SUCCESSFUL, 197 tests including blockEntityProxiesAreOptInToAvoidBannerSelfShadowing"
+  },
+  "pr110fix_pack_on_fix_jar": {
+    "pack": "RedstonePBR-1.1.0-em1_32-relocated-noenv-v3.zip",
+    "jar": "proxy-fix 9f97ad9072f150a3",
+    "control": "clean4-20261223 proxy-fix no-pack ",
+    "shots": 29,
+    "captures_ok": true,
+    "warnings": 1,
+    "warning_detail": "Horde crimson-herd-pan: settle timeout (TLAS never stopped growing), capture ok; other 28 warnings empty",
+    "mae_mean": 4.84,
+    "mae_min": 0.636,
+    "mae_max": 21.214,
+    "per_scene_mae": {
+      "atrium": [
+        1.15,
+        0.68,
+        8.57,
+        1.31,
+        2.08
+      ],
+      "forge": [
+        1.46,
+        3.27,
+        9.61,
+        2.74,
+        2.04
+      ],
+      "horde": [
+        0.64,
+        9.84,
+        15.17,
+        3.85,
+        6.65
+      ],
+      "foundry": [
+        0.94,
+        1.06,
+        1.51,
+        6.87,
+        1.76
+      ],
+      "cavern": [
+        1.02,
+        1.23,
+        0.71,
+        7.89,
+        21.21
+      ],
+      "vista": [
+        7.38,
+        1.03,
+        17.91,
+        0.77
+      ]
+    },
+    "luma_control": 109.75,
+    "luma_pack": 109.75,
+    "notes": "No black banners; Foundry/Vista banners colored; Foundry be-pan1.51/hero0.94; Horde hero0.64. One transient settle timeout in moving Horde herd-pan prevents claiming warnings[] clean on this run; previous pr110v3 run had warnings[] with old jar. Likely TLAS particle/mob streaming settle; not a visual failure."
   }
 }

@@ -893,3 +893,26 @@ exit; the file has been re-aligned after this launch.
   **62.6 fps**, masks raw/resolved **1.0000/0.9920**, capture yes; steady FG at t≈32.1 s:
   rendered1308/presented2340, uplift **1.79×**, prepareOk1308/1308, guard released, HUD
   failures0; vanilla startup atlas sprites1332 flags0 size2048.
+
+## Round 33 addendum — canonical pack on proxy-fix jar: clean visuals, one transient settle warning
+
+- Canonical `RedstonePBR-1.1.0-em1_32-relocated-noenv-v3.zip` on fixed jar `9f97ad90…`
+  (block-entity proxies default off), fresh-reset clean-world full29 vs `clean4` no-pack:
+  all29 captures OK, **28/29 warnings empty**; one **`settle timeout (TLAS never stopped
+  growing)`** on moving Horde `crimson-herd-pan` (capture ok). No black banners; Foundry/Vista
+  banners colored; proxies log `entities=0 blockEntities=0 heldItems=0 particles=64 boxes=64`.
+- MAE mean**4.84** / min0.64 / max21.21 vs clean4: Atrium1.15/0.68/8.57/1.31/2.08; Forge
+  1.46/3.27/9.61/2.74/2.04; Horde0.64/9.84/15.17/3.85/6.65; Foundry0.94/1.06/1.51/6.87/1.76;
+  Cavern1.02/1.23/0.71/7.89/21.21; Vista7.38/1.03/17.91/0.77. Mean luma109.75→109.75,
+  p99220.52→220.56, all≥245 .0082→.0060% (max shot.0994%), dark<8 .3034→.3905% (max3.0748%).
+  One-pass fps Atrium44.5/Forge44.4/Horde52.6/Foundry60.1/Cavern56.4/Vista57.9.
+- The moving-Horde TLAS settle warning means this pack run cannot be called warnings[]-clean
+  (earlier pr110v3 run was warnings[] with old jar); doesn't invalidate clean visuals or
+  no-pack `clean4` baseline candidate (29/29 warnings[]). Evidence `pr110fix-full-*.jsonl`
+  six, updated summary/doc/parity. No code/default change this round; GPU runs/docs only.
+- **Round-33 live hand-back:** test pack removed, factory world reset from template (hash OK),
+  `resourcePacks:[]`, clouds true/128, configs aligned. Tracked live client **PID 2264**
+  (owned48) is in-world at live-forest max-quality all-on on DLL `02877688…` with fixed jar
+  `9f97ad90…`: launch row **63.2 fps**, masks raw/resolved **0.9630/0.9510**, capture yes;
+  steady FG at t≈31.4 s: rendered1263/presented2236, uplift **1.77×**, prepareOk1263/1263,
+  guard released, HUD failures0; vanilla startup atlas sprites1332 flags0 size2048.
