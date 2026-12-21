@@ -1,0 +1,160 @@
+{
+  "schema": "redstone.full-primary-runtime-knobs/1",
+  "scenario": "Atrium full5 shots, relocated calibrated pack, all-on cloud-pinned; env DX12_PT_FULL_PRIMARY=1",
+  "mechanism": "preview mode=FULL_PRIMARY env=DX12_PT_FULL_PRIMARY=1 exposure=1.0 autoExposure=on autoKey=0.1 tonemap=aces denoise=1.0; Stage-C history active camera-continuous clamp0.25 weight0.65",
+  "shots": [
+    {
+      "index": 0,
+      "validate0": {
+        "luma_mean": 77.2,
+        "p99": 253.0,
+        "all_ge245_pct": 4.4,
+        "dark_lt8_pct": 26.5
+      },
+      "validate1": {
+        "luma_mean": 74.9,
+        "p99": 252.9,
+        "all_ge245_pct": 4.36,
+        "dark_lt8_pct": 33.29
+      },
+      "guided_control": {
+        "luma_mean": 122.6,
+        "p99": 234.1,
+        "all_ge245_pct": 0.02,
+        "dark_lt8_pct": 0.05
+      },
+      "val0_vs_val1_mae": 14.23,
+      "val0_vs_val1_p99diff": 172.0,
+      "val0_vs_val1_gt10_pct": 34.69,
+      "val0_vs_guided_mae": 69.06,
+      "fps0": 36.9,
+      "fps1": 37.2
+    },
+    {
+      "index": 1,
+      "validate0": {
+        "luma_mean": 65.3,
+        "p99": 242.3,
+        "all_ge245_pct": 0.24,
+        "dark_lt8_pct": 22.39
+      },
+      "validate1": {
+        "luma_mean": 64.4,
+        "p99": 243.6,
+        "all_ge245_pct": 0.44,
+        "dark_lt8_pct": 20.29
+      },
+      "guided_control": {
+        "luma_mean": 117.4,
+        "p99": 234.6,
+        "all_ge245_pct": 0.0,
+        "dark_lt8_pct": 0.3
+      },
+      "val0_vs_val1_mae": 7.66,
+      "val0_vs_val1_p99diff": 139.0,
+      "val0_vs_val1_gt10_pct": 16.93,
+      "val0_vs_guided_mae": 63.68,
+      "fps0": 28.6,
+      "fps1": 29.1
+    },
+    {
+      "index": 2,
+      "validate0": {
+        "luma_mean": 85.2,
+        "p99": 252.1,
+        "all_ge245_pct": 3.14,
+        "dark_lt8_pct": 29.37
+      },
+      "validate1": {
+        "luma_mean": 85.5,
+        "p99": 252.1,
+        "all_ge245_pct": 3.12,
+        "dark_lt8_pct": 30.92
+      },
+      "guided_control": {
+        "luma_mean": 113.4,
+        "p99": 233.6,
+        "all_ge245_pct": 0.03,
+        "dark_lt8_pct": 0.18
+      },
+      "val0_vs_val1_mae": 14.87,
+      "val0_vs_val1_p99diff": 193.0,
+      "val0_vs_val1_gt10_pct": 32.32,
+      "val0_vs_guided_mae": 64.56,
+      "fps0": 28.6,
+      "fps1": 29.2
+    },
+    {
+      "index": 3,
+      "validate0": {
+        "luma_mean": 90.2,
+        "p99": 236.2,
+        "all_ge245_pct": 0.0,
+        "dark_lt8_pct": 30.62
+      },
+      "validate1": {
+        "luma_mean": 87.3,
+        "p99": 237.0,
+        "all_ge245_pct": 0.02,
+        "dark_lt8_pct": 36.31
+      },
+      "guided_control": {
+        "luma_mean": 107.1,
+        "p99": 195.1,
+        "all_ge245_pct": 0.0,
+        "dark_lt8_pct": 0.09
+      },
+      "val0_vs_val1_mae": 12.55,
+      "val0_vs_val1_p99diff": 136.0,
+      "val0_vs_val1_gt10_pct": 34.76,
+      "val0_vs_guided_mae": 62.81,
+      "fps0": 30.4,
+      "fps1": 30.2
+    },
+    {
+      "index": 4,
+      "validate0": {
+        "luma_mean": 96.0,
+        "p99": 242.0,
+        "all_ge245_pct": 0.33,
+        "dark_lt8_pct": 29.58
+      },
+      "validate1": {
+        "luma_mean": 95.3,
+        "p99": 243.7,
+        "all_ge245_pct": 0.43,
+        "dark_lt8_pct": 31.27
+      },
+      "guided_control": {
+        "luma_mean": 137.0,
+        "p99": 234.6,
+        "all_ge245_pct": 0.14,
+        "dark_lt8_pct": 0.92
+      },
+      "val0_vs_val1_mae": 8.16,
+      "val0_vs_val1_p99diff": 115.0,
+      "val0_vs_val1_gt10_pct": 22.83,
+      "val0_vs_guided_mae": 60.73,
+      "fps0": 28.1,
+      "fps1": 27.9
+    }
+  ],
+  "hero_nopack_vs_relocatedpack": {
+    "nopack": {
+      "luma_mean": 73.3,
+      "p99": 253.2,
+      "all_ge245_pct": 4.5,
+      "dark_lt8_pct": 33.69
+    },
+    "relocatedpack": {
+      "luma_mean": 75.1,
+      "p99": 252.9,
+      "all_ge245_pct": 4.19,
+      "dark_lt8_pct": 31.27
+    },
+    "mae": 14.0,
+    "p99diff": 162.0,
+    "fps_nopack": 38.4,
+    "fps_pack": 37.9
+  }
+}

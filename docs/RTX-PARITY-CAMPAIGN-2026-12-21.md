@@ -442,6 +442,23 @@ exit; the file has been re-aligned after this launch.
   guard released, HUD failures0. Test packs removed, resourcePacks[], clouds true/128,
   configs aligned; vanilla startup atlas sprites1332 flags0 size2048.
 
+## Round 17 addendum (goal round 16 continuation)
+
+- **Full-primary runtime validation with relocated pack + history validity knob.**
+  `DX12_PT_FULL_PRIMARY=1` Atrium: hero no-pack vs relocated calibrated pack luma73.3→75.1,
+  p99253.2→252.9, all≥245 4.51→4.19%, dark<8 33.69→31.27%, pack changes pixels (MAE14.0) but
+  both remain severely blocky/ragged with large black holes and blown windows (visual review).
+  Full Atrium `DX12_PT_FULL_HISTORY_VALIDATE=0` vs1 (relocated pack): 5/5 captures OK,
+  warnings[], identical geometry202/421/325,756; mechanism Stage-C history active. Validate
+  knob confirmed active (per-shot MAE7.66–14.87, p99diff115–193, >10% channels17–35%), but
+  both arms remain ~60.7–69.1 MAE from guided control, dark<8 20–36% vs0.05–0.92%, up to4.4%
+  pixels fully saturated; validate1 slightly darker/higher dark fraction in3/5 shots, no
+  visual/perf win. Full-primary stays opt-in/non-candidate; dominant defects are primary
+  coverage/reconstruction holes + HDR clipping, not history tag. Clamp/weight/mismatch not
+  swept. Evidence `docs/evidence/full-primary-runtime-knobs-20261221/`, doc
+  `docs/FULL-PRIMARY-RUNTIME-KNOBS-20261221.md`. Test pack removed/options restored; no code
+  or default change.
+
 ## Round 16 addendum (goal round 15 continuation)
 
 - **Full 29-shot relocated calibrated-pack showcase completed → viable owner-review
