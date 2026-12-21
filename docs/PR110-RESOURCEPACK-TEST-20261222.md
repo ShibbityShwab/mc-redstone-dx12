@@ -324,3 +324,18 @@ updated summary.
 (moving 4.6–16.1 timing). The Horde herd-pan settle warning did not reproduce and is
 transient rather than a stable pack defect. Evidence `pr110fix-horde-retry.jsonl`, updated
 summary.
+
+### 14. Final hardened main — canonical pack full29 clean warnings[] (round 43)
+
+Re-ran canonical `RedstonePBR-1.1.0-em1_32-relocated-noenv-v3.zip` on final hardened main
+(jar `58698790…`, fresh reset FrozenAB2, full showcase): **all 29 captures OK, all 29
+warnings[]** (no Horde settle warning this run); proxies log `entities=0 blockEntities=0
+heldItems=0 particles=64 boxes=64`. Pair vs `clean4` no-pack control: MAE mean **5.17** /
+min 0.59 / max 22.40 (moving Vista pan timing); per scene Atrium1.13/0.59/6.05/1.37/2.21;
+Forge1.19/2.88/5.13/9.77/1.71; Horde0.69/11.78/13.60/5.42/3.31; Foundry1.11/2.37/9.84/
+4.33/7.74; Cavern0.87/1.05/0.73/9.44/14.71; Vista7.07/0.68/22.40/0.78. Static heroes
+≤1.19 except Vista avenue moving. Mean luma109.75→110.00; p99220.52→220.52; all≥245
+**0.0082→0.0082%** (mean matches control; pack max shot0.1274%); dark<8 .3034→.2847%.
+One-pass fps Atrium41.8/Forge43.7/Horde51.4/Foundry60.8/Cavern56.3/Vista62.4. Evidence
+`pr110final-full-*.jsonl` six, updated summary. This is the strongest canonical-pack
+evidence to date; still awaiting owner channel approval (brief section2).

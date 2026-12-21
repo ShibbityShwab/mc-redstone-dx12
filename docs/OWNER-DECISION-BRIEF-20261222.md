@@ -39,14 +39,17 @@ python eval/labpbr_pack_calibrate.py .eval/packs/RedstonePBR-1.1.0-pr.zip <out.z
   under `textures/labpbr/block/`, scales only block/LabPBR specular alpha to1/32 (zero/255
   sentinels preserved; particle `sga_s.png` untouched), and strips14 environment textures
   because the renderer currently renders pack `clouds.png` even with `renderClouds:false`.
-- Clean-world pack arm on proxy-fix jar: all29 captures OK, **28/29 warnings[]**; one
-  transient Horde moving-pan TLAS settle warning did not reproduce in focused Horde5 retry
-  (all5 warnings[], hero MAE0.91).
-- Visual/compare vs clean4 control: MAE mean4.84/min0.64/max21.21; Horde hero0.64, Foundry
-  hero0.94/be-pan1.51, Vista static1.03/0.77; mean luma109.75→109.75, all≥245
-  0.0082→0.0060% (max shot0.0994%), dark<8 .3034→.3905% (max3.0748%); banners colored, no
-  pack clouds/slabs/hills. One-pass fps Atrium44.5/Forge44.4/Horde52.6/Foundry60.1/
-  Cavern56.4/Vista57.9.
+- **Final hardened main full29 (`pr110final`, jar58698790): all29 captures OK, all29
+  warnings[]** — no Horde settle warning; vs clean4 control MAE mean5.17/min0.59/max22.40,
+  static heroes Atrium1.13/Forge1.19/Horde0.69/Foundry1.11/Cavern0.87/Vista0.68-0.78;
+  mean luma109.75→110.00, p99 unchanged220.52, all≥245 mean **0.0082→0.0082%**, dark<8
+  .3034→.2847%. Earlier `pr110fix` run had one transient Horde settle warning which did not
+  reproduce in focused Horde5 retry (all5 warnings[], hero MAE0.91).
+- Visual/compare final hardened main vs clean4 control: MAE mean5.17/min0.59/max22.40
+  (max is moving Vista pan); Horde hero0.69, Foundry hero1.11, Vista static0.68/0.78;
+  mean luma109.75→110.00, p99220.52→220.52, all≥245 mean0.0082→0.0082% (pack max shot
+  0.1274%), dark<8 .3034→.2847%; banners colored, no pack clouds/slabs/hills. One-pass fps
+  Atrium41.8/Forge43.7/Horde51.4/Foundry60.8/Cavern56.3/Vista62.4.
 - Full unmodified PR artifact is **not** clean/promotion-ready: renders pack clouds/horizon
   slabs and has1/32-alpha emission clipping issue; raw/full variants remain historical.
 - Open renderer work: respect cloud option so pack clouds need not be stripped; decode

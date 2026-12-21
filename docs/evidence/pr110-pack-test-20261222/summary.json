@@ -686,5 +686,78 @@
       4.63
     ],
     "result": "all5 warnings[]; Horde settle warning from full29 run did not reproduce in focused retry; transient."
+  },
+  "pr110final_clean_full_main": {
+    "pack": "RedstonePBR-1.1.0-em1_32-relocated-noenv-v3.zip",
+    "jar": "final main jar586987907251f7bf",
+    "control": "clean4-20261223 no-pack",
+    "season": "full showcase fresh reset FrozenAB2, canonical pack active, all4? all-on settings",
+    "shots": 29,
+    "captures_ok": true,
+    "warnings": 0,
+    "mae_mean": 5.17,
+    "mae_min": 0.589,
+    "mae_max": 22.397,
+    "per_scene_mae": {
+      "atrium": [
+        1.13,
+        0.59,
+        6.05,
+        1.37,
+        2.21
+      ],
+      "forge": [
+        1.19,
+        2.88,
+        5.13,
+        9.77,
+        1.71
+      ],
+      "horde": [
+        0.69,
+        11.78,
+        13.6,
+        5.42,
+        3.31
+      ],
+      "foundry": [
+        1.11,
+        2.37,
+        9.84,
+        4.33,
+        7.74
+      ],
+      "cavern": [
+        0.87,
+        1.05,
+        0.73,
+        9.44,
+        14.71
+      ],
+      "vista": [
+        7.07,
+        0.68,
+        22.4,
+        0.78
+      ]
+    },
+    "luma_control": 109.75,
+    "luma_pack": 110.0,
+    "luma_p99_control": 220.52,
+    "luma_p99_pack": 220.52,
+    "all_ge245_control_pct": 0.0082,
+    "all_ge245_pack_pct": 0.0082,
+    "all_ge245_pack_max": 0.1274,
+    "dark_lt8_control_pct": 0.3034,
+    "dark_lt8_pack_pct": 0.2847,
+    "fps_one_pass": {
+      "atrium": 41.8,
+      "forge": 43.7,
+      "horde": 51.4,
+      "foundry": 60.8,
+      "cavern": 56.3,
+      "vista": 62.4
+    },
+    "notes": "Full canonical pack arm on final hardened main:29/29 captures OK, all29 warnings empty (no Horde settle warning this run); banners colored/no pack clouds; proxies log entities0 blockEntities0 heldItems0 particles64 boxes64. Earlier pr110fix run had one transient Horde settle warning; q-settle7 confirms intermittent parallel settle only; serial pack arm this run clean."
   }
 }
