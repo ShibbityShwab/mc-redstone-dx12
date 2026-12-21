@@ -1,9 +1,11 @@
 # Two-client parallel capture fix — presented-frame settle window (2026-12-22)
 
-Status: **fixed in bench entrypoint; focused Vista and full six-scene two-client quality pass
-are valid.** The parallel quality lane is no longer blocked by blurred/icon/hotbar
-corruption, though it remains a quality-only lane (no fps claims) with moving-shot timing
-variation.
+Status: **blurred/icon/hotbar present-dump corruption fixed by the 45-frame settle; round37
+found a second, independent issue (stale p2 slot copy causing wrong block palette). Bench
+now rebuilds each slot copy fresh from the primary; a fresh full pass still had one
+intermittent Vista wing palette divergence and one transient Horde settle warning.**
+Parallel remains diagnostic/quality-only, not promoted as fully clean; see
+`docs/TWO-CLIENT-PARALLEL-PROBE-20261222.md` and the round37 correction below.
 
 ## Root cause
 
@@ -56,3 +58,29 @@ with `hud_native=0`, and warnings stayed empty.
 - Corruption was not reproduced after the delay in one full58-row pass + two focused Vista
   passes; maintain the diagnostic/quality-only gate, and re-check if capture path/present
   synchronization changes.
+
+## Round 37 correction — stale slot copy + residual palette divergence
+
+Re-inspecting all slot images (not only moving outliers) showed round36's full pass still
+contained **wrong block palettes in slot2** (Atrium purple/green ornaments instead of
+teal/gold columns; Vista wing purple floor instead of cyan). This was valid-shaped frames
+with wrong textures, not the earlier blurred/icon garbage. Root cause: an old existing
+`DX12-26.4-factory-p2` instance copy carried stale instance-side visual state; bench only
+refreshed mods/dll/save. A freshly created p2 rendered matching palettes.
+
+`scripts/bench.ps1` `New-InstanceCopy` now closes the harness-owned p2 launcher wrapper,
+removes the old slot directory (with retry), recreates it fresh from the primary, and
+mirrors the FrozenAB2 save with robocopy excluding the per-process `session.lock`. Paths
+remain the same generated slot; user save and primary instance are never modified.
+
+- Focused Vista with rebuilt slot (`q-freshp2b`): 8 rows warnings[]; wing **160.4/160.4
+  MAE0.86**, rings MAE0.77, avenue MAE5.30, moving pan MAE8.19.
+- Full fresh-rebuild pass (`q-settle5`, final jar): 58/58 captures OK; **57/58 warnings
+  empty** (one transient Horde i1 `crimson-lava-night` settle timeout). Mean slot MAE4.74;
+  Atrium hero120.84/120.75 MAE0.97, Forge hero54.28/54.20 MAE0.84, Horde hero140.17/140.23
+  MAE0.97, Foundry hero139.59/139.70 MAE0.84, Cavern hero95.97/95.82 MAE1.36, Vista rings
+  184.37/184.71 MAE0.83. Most earlier wrong-palette Atrium frames are fixed by fresh slots.
+- **Residual:** Vista wing in the full run still showed i2 purple palette (159.91 vs 136.30,
+  MAE16.38), while focused fresh Vista runs matched (160.4/160.4). This is not blurred/icon
+  present-dump corruption; likely animated/world-state timing in sequential full-suite runs,
+  not fully isolated. Parallel lane remains diagnostic-only and is not claimed fully clean.

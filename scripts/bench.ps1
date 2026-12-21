@@ -498,33 +498,46 @@ function Get-Slot([int]$n) {
 
 function New-InstanceCopy($slot) {
     $src = Join-Path $instRoot $primaryId
-    if (-not (Test-Path $slot.Dir)) {
-        Log ("creating instance copy {0}" -f $slot.Id)
-        $null = robocopy $src $slot.Dir /E /NFL /NDL /NJH /NJS /XD logs crash-reports screenshots saves
-        if ($LASTEXITCODE -ge 8) { Die "robocopy failed for $($slot.Id) (exit $LASTEXITCODE)" }
-        Set-KeyFile (Join-Path $slot.Dir 'instance.cfg') 'name' $slot.Id
-        Set-KeyFile (Join-Path $slot.Dir 'instance.cfg') 'JoinWorldOnLaunch' ''
-    } else {
-        # Refresh the payload but never touch the copy's config/save.
-        $null = robocopy (Join-Path $src '.minecraft\mods') (Join-Path $slot.Mc 'mods') /MIR /NFL /NDL /NJH /NJS
-        $null = robocopy (Join-Path $src '.minecraft\dx12mod') (Join-Path $slot.Mc 'dx12mod') /MIR /NFL /NDL /NJH /NJS
-        $null = robocopy (Join-Path $src 'instance.cfg') (Join-Path $slot.Dir 'instance.cfg') /NFL /NDL /NJH /NJS
-        Set-KeyFile (Join-Path $slot.Dir 'instance.cfg') 'name' $slot.Id
-        Set-KeyFile (Join-Path $slot.Dir 'instance.cfg') 'JoinWorldOnLaunch' ''
+    # Rebuild the slot from the primary every parallel run. Refreshing only mods/dll/save
+    # on an old copy left stale instance-side visual state: p2 rendered valid-looking
+    # frames with wrong block textures versus slot 1 (round 37). The harness-owned p2
+    # launcher console can hold its directory after javaw stops, so close that wrapper
+    # first, retry removal, then copy fresh.
+    if (Test-Path $slot.Dir) {
+        Log ("refreshing instance copy {0}" -f $slot.Id)
+        Get-Process prismlauncher -ErrorAction SilentlyContinue |
+            Where-Object { $_.MainWindowTitle -and $_.MainWindowTitle.Contains($slot.Id) } |
+            ForEach-Object {
+                $null = $_.CloseMainWindow()
+                if (-not $_.WaitForExit(5000)) {
+                    Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue
+                    $null = $_.WaitForExit(3000)
+                }
+            }
+        for ($try = 0; $try -lt 10 -and (Test-Path $slot.Dir); $try++) {
+            Remove-Item $slot.Dir -Recurse -Force -ErrorAction SilentlyContinue
+            if (Test-Path $slot.Dir) { Start-Sleep -Milliseconds 400 }
+        }
+        if (Test-Path $slot.Dir) { Die "could not replace stale slot copy $($slot.Dir)" }
     }
-    # Own copy of the test save. The user's "New World" is never read.
+    Log ("creating instance copy {0}" -f $slot.Id)
+    $null = robocopy $src $slot.Dir /E /NFL /NDL /NJH /NJS /XD logs crash-reports screenshots saves
+    if ($LASTEXITCODE -ge 8) { Die "robocopy failed for $($slot.Id) (exit $LASTEXITCODE)" }
+    Set-KeyFile (Join-Path $slot.Dir 'instance.cfg') 'name' $slot.Id
+    Set-KeyFile (Join-Path $slot.Dir 'instance.cfg') 'JoinWorldOnLaunch' ''
+    # Own copy of the test save. The user's "New World" is never read. Refresh it on
+    # every run: an older p2 copy otherwise kept a stale world/palette and rendered
+    # valid-looking but different blocks versus slot 1 in parallel quality passes.
     $srcSave = Join-Path (Join-Path $instRoot $primaryId) '.minecraft\saves\FrozenAB2'
     $dstSave = Join-Path $slot.Mc 'saves\FrozenAB2'
-    if (-not (Test-Path $dstSave)) {
-        New-Item -ItemType Directory -Force -Path (Split-Path $dstSave -Parent) | Out-Null
-        Log ("copying test save -> {0}" -f $dstSave)
-        Copy-Item $srcSave $dstSave -Recurse -Force
-    } else {
-        # session.lock must not be shared: it is per-copy by construction, but a
-        # stale lock from a killed client would block the next open.
-        $lock = Join-Path $dstSave 'session.lock'
-        if (Test-Path $lock) { Remove-Item $lock -Force -ErrorAction SilentlyContinue }
-    }
+    Log ("refreshing test save -> {0}" -f $dstSave)
+    # robocopy, not Copy-Item: the primary client may still be exiting and holding
+    # session.lock; mirror every other file and skip that per-process lock.
+    $null = robocopy $srcSave $dstSave /MIR /XF session.lock /NFL /NDL /NJH /NJS
+    if ($LASTEXITCODE -ge 8) { Die "robocopy test save failed for $($slot.Id) (exit $LASTEXITCODE)" }
+    # session.lock must be per-copy: a stale lock from a killed client would block open.
+    $lock = Join-Path $dstSave 'session.lock'
+    if (Test-Path $lock) { Remove-Item $lock -Force -ErrorAction SilentlyContinue }
     $lock1 = Join-Path $srcSave 'session.lock'
     if (Test-Path $lock1) { Remove-Item $lock1 -Force -ErrorAction SilentlyContinue }
     return $slot

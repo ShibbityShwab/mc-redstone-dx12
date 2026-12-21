@@ -1,10 +1,12 @@
 # Two-client parallel capture probe — still corrupt with FG on/off (2026-12-22)
 
-Status (updated round 36): **fixed by a 45-frame presented-frame settle window before
-parallel capture** (`docs/PARALLEL-CAPTURE-SETTLE-FIX-20261222.md`). Focused Vista and a
-full six-scene two-client quality pass (58 rows) are valid with warnings[]. The parallel
-lane remains quality-only (no fps claims) with moving-shot timing variation; serial matrix
-is still the trusted fps lane. Earlier sections below record the pre-fix defect evidence.
+Status (updated round 37): **45-frame presented-frame settle fixed blurred/icon garbage;
+stale p2 slot copies then caused wrong block palettes.** `scripts/bench.ps1` now rebuilds
+each slot fresh from the primary. Focused rebuilt-slot Vista matched all palettes; full
+fresh-rebuild `q-settle5` had 58/58 captures OK, 57/58 warnings empty, but one intermittent
+Vista wing palette divergence and one transient Horde settle warning remain. Parallel lane
+stays diagnostic/quality-only, not claimed fully clean; serial matrix is trusted fps lane.
+See `PARALLEL-CAPTURE-SETTLE-FIX-20261222.md` round37 correction and earlier evidence below.
 
 Evidence: `docs/evidence/two-client-probe-20261222/` (focused FG-on Forge/Vista JSONLs,
 full FG-off 12 JSONLs, five visually inspected corrupt PNGs, per-shot stats, summary).
@@ -75,3 +77,13 @@ that frame before starting capture. Java build **198 tests**; final jar `5869879
   rings184.2/184.4 MAE0.99, moving pan190.0/190.6 MAE5.69, wing159.8/159.7 MAE1.06.
 
 Evidence `q-settle-*` JSONLs/PNGs/stats under `docs/evidence/two-client-probe-20261222/`.
+
+## Round 37 correction — stale slot + residual
+
+Round36's "all58 valid" inspection missed wrong block palettes in slot2. An old p2 copy
+kept stale instance-side state; fresh rebuild from primary in `New-InstanceCopy` fixes it
+(`q-freshp2b` focused Vista: wing160.4/160.4 MAE0.86). Full fresh-rebuild `q-settle5`:
+58 captures OK, 57/58 warnings[], mean slot MAE4.74; Atrium/Forge/Horde/Foundry/Cavern
+heroes MAE0.84–1.36 and Vista rings0.83. Residual: Vista wing i2 purple palette in that
+full run (159.91/136.30 MAE16.38) despite matching when focused; likely animated/world-state
+timing, not fully isolated. Evidence `q-settle5-*`, `q-freshp2b-*`, updated summary.

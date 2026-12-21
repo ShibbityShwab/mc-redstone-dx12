@@ -86,6 +86,13 @@
       },
       "moving": "differences due frame timing (luma still close, e.g. Foundry flyover106.86/106.92 MAE25.12; Cavern pan77.09/77.76 MAE19.11; Vista pan190.67/189.23 MAE11.41); visually inspected worst pairs all valid scene frames",
       "visual": "all58 rows capture OK/warnings[], no blurred/icon/tiny-hotbar corruption; prior corrupt examples replaced by valid frames"
+    },
+    "correction_round37": {
+      "finding": "Round36 claim all58 valid was overstated: slot2 (p2) rendered valid-shaped frames but with wrong block palette/textures in Atrium/Vista (e.g. purple floor vs cyan wing, purple vs teal columns). Root cause: stale existing p2 instance copy had old instance-side state; bench only refreshed mods/dll/save.",
+      "bench_fix": "scripts/bench.ps1 New-InstanceCopy now closes harness-owned p2 launcher wrapper, removes and recreates slot copy from primary fresh every run; save mirrored fresh with robocopy excluding session.lock. Also earlier save refresh retained.",
+      "fresh_rebuild_focused_vista": "q-freshp2b: 8 rows OK/warnings[]; avenue178.3/178.0 MAE5.30, rings184.6/184.2 MAE0.77, pan191.3/190.9 MAE8.19, wing160.4/160.4 MAE0.86 (palette matches).",
+      "fresh_rebuild_full": "q-settle5: 58 rows capture OK; 57/58 warnings empty, one Horde i1 crimson-lava-night settle timeout warning; mean slot MAE4.74; Atrium hero120.84/120.75 MAE0.97, Foundry hero139.59/139.70 MAE0.84, Horde hero140.17/140.23 MAE0.97, Cavern hero95.97/95.82 MAE1.36, Vista rings184.37/184.71 MAE0.83; but Vista wing i2 still palette-different (159.91/136.30 MAE16.38) in full run while focused fresh Vista matches. Residual likely animated/world-state timing in full suite, not blur/icon present-frame corruption; not fully isolated.",
+      "status": "Blur/icon garbage fixed by 45-frame settle; stale slot palette mismatch fixed by fresh slot rebuild; residual intermittent Vista wing palette divergence in full-suite run remains. Parallel remains diagnostic/quality-only, not promoted as fully clean."
     }
   },
   "conclusion_fix": "Parallel two-client corruption is fixed by a 45-frame presented-frame settle window before capture; initial focused Vista and full six-scene58-row pass all valid/warnings[]. Java bench-only change; serial matrix unaffected."
