@@ -153,6 +153,18 @@
       ]
     },
     "visual": "worst-MAE cavern pan pair both valid same-scene frames, slight camera timing; Vista wing both same cyan palette; no blurred/icon/wrong-palette frames.",
-    "interpretation": "After waiting for prior slot javaw to exit before slot rebuild, a complete 58-row pass is fully clean: all captures OK, all warnings empty, max slot luma gap1.54, mean slot MAE4.07; residual intermittent palette divergence did not reproduce. Parallel remains quality-only (no fps); serial trusted fps."
+    "interpretation": "After waiting for prior slot javaw to exit before slot rebuild, a complete 58-row pass is fully clean: all captures OK, all warnings empty, max slot luma gap1.54, mean slot MAE4.07; residual intermittent palette divergence did not reproduce. Parallel remains quality-only (no fps); serial trusted fps.",
+    "followup": "Second hardened full pass q-settle7 was not clean: 5 Horde TLAS settle warnings and Cavern i2 darker reflection/tunnel divergence (max luma gap7.84, mean MAE5.74). One clean pass is not proof of stability; parallel remains diagnostic-only."
+  },
+  "round42_second_full_confirmation": {
+    "suite": "q-settle7 hardened bench final jar58698790 fresh reset",
+    "rows": 58,
+    "captures_ok": true,
+    "warnings": 5,
+    "warning_detail": "Horde i1 crimson-herd-pan, i1/i2 crimson-balcony-dolly, i1/i2 crimson-lava-night: settle timeout (TLAS never stopped growing); captures ok",
+    "max_luma_gap": 7.84,
+    "max_mae": 24.49,
+    "mean_mae": 5.74,
+    "notable": "Vista wing clean again159.78/159.72 MAE0.98, rings0.60, pan5.67; Atrium/Forge/Foundry/Horde heroes MAE0.9-1.23; but Cavern i2 darker in reflection83.87/76.03 MAE23.86 and tunnel77.04/72.14 MAE15.69 (similar to earlier q-settle2 outlier), Horde warnings reappear. No blurred/icon/wrong-palette frames; residual intermittent TLAS settle warnings and slot lighting/history divergence remain -> parallel not fully stable, diagnostic-only."
   }
 }

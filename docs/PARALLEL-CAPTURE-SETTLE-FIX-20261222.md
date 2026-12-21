@@ -1,6 +1,11 @@
 # Two-client parallel capture fix — presented-frame settle window (2026-12-22)
 
-Status (updated round 39): **fixed and validated on a complete clean pass.** The 45-frame
+Status (updated round 42): capture corruption defects are fixed (blurred/icon garbage,
+stale wrong palettes), but a second hardened full pass was **not** fully clean — intermittent
+Horde TLAS settle warnings and Cavern slot lighting/history divergence remain. Parallel
+stays diagnostic/quality-only; one clean pass was not proof of stability.
+
+Round 39 result: **fixed and validated on a complete clean pass.** The 45-frame
 settle removes blurred/icon present-dump corruption; fresh slot rebuild plus waiting for
 the previous slot javaw to exit removed stale/intermittent wrong-palette frames. Hardened
 full pass `q-settle6`: **58/58 captures OK, all warnings[], max slot luma gap1.54, mean
@@ -113,3 +118,16 @@ remain the same generated slot; user save and primary instance are never modifie
   moving-shot timing variation; serial matrix unchanged and remains the trusted fps lane.
   Evidence: `q-settle6-*` 12 JSONLs, `q-settle6-stats.json`, `q-settle6-vista-i*-wing.png`,
   updated summary.
+
+## Round 42 — second hardened full pass not clean
+
+`q-settle7` (same hardened bench/final jar/fresh reset): 58/58 captures OK, but **5 Horde
+warnings** (`settle timeout (TLAS never stopped growing)` on i1 crimson-herd-pan and i1/i2
+crimson-balcony-dolly/crimson-lava-night; captures ok). Max slot luma gap7.84, mean slot
+MAE5.74. Vista wing stayed clean159.78/159.72 MAE0.98, rings0.60, pan5.67; Atrium/Forge/
+Foundry/Horde heroes MAE0.90–1.23. However Cavern i2 was darker in reflection83.87/76.03
+MAE23.86 and tunnel77.04/72.14 MAE15.69 (similar to earlier q-settle2 outlier). No
+blurred/icon/wrong-palette frames observed; residual is intermittent TLAS settle warnings
+and slot lighting/history divergence, not the original corruption. Therefore the parallel
+lane is **not claimed fully stable/clean**; keep diagnostic/quality-only and serial matrix
+as trusted lane. Evidence `q-settle7-*` 12 JSONLs + stats + updated summary.

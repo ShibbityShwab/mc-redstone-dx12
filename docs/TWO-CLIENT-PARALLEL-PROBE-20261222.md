@@ -1,12 +1,16 @@
 # Two-client parallel capture probe — still corrupt with FG on/off (2026-12-22)
 
-Status (updated round 39): **fixed and validated clean.** 45-frame presented-frame settle
+Status (updated round 42): **capture corruption fixed; stability not fully clean.** 45-frame presented-frame settle
 fixed blurred/icon garbage; `scripts/bench.ps1` now rebuilds each slot fresh from the
 primary and waits for the prior slot javaw to exit before replacing it, fixing stale or
 intermittent wrong palettes. Hardened full pass `q-settle6`: **58/58 captures OK, all
 warnings[], max slot luma gap1.54, mean slot MAE4.07**, Vista wing159.84/159.72 MAE0.99.
 Parallel lane remains quality-only (no fps claims); serial matrix remains trusted fps lane.
-Earlier sections record pre-fix evidence and the round37 correction.
+Earlier sections record pre-fix evidence and the round37 correction. Round42 second
+hardened full pass `q-settle7`: 58 captures OK but5 Horde settle timeout warnings and
+Cavern i2 darker reflection/tunnel divergence (max luma gap7.84, mean MAE5.74), while
+Vista wing stayed clean; intermittent TLAS/history behavior remains, so parallel stays
+diagnostic-only.
 
 Evidence: `docs/evidence/two-client-probe-20261222/` (focused FG-on Forge/Vista JSONLs,
 full FG-off 12 JSONLs, five visually inspected corrupt PNGs, per-shot stats, summary).
