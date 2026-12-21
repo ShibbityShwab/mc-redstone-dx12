@@ -39,8 +39,9 @@ cargo test -p redstone-rt --lib --offline           227 passed; 0 failed; 1 igno
   (new test labpbr_default_face_tangent_basis_matches_minecraft_face_uvs)
 cargo test -p redstone-shaders --offline            27 + 12 + 8 + 1 doctest passed
 worker-isolation build-rust release                  exit 0, 18.26 s
-new DLL renderer/out/dx12_mc.dll                     3868160 B
+new DLL renderer/out/dx12_mc.dll (staged)            3868160 B
 sha256                                               6f4adbd2245f4be2c5779febcfbdcfe1db47e5148ec98680b51afee5db0187b7
+final factory smoke-rebuilt installed DLL            02877688ed83ea3b776b537ea0f3b1a43a1cb2d757e3fa7a376f38a7d5160d7c
 ```
 
 No ABI/config/default change. Native rebuild was staged through the isolated worker target.
