@@ -1,0 +1,23 @@
+VERDICT: FAIL
+FAIL: comparability.build, geometry.match, training.A, timing.A.evidence, mechanism.B, training.B ...
+gates: 6 pass, 13 fail, 1 inconclusive
+[pass        ] comparability.arms: bench rows present for A, B, C
+[fail        ] comparability.build: build.jarSha256 differs across arms: A=222c821efba188f9830d433a48f71427fe888a40c234526ba1dcddd7cb732935, B=f26af59acb50470fb7bc1ea6c8a404a115d404ba9606f865dd1531216f8b4295, C=01905bdb2ded9c1872f7a93561cf80049af47ba3d804ff9220504264d7abd661
+[pass        ] comparability.pose_profile: same scenario id, effectiveConfig, pose, warmup and sample settings on every arm
+[fail        ] geometry.match: A: captureDelta.tris=-4, expected 0
+[pass        ] protocol.settle: stable settle reached on every arm (settled, no timeout)
+[pass        ] mechanism.A: control A: 82 evidence lines, no cadence/threshold/provider skip active
+[fail        ] training.A: late held-out error is rising (420.3% across the tail); not converged
+[fail        ] timing.A.evidence: bench warnings present: ["unknown profile key 'hdr' ignored", 'scene changed during warmup (dSections=0 dBuilt=0 dTris=-36 tlasChanged=false dUploads(try=160 ok=160 reject=0 bytes=3040992) dRemoved=0); the sample series does not start from the settled counters', 'scene changed during the sample series (dSections=0 dBuilt=0 dTris=4 tlasChanged=false dUploads(try=2 ok=2 reject=0 bytes=62688) dRemoved=0); mask/image parity is NOT proven', 'fps window timed out after 641 frames', 'scene changed between sampling and capture (dSections=0 dBuilt=0 dTris=-4 tlasChanged=false dUploads(try=24 ok=24 reject=0 bytes=433888) dRemoved=0); the captured PNG is not provably the sampled scene state']
+[fail        ] mechanism.B: frame 4740: closed gate but targets=full-grid, expected sampled-only (+1 more)
+[fail        ] training.B: non-finite rel_l1_train=inf in native_metric (+2 more)
+[fail        ] timing.B.evidence: bench warnings present: ["unknown profile key 'hdr' ignored", 'scene changed during warmup (dSections=0 dBuilt=0 dTris=12 tlasChanged=false dUploads(try=74 ok=74 reject=0 bytes=1564160) dRemoved=0); the sample series does not start from the settled counters', 'fps window timed out after 763 frames', 'scene changed between sampling and capture (dSections=0 dBuilt=0 dTris=8 tlasChanged=false dUploads(try=7 ok=7 reject=0 bytes=140608) dRemoved=0); the captured PNG is not provably the sampled scene state']
+[pass        ] mechanism.C: cadence 16, maxGate 0.02: 85 counter lines matched; crossing at frame 660
+[fail        ] training.C: non-finite rel_l1_train=nan in native_metric (+3 more)
+[fail        ] timing.C.evidence: bench warnings present: ["unknown profile key 'hdr' ignored", 'scene changed during warmup (dSections=0 dBuilt=0 dTris=48 tlasChanged=false dUploads(try=70 ok=70 reject=0 bytes=1600832) dRemoved=0); the sample series does not start from the settled counters', 'fps window timed out after 780 frames', 'scene changed between sampling and capture (dSections=0 dBuilt=0 dTris=16 tlasChanged=false dUploads(try=16 ok=16 reject=0 bytes=376608) dRemoved=0); the captured PNG is not provably the sampled scene state']
+[fail        ] timing.no_regression: B: nrc_update mean regressed 6.0% (> 5%)
+[fail        ] timing.candidate_C_gain: candidate C does not show the required measured timing win: nrc_mean_reduction=0.0584 < 0.2500; nrc_p50_reduction=-0.0203 < 0.2500; gpu_p50_reduction=0.0147 < 0.0200
+[pass        ] timing.arm_B_informational: arm B reported (not required to win; exact-zero only): nrc_update mean --6.0%, gpuFrame mean -0.2%, fps +19.1%
+[fail        ] visual.A_B_identity: A vs B (identity) over bound: mean abs diff 1.684/255 > 0.500/255; max abs diff 78.0/255 > 4.0/255; fraction of channels differing by >2 is 18.7009% > 0.5000%
+[fail        ] visual.A_C_deadband: A vs C (deadband) over bound: mean abs diff 1.952/255 > 0.500/255; max abs diff 119.0/255 > 4.0/255; fraction of channels differing by >2 is 22.1761% > 0.5000%
+[inconclusive] visual.flicker: no temporal flicker burst supplied; a single still cannot prove no one-frame pop

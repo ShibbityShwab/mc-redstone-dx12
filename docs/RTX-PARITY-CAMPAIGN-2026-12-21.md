@@ -233,3 +233,21 @@ exit; the file has been re-aligned after this launch.
   uplift 1.76×, prepareOk 1134/1134, guard released, HUD failures 0; clouds retained
   true/128, `resourcePacks:[]`, configs aligned. Code unchanged since round-5 factory
   unit/smoke PASS runs; round 7 added exposure evidence/docs and GPU runs only.
+
+## Round 8 addendum (goal round 7 continuation)
+
+- **NRC deadband long-warm-up r8 executed live** (`scripts/nrc-deadband-ab.ps1 -Execute
+  -RunId r8`, arms A→B→C serial, 4000-frame warm-up + ~900 sampled frames, 2560×1440 forest
+  all-on FG-off, stable settle). **Verdict FAIL** (6 pass, 13 fail, 1 inconclusive); no
+  defaults changed. Mechanism C passed (cadence16/maxGate0.02, gate crossing frame660);
+  raw `nrc_update` mean reduction only 5.84% (p50 −2.0%), GPU p50 −1.47%; B exact-zero had
+  closed-gate `targets=full-grid` mismatch; training A/B late-tail rise 4.20×/2.88× and C
+  non-finite train metric; timing evidence invalid from forest scene streaming warnings and
+  fps-window timeout (raw fpsRendered 79.6/94.8/97.4 not accepted); jarSha differs per arm
+  because deploy repacks the jar every launch (same DLL/jarName); no flicker burst supplied.
+  Evidence `docs/NRC-DEADBAND-LONG-RUN-20261221.md` + `docs/evidence/nrc-deadband-long-r8-20261221/`.
+- **Eval fixes integrated with tests:** analyzer/driver now pass manifest positionally;
+  startup `frame N:` notices and pre-resize 1715×964 frames are excluded from mechanism
+  evidence/conflict checks (new regression test); unknown `hdr` key removed from deadband
+  scenario profile. `eval/tests/test_nrc_deadband.py` **39 tests PASS**; full eval suite
+  **119 tests, 1 skipped, PASS**. These made r8 reportable but did not change its verdict.

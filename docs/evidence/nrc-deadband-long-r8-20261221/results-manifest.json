@@ -1,0 +1,41 @@
+{
+    "schema":  "redstone.nrc-deadband.results/1",
+    "scenarioId":  "nrc-deadband-long-forest",
+    "runId":  "r8",
+    "requiredArms":  [
+                         "A",
+                         "B",
+                         "C"
+                     ],
+    "arms":  {
+                 "A":  {
+                           "bench":  "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12\\bench\\matrix-nrc-deadband-r8-A.jsonl",
+                           "logs":  [
+                                        "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12\\bench\\nrc-deadband\\r8\\arm-A\\dll-diag.log",
+                                        "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12\\bench\\nrc-deadband\\r8\\arm-A\\latest.log"
+                                    ]
+                       },
+                 "B":  {
+                           "bench":  "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12\\bench\\matrix-nrc-deadband-r8-B.jsonl",
+                           "logs":  [
+                                        "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12\\bench\\nrc-deadband\\r8\\arm-B\\dll-diag.log",
+                                        "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12\\bench\\nrc-deadband\\r8\\arm-B\\latest.log"
+                                    ]
+                       },
+                 "C":  {
+                           "bench":  "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12\\bench\\matrix-nrc-deadband-r8-C.jsonl",
+                           "logs":  [
+                                        "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12\\bench\\nrc-deadband\\r8\\arm-C\\dll-diag.log",
+                                        "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12\\bench\\nrc-deadband\\r8\\arm-C\\latest.log"
+                                    ]
+                       }
+             },
+    "captures":  {
+                     "A":  "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12\\bench\\matrix-nrc-deadband-r8-A-nrc-deadband-long-forest.png",
+                     "B":  "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12\\bench\\matrix-nrc-deadband-r8-B-nrc-deadband-long-forest.png",
+                     "C":  "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12\\bench\\matrix-nrc-deadband-r8-C-nrc-deadband-long-forest.png"
+                 },
+    "flicker":  [
+
+                ]
+}

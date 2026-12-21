@@ -23,7 +23,6 @@
     "rtx_sky": 1,
     "rtx_reflections": 1,
     "rt_path_trace": 1,
-    "hdr": 1,
     "lod_enabled": 0,
     "lod_distance": 256,
     "lod_quality": 1

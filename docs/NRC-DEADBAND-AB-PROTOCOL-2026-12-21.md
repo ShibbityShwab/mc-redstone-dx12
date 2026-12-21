@@ -558,3 +558,15 @@ inconclusive; CLI exit codes 0/1/2; paths-only CLI mode; plan arms/env/warmup/no
 - **Bench report script** may still run its usual baseline report after each arm; it is
   read-only and does not update the baseline unless `-UpdateBaseline` is passed (the driver
   never passes it).
+
+## r8 execution result (2026-12-21, after driver/analyzer fixes)
+
+`-Execute -RunId r8 -TimeoutSec 1800` was exercised live with A/B/C. Driver/analyzer bugs found
+and fixed: `--manifest` CLI mismatch (positional manifest), startup frame lines parsed as
+mechanism evidence, and the scenario's unknown `hdr` profile key. Report:
+`docs/NRC-DEADBAND-LONG-RUN-20261221.md` + `docs/evidence/nrc-deadband-long-r8-20261221/`.
+**Verdict FAIL (6 pass, 13 fail, 1 inconclusive).** Candidate C mechanism passed (cadence16,
+maxGate0.02, crossing frame660) but raw NRC mean reduction was only 5.84% (p50 −2.0%) with
+invalid timing evidence (scene streaming warnings, fps window timeout), B closed-gate target
+mismatch, non-converged/non-finite training metrics, jar hash mismatch from per-launch
+repacking, and no flicker burst. Do not promote defaults from this run.

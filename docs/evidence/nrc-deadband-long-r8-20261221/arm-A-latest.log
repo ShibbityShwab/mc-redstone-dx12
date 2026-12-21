@@ -1,0 +1,684 @@
+[23:27:18] [main/INFO]: Loading Minecraft 26.4 with Fabric Loader 0.20.1
+[23:27:18] [main/INFO]: Loading 51 mods:
+	- fabric-api 0.169.2+26.4
+	   |-- fabric-advancement-api-v1 1.0.11+766e951ba2
+	   |-- fabric-api-base 2.1.2+59cb0b3ba2
+	   |-- fabric-api-lookup-api-v1 2.0.31+24b2efa9a2
+	   |-- fabric-biome-api-v1 20.2.7+2519ef36a2
+	   |-- fabric-block-api-v1 3.2.0+766e951ba2
+	   |-- fabric-block-getter-api-v2 2.0.15+42ae23a1a2
+	   |-- fabric-command-api-v2 4.0.4+0d7d78eda2
+	   |-- fabric-content-registries-v0 16.0.1+10acde1ba2
+	   |-- fabric-convention-tags-v2 4.12.4+f30078ada2
+	   |-- fabric-crash-report-info-v1 1.0.11+24b2efa9a2
+	   |-- fabric-creative-tab-api-v1 5.0.32+766e951ba2
+	   |-- fabric-data-attachment-api-v1 2.2.51+69b04459a2
+	   |-- fabric-data-generation-api-v1 28.0.13+a2876701a2
+	   |-- fabric-debug-api-v1 1.0.12+dc58e406a2
+	   |-- fabric-dimensions-v1 5.1.29+766e951ba2
+	   |-- fabric-entity-events-v1 6.0.11+766e951ba2
+	   |-- fabric-events-interaction-v0 5.3.21+766e951ba2
+	   |-- fabric-game-rule-api-v1 5.0.4+a2876701a2
+	   |-- fabric-item-api-v1 15.0.6+766e951ba2
+	   |-- fabric-key-mapping-api-v1 2.1.4+43822102a2
+	   |-- fabric-lifecycle-events-v1 4.1.15+766e951ba2
+	   |-- fabric-loot-api-v3 4.0.19+766e951ba2
+	   |-- fabric-menu-api-v1 2.0.46+a2876701a2
+	   |-- fabric-message-api-v1 7.1.4+766e951ba2
+	   |-- fabric-mod-protocol-api-v1 1.0.4+74597492a2
+	   |-- fabric-model-loading-api-v1 8.1.2+676b821da2
+	   |-- fabric-networking-api-v1 6.4.8+766e951ba2
+	   |-- fabric-object-builder-api-v1 25.0.16+766e951ba2
+	   |-- fabric-particles-v1 5.0.40+766e951ba2
+	   |-- fabric-permission-api-v1 2.0.5+80c3ccf7a2
+	   |-- fabric-recipe-api-v1 10.0.23+766e951ba2
+	   |-- fabric-registry-sync-v0 8.1.12+766e951ba2
+	   |-- fabric-renderer-api-v1 18.0.1+8eb81800a2
+	   |-- fabric-renderer-indigo 10.0.1+76773767a2
+	   |-- fabric-rendering-fluids-v1 7.0.2+97453797a2
+	   |-- fabric-rendering-v1 30.0.3+766e951ba2
+	   |-- fabric-resource-conditions-api-v1 7.0.3+a2876701a2
+	   |-- fabric-resource-loader-v0 3.3.36+4fc5413fa2
+	   |-- fabric-resource-loader-v1 3.1.8+3a278143a2
+	   |-- fabric-screen-api-v1 6.0.8+766e951ba2
+	   |-- fabric-serialization-api-v1 2.0.13+c31dc046a2
+	   |-- fabric-sound-api-v1 2.0.11+24b2efa9a2
+	   |-- fabric-tag-api-v1 2.1.20+24b2efa9a2
+	   |-- fabric-transfer-api-v1 8.0.40+e9f57327a2
+	   \-- fabric-transitive-access-wideners-v1 9.0.8+fae1020ba2
+	- fabricloader 0.20.1
+	   \-- mixinextras 0.5.5
+	- java 25
+	- minecraft 26.4
+	- redstonerender 1.6
+[23:27:18] [main/INFO]: SpongePowered MIXIN Subsystem Version=0.8.7 Source=file:/C:/Users/ShibbityShwab/AppData/Roaming/PrismLauncher/libraries/net/fabricmc/sponge-mixin/0.17.5+mixin.0.8.7/sponge-mixin-0.17.5+mixin.0.8.7.jar Service=Knot/Fabric Env=CLIENT
+[23:27:18] [main/WARN]: Error loading class: de/keksuccino/konkrete/rendering/RenderUtils (java.lang.ClassNotFoundException: de/keksuccino/konkrete/rendering/RenderUtils)
+[23:27:19] [main/INFO]: Initializing MixinExtras via com.llamalad7.mixinextras.service.MixinExtrasServiceImpl(version=0.5.5).
+[23:27:19] [Datafixer Bootstrap #0/INFO]: 312 Datafixer optimizations took 143 milliseconds
+[23:27:22] [main/INFO]: Completely ignored arguments: [--userType, legacy]
+[23:27:22] [Render thread/INFO]: Environment: Environment[discoveryUrl=https://discovery.minecraftservices.com/minecraft/client, name=PROD]
+[23:27:22] [Render thread/INFO]: Setting user: FactoryBench
+[23:27:22] [Render thread/INFO]: [Indigo] Registering Indigo renderer!
+[23:27:22] [Render thread/INFO]: Redstone Renderer initializing
+[23:27:22] [Render thread/INFO]: DX12 backend is registered via PreferredGraphicsApiMixin; creation is driven by the vanilla backend-selection loop
+[23:27:22] [Render thread/INFO]: Backend library: LWJGL version 3.4.3-snapshot
+[23:27:22] [Render thread/INFO]: SDL [SYSTEM]: App name: Minecraft
+[23:27:22] [Render thread/INFO]: SDL [SYSTEM]: App version: 26.4
+[23:27:22] [Render thread/INFO]: SDL [SYSTEM]: App ID: com.mojang.minecraft
+[23:27:22] [Render thread/INFO]: SDL [SYSTEM]: SDL revision: SDL-3.4.14-62f10da
+[23:27:23] [Render thread/INFO]: [STDOUT]: [dx12] Native library loaded from: C:\Users\ShibbityShwab\AppData\Roaming\PrismLauncher\instances\DX12-26.4-factory\.minecraft\dx12mod\dx12_mc.dll
+[23:27:23] [Render thread/INFO]: [STDOUT]: [dx12] é«˜é¢‘è°ƒè¯•æ—¥å¿—å·²å…³é—­ï¼Œå¦‚éœ€å¼€å¯è¯·è®¾ç½®çŽ¯å¢ƒå˜é‡ DX12_LOG_VERBOSE=1
+[23:27:23] [Render thread/INFO]: [STDOUT]: [dx12] è¯Šæ–­ GREEN ç€è‰²å™¨æ³¨å…¥å·²å…³é—­ï¼Œå¦‚éœ€å¼€å¯è¯·è®¾ç½®çŽ¯å¢ƒå˜é‡ DX12_DIAG_GREEN=1
+[23:27:23] [Render thread/INFO]: [STDOUT]: [dx12] è¯Šæ–­ WHITE ç€è‰²å™¨æ³¨å…¥å·²å…³é—­ï¼Œå¦‚éœ€å¼€å¯è¯·è®¾ç½®çŽ¯å¢ƒå˜é‡ DX12_DIAG_WHITE=1
+[23:27:23] [Render thread/INFO]: [dx12-wm] Config loaded: aa_mode=1 render_scale=67 upscale_mode=0 frame_gen=0 lod=0 lod_distance=256 lod_quality=1 lod_cache=1 hud_native=1 rt_shadows=1 rt_shadow_strength=55 rt_denoise=1 rt_denoise_penumbra=0 rt_hand_denoise=1 rt_hand_denoise_strength=60 rt_sun_angle=0.267 rt_samples=4 rt_nrc=1 nrc_res_div=2 nrc_train_samples=2048 nrc_train_every=1 nrc_holdout=256 nrc_debug_view=0 nrc_gain=100 nrc_albedo=60 nrc_roughness=90 nrc_learning_rate=0.002 nrc_lr_halflife=0 nrc_bbox_snap=64 nrc_reset_bbox=0.05 amd_fg=1 fg_interp_gate_px=0
+[23:27:23] [Render thread/INFO]: [dx12-wm] NRC GI composite: nrc_debug_view=0 nrc_gain=100 nrc_gi_frac=35 nrc_mask_depth=6 nrc_mask_normal=75 nrc_display_gamma=220 nrc_albedo_prior=45
+[23:27:23] [Render thread/INFO]: [dx12-wm] HDR10: hdr=1 hdr_paper_white_nits=203 (0=off, 1=auto, 2=force; paper white is SDR white in nits)
+[23:27:23] [Render thread/INFO]: [dx12] HDR config: hdr=1 paper_white=203 nits
+[23:27:23] [Render thread/INFO]: [dx12] Device probe + resource self-test: AMD Radeon RX 9070 XT (D3D_FEATURE_LEVEL_12_2); SELF-TEST OK (map write/read verified); tex=dx12-tex#1 64x64 fmt=6 usage=0xc mips=1 layers=1; srv=0 sampler=#0 buffer(heap=upload size=1024 stride=1) gpu_work=0; abi=2
+[23:27:23] [Render thread/INFO]: [dx12] ABI level 2 (indexed batch available, direct-MDI flag true)
+[23:27:23] [Render thread/INFO]: [dx12] Capabilities: featureLevel=12_2;raytracing=1.1;device5=1;meshShader=1;vrs=2;samplerFeedback=1.0
+[23:27:23] [Render thread/INFO]: [dx12] DXR smoke: hit=2048 miss=2048 untraced=0 unknown=0 expected=2048/2048 probes=[miss,hit,miss,hit] event=PASS instance=0 blasTris=2 tlasInstances=1 grid=64x64 payload=8B sbt=192B/3 dxc="dxcompiler.dll: 1.10(5607-b6a4228f)(1.10.2611.19) - 1.10.2611.19 (b6a4228f9)" dxil=5456B fence=1 elapsed=10.3ms
+[23:27:23] [Render thread/INFO]: [dx12-gate] adapter "AMD Radeon RX 9070 XT" class=RDNA4 supported=true override=false
+[23:27:23] [Render thread/INFO]: [dx12] Java resource self-test OK (texture/buffer/sampler/view via JNI)
+[23:27:23] [Render thread/INFO]: [STDERR]: [dx12-java] self-test: reading dst readback, size=256 src.size=256 dst.size=256 src.handle=0x300000001 dst.handle=0x300000002 dst.usage=1
+[23:27:23] [Render thread/INFO]: [dx12] Command layer self-test OK (submit/fence/copy/readback via JNI)
+[23:27:23] [Render thread/WARN]: [dx12] no backend-created window; skipping the surface self-test
+[23:27:23] [Render thread/INFO]: [dx12] AMD FG config: amd_fg=1 fg_interp_gate_px=0
+[23:27:23] [Render thread/INFO]: Using graphics backend DX12, using drivers: D3D12 driver
+[23:27:23] [Render thread/INFO]: Using graphics device: AMD Radeon RX 9070 XT (D3D12)
+[23:27:23] [Render thread/INFO]: Using graphics device extensions: 
+[23:27:23] [Render thread/INFO]: Created window using SDL video driver: windows
+[23:27:23] [Render thread/INFO]: [STDERR]: [dx12-java] surface: preferDXGI=false -> DXGI flip-model swapchain (D3D12 backend has no non-DXGI present path; actual isDXGI=true); vsync is selected separately via PresentMode modes=[IMMEDIATE, MAILBOX, FIFO]
+[23:27:24] [Download-2/ERROR]: Failed to fetch user properties
+com.mojang.authlib.exceptions.InvalidCredentialsException: Status: 401
+	at knot//com.mojang.authlib.exceptions.MinecraftClientHttpException.toAuthenticationException(MinecraftClientHttpException.java:67)
+	at knot//com.mojang.authlib.services.MinecraftServicesUserApiService.fetchProperties(MinecraftServicesUserApiService.java:165)
+	at knot//net.minecraft.client.Minecraft.lambda$new$1(Minecraft.java:455)
+	at java.base/java.util.concurrent.CompletableFuture$AsyncSupply.run(Unknown Source)
+	at java.base/java.util.concurrent.ThreadPoolExecutor.runWorker(Unknown Source)
+	at java.base/java.util.concurrent.ThreadPoolExecutor$Worker.run(Unknown Source)
+	at java.base/java.lang.Thread.run(Unknown Source)
+Caused by: MinecraftClientHttpException[type=HTTP_ERROR, status=401, response=ErrorResponse[path=/player/attributes, error=null, errorMessage=null, details=null]]
+	at knot//com.mojang.authlib.minecraft.client.MinecraftClient.buildHttpException(MinecraftClient.java:186)
+	at knot//com.mojang.authlib.minecraft.client.MinecraftClient.readServiceResponse(MinecraftClient.java:163)
+	at knot//com.mojang.authlib.minecraft.client.MinecraftClient.getWithEtag(MinecraftClient.java:101)
+	at knot//com.mojang.authlib.minecraft.client.MinecraftClient.get(MinecraftClient.java:85)
+	at knot//com.mojang.authlib.services.MinecraftServicesUserApiService.fetchProperties(MinecraftServicesUserApiService.java:115)
+	... 5 more
+[23:27:24] [Render thread/INFO]: [STDERR]: [dx12-java] P38 capture Lightmap texture handle=0x10000002d usage=13
+[23:27:24] [Render thread/INFO]: [STDERR]: [dx12-java] [DIAG] minecraft:pipeline/gui_default inputElems=2 sems=[POSITION, TEXCOORD0]
+[23:27:24] [Render thread/INFO]: [dx12-java] minecraft:pipeline/gui_default COMPILE OK (handle=4294967297)
+[23:27:24] [Render thread/INFO]: [dx12-java] uniform table minecraft:pipeline/gui_default (2 entries, CreateInfo binding max 1): [Projection, DynamicTransforms]
+[23:27:24] [Render thread/INFO]: [STDERR]: [dx12-java] [DIAG] minecraft:pipeline/gui_textured inputElems=3 sems=[POSITION, TEXCOORD0, TEXCOORD1]
+[23:27:24] [Render thread/INFO]: [dx12-java] minecraft:pipeline/gui_textured COMPILE OK (handle=4294967298)
+[23:27:24] [Render thread/INFO]: [dx12-java] uniform table minecraft:pipeline/gui_textured (3 entries, CreateInfo binding max 2): [Projection, DynamicTransforms, Sampler0]
+[23:27:24] [Render thread/INFO]: [STDERR]: [dx12-java] [DIAG] minecraft:pipeline/gui_mojang_logo inputElems=3 sems=[POSITION, TEXCOORD0, TEXCOORD1]
+[23:27:24] [Render thread/INFO]: [dx12-java] minecraft:pipeline/gui_mojang_logo COMPILE OK (handle=4294967299)
+[23:27:24] [Render thread/INFO]: [dx12-java] uniform table minecraft:pipeline/gui_mojang_logo (3 entries, CreateInfo binding max 2): [Projection, DynamicTransforms, Sampler0]
+[23:27:24] [Render thread/INFO]: Reloading ResourceManager: vanilla, vanilla, fabric-advancement-api-v1, fabric-api, fabric-api-base, fabric-api-lookup-api-v1, fabric-biome-api-v1, fabric-block-api-v1, fabric-block-getter-api-v2, fabric-command-api-v2, fabric-content-registries-v0, fabric-convention-tags-v2, fabric-crash-report-info-v1, fabric-creative-tab-api-v1, fabric-data-attachment-api-v1, fabric-data-generation-api-v1, fabric-debug-api-v1, fabric-dimensions-v1, fabric-entity-events-v1, fabric-events-interaction-v0, fabric-game-rule-api-v1, fabric-item-api-v1, fabric-key-mapping-api-v1, fabric-lifecycle-events-v1, fabric-loot-api-v3, fabric-menu-api-v1, fabric-message-api-v1, fabric-mod-protocol-api-v1, fabric-model-loading-api-v1, fabric-networking-api-v1, fabric-object-builder-api-v1, fabric-particles-v1, fabric-permission-api-v1, fabric-recipe-api-v1, fabric-registry-sync-v0, fabric-renderer-api-v1, fabric-renderer-indigo, fabric-rendering-fluids-v1, fabric-rendering-v1, fabric-resource-conditions-api-v1, fabric-resource-loader-v0, fabric-resource-loader-v1, fabric-screen-api-v1, fabric-serialization-api-v1, fabric-sound-api-v1, fabric-tag-api-v1, fabric-transfer-api-v1, fabric-transitive-access-wideners-v1, fabricloader, redstonerender
+[23:27:24] [Worker-Main-14/INFO]: Found unifont_pua-17.0.01.hex, loading
+[23:27:24] [Worker-Main-2/INFO]: Found unifont_all_no_pua-17.0.01.hex, loading
+[23:27:24] [Worker-Main-11/INFO]: Found unifont_jp_patch-17.0.01.hex, loading
+[23:27:24] [Render thread/INFO]: [STDERR]: [dx12-java] configureSurface: 2560x1440 mode=FIFO ordinal=2 vsync=true preferDXGI=false ok=true
+[23:27:24] [Download-2/INFO]: Could not authorize you against Realms server: java.lang.RuntimeException: Failed to parse into SignedJWT: 0
+[23:27:24] [Download-2/ERROR]: Failed to fetch Realms feature flags
+com.mojang.realmsclient.exception.RealmsServiceException: Realms authentication error with message 'java.lang.RuntimeException: Failed to parse into SignedJWT: 0'
+	at knot//com.mojang.realmsclient.client.RealmsClient.execute(RealmsClient.java:703)
+	at knot//com.mojang.realmsclient.client.RealmsClient.execute(RealmsClient.java:674)
+	at knot//com.mojang.realmsclient.client.RealmsClient.fetchFeatureFlags(RealmsClient.java:222)
+	at java.base/java.util.concurrent.CompletableFuture$AsyncSupply.run(Unknown Source)
+	at java.base/java.util.concurrent.ThreadPoolExecutor.runWorker(Unknown Source)
+	at java.base/java.util.concurrent.ThreadPoolExecutor$Worker.run(Unknown Source)
+	at java.base/java.lang.Thread.run(Unknown Source)
+[23:27:24] [Render thread/INFO]: [STDERR]: [rt-shadow] sun cone: rt_sun_angle=0.2670deg rt_samples=4 | denoiser angularRadius=0.0047rad=0.2664deg -> ratio=1.00 (must be ~1.0; it was 1.5/0.267=5.62 before the P0 fix)
+[23:27:24] [Render thread/INFO]: [STDERR]: [rt-shadow] RTPSO ready (built-in shadow mode, no shader pack)
+[23:27:24] [Render thread/INFO]: [STDERR]: [dx12-hud] native GUI target created 2560x1440 color=RGBA8_UNORM depth=D32_FLOAT (world target 1715x964)
+[23:27:24] [Render thread/INFO]: [STDERR]: [dx12-hud] gui-target=2560x1440 main-target=1715x964 window=2560x1440 frames=1
+[23:27:25] [Render thread/INFO]: [STDERR]: [dx12-diag] surface.blitFromTexture called (present path via blit)
+[23:27:25] [Render thread/INFO]: [STDERR]: [dx12-java] FSR4 inputs pushed: depth=0x200000049 render=1715x964
+[23:27:25] [Render thread/INFO]: [STDERR]: [dx12-java] FSR4 present-path skipped (blit-path FSR already dispatched this frame) count=1 attempts=0 — fallback stays armed for a frame without blitFromTexture
+[23:27:25] [Render thread/INFO]: [STDERR]: [dx12-debug] Minecraft.run() HEAD
+[23:27:25] [Render thread/INFO]: [STDERR]: [dx12-hud] gui-target=2560x1440 main-target=1715x964 window=2560x1440 frames=2
+[23:27:25] [Worker-Main-3/INFO]: [STDERR]: [dx12-java] [DIAG] minecraft:pipeline/blit_sky inputElems=0 sems=[]
+[23:27:25] [Worker-Main-3/INFO]: [dx12-java] minecraft:pipeline/blit_sky COMPILE OK (handle=4294967300)
+[23:27:25] [Worker-Main-3/INFO]: [dx12-java] uniform table minecraft:pipeline/blit_sky (1 entries, CreateInfo binding max 0): [InSampler]
+[23:27:25] [Worker-Main-11/INFO]: [STDERR]: [dx12-java] [DIAG] minecraft:pipeline/screen_effect inputElems=3 sems=[POSITION, TEXCOORD0, TEXCOORD1]
+[23:27:25] [Worker-Main-11/INFO]: [dx12-java] minecraft:pipeline/screen_effect COMPILE OK (handle=4294967301)
+[23:27:25] [Worker-Main-11/INFO]: [dx12-java] uniform table minecraft:pipeline/screen_effect (3 entries, CreateInfo binding max 2): [Projection, DynamicTransforms, Sampler0]
+[23:27:25] [Worker-Main-6/INFO]: [STDERR]: [dx12-java] [DIAG] minecraft:pipeline/integrate_depth inputElems=0 sems=[]
+[23:27:25] [Worker-Main-6/INFO]: [dx12-java] minecraft:pipeline/integrate_depth COMPILE OK (handle=4294967302)
+[23:27:25] [Worker-Main-6/INFO]: [dx12-java] uniform table minecraft:pipeline/integrate_depth (1 entries, CreateInfo binding max 0): [InSampler]
+[23:27:25] [Worker-Main-12/INFO]: [STDERR]: [dx12-java] [DIAG] minecraft:pipeline/entity_outline_blit inputElems=0 sems=[]
+[23:27:25] [Worker-Main-12/INFO]: [dx12-java] minecraft:pipeline/entity_outline_blit COMPILE OK (handle=4294967303)
+[23:27:25] [Worker-Main-12/INFO]: [dx12-java] uniform table minecraft:pipeline/entity_outline_blit (1 entries, CreateInfo binding max 0): [InSampler]
+[23:27:25] [Worker-Main-14/INFO]: [STDERR]: [dx12-java] [DIAG] minecraft:pipeline/water_mask inputElems=1 sems=[POSITION]
+[23:27:25] [Worker-Main-14/INFO]: [dx12-java] minecraft:pipeline/water_mask COMPILE OK (handle=4294967304)
+[23:27:25] [Worker-Main-14/INFO]: [dx12-java] uniform table minecraft:pipeline/water_mask (2 entries, CreateInfo binding max 1): [Projection, DynamicTransforms]
+[23:27:25] [Worker-Main-4/INFO]: [STDERR]: [dx12-java] [P28] inject Y-flip into minecraft:pipeline/animate_sprite_interpolate vertex HLSL
+[23:27:25] [Worker-Main-4/INFO]: [STDERR]: [dx12-java] [DIAG] minecraft:pipeline/animate_sprite_interpolate inputElems=0 sems=[]
+[23:27:25] [Worker-Main-4/INFO]: [STDERR]: [dx12-java] [P31] cull=false for minecraft:pipeline/animate_sprite_interpolate (flipY=false)
+[23:27:25] [Worker-Main-4/INFO]: [dx12-java] minecraft:pipeline/animate_sprite_interpolate COMPILE OK (handle=4294967305)
+[23:27:25] [Worker-Main-4/INFO]: [dx12-java] uniform table minecraft:pipeline/animate_sprite_interpolate (3 entries, CreateInfo binding max 2): [SpriteAnimationInfo, CurrentSprite, NextSprite]
+[23:27:25] [Worker-Main-13/INFO]: [STDERR]: [dx12-java] [DIAG] minecraft:pipeline/outline_no_cull inputElems=3 sems=[POSITION, TEXCOORD0, TEXCOORD1]
+[23:27:25] [Worker-Main-13/INFO]: [dx12-java] minecraft:pipeline/outline_no_cull COMPILE OK (handle=4294967306)
+[23:27:25] [Worker-Main-13/INFO]: [dx12-java] uniform table minecraft:pipeline/outline_no_cull (3 entries, CreateInfo binding max 2): [Projection, DynamicTransforms, Sampler0]
+[23:27:25] [Worker-Main-15/INFO]: [STDERR]: [dx12-java] [DIAG] minecraft:pipeline/blit_depth_bounds inputElems=0 sems=[]
+[23:27:25] [Worker-Main-15/WARN]: [dx12-java] minecraft:pipeline/blit_depth_bounds COMPILE FAILED (native) — skipped for the rest of this session (non-fatal): topology=TRIANGLES colors=[RGBA32_FLOAT/mask=15/opaque] depth=none cull=true flipY=false
+[23:27:25] [Worker-Main-15/INFO]: [dx12-java] uniform table minecraft:pipeline/blit_depth_bounds (1 entries, CreateInfo binding max 0): [DepthBoundsSampler]
+[23:27:25] [Worker-Main-8/INFO]: [STDERR]: [dx12-java] [DIAG] minecraft:pipeline/leash inputElems=3 sems=[POSITION, TEXCOORD0, TEXCOORD1]
+[23:27:25] [Worker-Main-8/INFO]: [dx12-java] minecraft:pipeline/leash COMPILE OK (handle=4294967307)
+[23:27:25] [Worker-Main-8/INFO]: [dx12-java] uniform table minecraft:pipeline/leash (4 entries, CreateInfo binding max 3): [Projection, DynamicTransforms, Fog, Sampler2]
+[23:27:25] [Worker-Main-2/INFO]: [STDERR]: [dx12-java] [DIAG] minecraft:pipeline/oit_depth_bounds_cull inputElems=0 sems=[]
+[23:27:25] [Worker-Main-2/WARN]: [dx12-java] minecraft:pipeline/oit_depth_bounds_cull COMPILE FAILED (native) — skipped for the rest of this session (non-fatal): topology=TRIANGLES colors=[RGBA32_FLOAT/mask=15/opaque] depth=GREATER_THAN_OR_EQUAL/write=true cull=true flipY=false
+[23:27:25] [Worker-Main-2/INFO]: [dx12-java] uniform table minecraft:pipeline/oit_depth_bounds_cull (2 entries, CreateInfo binding max 1): [DepthBoundsSampler, Projection]
+[23:27:25] [Worker-Main-7/INFO]: [STDERR]: [dx12-java] [P28] inject Y-flip into minecraft:pipeline/animate_sprite_blit vertex HLSL
+[23:27:25] [Worker-Main-7/INFO]: [STDERR]: [dx12-java] [DIAG] minecraft:pipeline/animate_sprite_blit inputElems=0 sems=[]
+[23:27:25] [Worker-Main-7/INFO]: [STDERR]: [dx12-java] [P31] cull=false for minecraft:pipeline/animate_sprite_blit (flipY=false)
+[23:27:25] [Worker-Main-7/INFO]: [dx12-java] minecraft:pipeline/animate_sprite_blit COMPILE OK (handle=4294967308)
+[23:27:25] [Worker-Main-7/INFO]: [dx12-java] uniform table minecraft:pipeline/animate_sprite_blit (2 entries, CreateInfo binding max 1): [SpriteAnimationInfo, Sprite]
+[23:27:25] [Worker-Main-1/INFO]: [STDERR]: [dx12-java] [DIAG] minecraft:pipeline/panorama inputElems=1 sems=[POSITION]
+[23:27:25] [Worker-Main-1/INFO]: [dx12-java] minecraft:pipeline/panorama COMPILE OK (handle=4294967309)
+[23:27:25] [Worker-Main-1/INFO]: [dx12-java] uniform table minecraft:pipeline/panorama (3 entries, CreateInfo binding max 2): [Projection, DynamicTransforms, Sampler0]
+[23:27:25] [Worker-Main-9/INFO]: [STDERR]: [dx12-java] [FIX] minecraft:pipeline/lightmap lightmap frag texCoord.y mirrored (LIGHTMAP-VFLIP)
+[23:27:25] [Worker-Main-9/INFO]: [STDERR]: [dx12-java] [DIAG] minecraft:pipeline/lightmap inputElems=0 sems=[]
+[23:27:25] [Worker-Main-9/INFO]: [dx12-java] minecraft:pipeline/lightmap COMPILE OK (handle=4294967310)
+[23:27:25] [Worker-Main-9/INFO]: [dx12-java] uniform table minecraft:pipeline/lightmap (1 entries, CreateInfo binding max 0): [LightmapInfo]
+[23:27:25] [Worker-Main-5/INFO]: [STDERR]: [dx12-java] [DIAG] minecraft:pipeline/glint inputElems=2 sems=[POSITION, TEXCOORD0]
+[23:27:25] [Worker-Main-5/INFO]: [dx12-java] minecraft:pipeline/glint COMPILE OK (handle=4294967311)
+[23:27:25] [Worker-Main-5/INFO]: [dx12-java] uniform table minecraft:pipeline/glint (5 entries, CreateInfo binding max 4): [Projection, DynamicTransforms, Fog, Globals, Sampler0]
+[23:27:25] [Worker-Main-10/INFO]: [STDERR]: [dx12-java] [DIAG] minecraft:pipeline/outline_cull inputElems=3 sems=[POSITION, TEXCOORD0, TEXCOORD1]
+[23:27:25] [Worker-Main-10/INFO]: [dx12-java] minecraft:pipeline/outline_cull COMPILE OK (handle=4294967312)
+[23:27:25] [Worker-Main-10/INFO]: [dx12-java] uniform table minecraft:pipeline/outline_cull (3 entries, CreateInfo binding max 2): [Projection, DynamicTransforms, Sampler0]
+[23:27:25] [Worker-Main-3/INFO]: [STDERR]: [dx12-java] [DIAG] minecraft:pipeline/tracy_blit inputElems=0 sems=[]
+[23:27:25] [Worker-Main-3/INFO]: [dx12-java] minecraft:pipeline/tracy_blit COMPILE OK (handle=4294967313)
+[23:27:25] [Worker-Main-3/INFO]: [dx12-java] uniform table minecraft:pipeline/tracy_blit (1 entries, CreateInfo binding max 0): [InSampler]
+[23:27:25] [Worker-Main-11/INFO]: [STDERR]: [dx12-java] [DIAG] minecraft:pipeline/oit_composite inputElems=0 sems=[]
+[23:27:25] [Worker-Main-11/WARN]: [dx12-java] minecraft:pipeline/oit_composite COMPILE FAILED (native) — skipped for the rest of this session (non-fatal): topology=TRIANGLES colors=[RGBA8_UNORM/mask=15/blend] depth=ALWAYS_PASS/write=true cull=true flipY=false
+[23:27:25] [Worker-Main-11/INFO]: [dx12-java] uniform table minecraft:pipeline/oit_composite (5 entries, CreateInfo binding max 4): [Bins0, Bins1, AccumulateSampler, DepthBoundsSampler, Projection]
+[23:27:25] [Worker-Main-6/INFO]: [STDERR]: [dx12-java] [DIAG] minecraft:pipeline/terrain_solid_improved_fog inputElems=0 sems=[]
+[23:27:25] [Worker-Main-6/INFO]: [dx12-java] minecraft:pipeline/terrain_solid_improved_fog COMPILE OK (handle=4294967314)
+[23:27:25] [Worker-Main-6/INFO]: [dx12-java] uniform table minecraft:pipeline/terrain_solid_improved_fog (9 entries, CreateInfo binding max 8): [ChunkSection, Globals, Projection, TerrainUniform, Fog, TerrainVertexBuffer, Sampler2, SkySampler, Sampler0]
+[23:27:25] [Worker-Main-12/INFO]: [STDERR]: [dx12-java] [DIAG] minecraft:pipeline/terrain_solid_improved_fog inputElems=0 sems=[]
+[23:27:25] [Worker-Main-12/INFO]: [dx12-java] minecraft:pipeline/terrain_solid_improved_fog COMPILE OK (handle=4294967315)
+[23:27:25] [Worker-Main-14/INFO]: [STDERR]: [dx12-java] [DIAG] minecraft:pipeline/terrain_cutout_improved_fog inputElems=0 sems=[]
+[23:27:25] [Worker-Main-14/INFO]: [dx12-java] minecraft:pipeline/terrain_cutout_improved_fog COMPILE OK (handle=4294967316)
+[23:27:25] [Worker-Main-14/INFO]: [dx12-java] uniform table minecraft:pipeline/terrain_cutout_improved_fog (9 entries, CreateInfo binding max 8): [ChunkSection, Globals, Projection, TerrainUniform, Fog, TerrainVertexBuffer, Sampler2, SkySampler, Sampler0]
+[23:27:25] [Worker-Main-4/INFO]: [STDERR]: [dx12-java] [DIAG] minecraft:pipeline/terrain_cutout_improved_fog inputElems=0 sems=[]
+[23:27:25] [Worker-Main-4/INFO]: [dx12-java] minecraft:pipeline/terrain_cutout_improved_fog COMPILE OK (handle=4294967317)
+[23:27:25] [Worker-Main-13/INFO]: [STDERR]: [dx12-java] [DIAG] minecraft:pipeline/terrain_translucent_improved_fog inputElems=0 sems=[]
+[23:27:25] [Worker-Main-13/INFO]: [dx12-java] minecraft:pipeline/terrain_translucent_improved_fog COMPILE OK (handle=4294967318)
+[23:27:25] [Worker-Main-13/INFO]: [dx12-java] uniform table minecraft:pipeline/terrain_translucent_improved_fog (9 entries, CreateInfo binding max 8): [ChunkSection, Globals, Projection, TerrainUniform, Fog, TerrainVertexBuffer, Sampler2, SkySampler, Sampler0]
+[23:27:25] [Worker-Main-15/INFO]: [STDERR]: [dx12-java] [DIAG] minecraft:pipeline/terrain_translucent_improved_fog inputElems=0 sems=[]
+[23:27:25] [Worker-Main-15/INFO]: [dx12-java] minecraft:pipeline/terrain_translucent_improved_fog COMPILE OK (handle=4294967319)
+[23:27:25] [Worker-Main-15/INFO]: [dx12-java] uniform table minecraft:pipeline/terrain_translucent_improved_fog (10 entries, CreateInfo binding max 9): [ChunkSection, Globals, Projection, TerrainUniform, Fog, TerrainVertexBuffer, Sampler2, SkySampler, Sampler0, WaterMaskSampler]
+[23:27:25] [Worker-Main-8/INFO]: [STDERR]: [dx12-java] [DIAG] minecraft:pipeline/sky_disc inputElems=1 sems=[POSITION]
+[23:27:25] [Worker-Main-8/INFO]: [dx12-java] minecraft:pipeline/sky_disc COMPILE OK (handle=4294967320)
+[23:27:25] [Worker-Main-8/INFO]: [dx12-java] uniform table minecraft:pipeline/sky_disc (3 entries, CreateInfo binding max 2): [Projection, DynamicTransforms, Fog]
+[23:27:25] [Worker-Main-2/INFO]: [STDERR]: [dx12-java] [DIAG] minecraft:pipeline/sky_occluder inputElems=0 sems=[]
+[23:27:25] [Signaling/WARN]: Signaling authentication rejected; reconnect disabled for this service
+java.util.concurrent.CompletionException: MinecraftClientHttpException[type=HTTP_ERROR, status=401, response=null]
+	at java.base/java.util.concurrent.CompletableFuture.wrapInCompletionException(Unknown Source)
+	at java.base/java.util.concurrent.CompletableFuture.encodeThrowable(Unknown Source)
+	at java.base/java.util.concurrent.CompletableFuture.completeThrowable(Unknown Source)
+	at java.base/java.util.concurrent.CompletableFuture$UniApply.tryFire(Unknown Source)
+	at java.base/java.util.concurrent.CompletableFuture.postComplete(Unknown Source)
+	at java.base/java.util.concurrent.CompletableFuture.postFire(Unknown Source)
+	at java.base/java.util.concurrent.CompletableFuture$UniWhenComplete.tryFire(Unknown Source)
+	at java.base/java.util.concurrent.CompletableFuture$Completion.exec(Unknown Source)
+	at java.base/java.util.concurrent.ForkJoinTask.doExec(Unknown Source)
+	at java.base/java.util.concurrent.ForkJoinPool$WorkQueue.topLevelExec(Unknown Source)
+	at java.base/java.util.concurrent.ForkJoinPool.runWorker(Unknown Source)
+	at java.base/java.util.concurrent.ForkJoinWorkerThread.run(Unknown Source)
+Caused by: MinecraftClientHttpException[type=HTTP_ERROR, status=401, response=null]
+	at knot//com.mojang.authlib.services.signaling.MinecraftServicesSignalingService.lambda$fetchConfiguration$2(MinecraftServicesSignalingService.java:332)
+	... 9 more
+[23:27:25] [Worker-Main-2/INFO]: [dx12-java] minecraft:pipeline/sky_occluder COMPILE OK (handle=4294967321)
+[23:27:25] [Worker-Main-2/INFO]: [dx12-java] uniform table minecraft:pipeline/sky_occluder (4 entries, CreateInfo binding max 3): [Projection, Fog, DynamicTransforms, SkyOccluderInfo]
+[23:27:25] [Worker-Main-7/INFO]: [STDERR]: [dx12-java] [DIAG] minecraft:pipeline/sunrise_sunset inputElems=2 sems=[POSITION, TEXCOORD0]
+[23:27:25] [Worker-Main-7/INFO]: [dx12-java] minecraft:pipeline/sunrise_sunset COMPILE OK (handle=4294967322)
+[23:27:25] [Worker-Main-7/INFO]: [dx12-java] uniform table minecraft:pipeline/sunrise_sunset (2 entries, CreateInfo binding max 1): [Projection, DynamicTransforms]
+[23:27:25] [Render thread/INFO]: [STDERR]: [bench] matrix gate: tag=nrc-deadband-r8-A scenarios=C:/Users/ShibbityShwab/Documents/deepseek-harness/default-workspace/mc-redstone-dx12/eval/scenarios/nrc-deadband-long.json instance=1 parallel=false out=C:\Users\ShibbityShwab\Documents\deepseek-harness\default-workspace\mc-redstone-dx12\bench settleDefault=stable gpuTiming=on(DX12_GPU_TIMING=1)(k=5 check=10 eps=0 timeout=900f/30s)
+[23:27:25] [Worker-Main-1/INFO]: [STDERR]: [dx12-java] [DIAG] minecraft:pipeline/celestial inputElems=2 sems=[POSITION, TEXCOORD0]
+[23:27:25] [Worker-Main-1/INFO]: [dx12-java] minecraft:pipeline/celestial COMPILE OK (handle=4294967323)
+[23:27:25] [Worker-Main-1/INFO]: [dx12-java] uniform table minecraft:pipeline/celestial (3 entries, CreateInfo binding max 2): [Projection, DynamicTransforms, Sampler0]
+[23:27:25] [Worker-Main-9/INFO]: [STDERR]: [dx12-java] [DIAG] minecraft:pipeline/stars inputElems=1 sems=[POSITION]
+[23:27:25] [Worker-Main-9/INFO]: [dx12-java] minecraft:pipeline/stars COMPILE OK (handle=4294967324)
+[23:27:25] [Worker-Main-9/INFO]: [dx12-java] uniform table minecraft:pipeline/stars (2 entries, CreateInfo binding max 1): [Projection, DynamicTransforms]
+[23:27:25] [Worker-Main-5/INFO]: [STDERR]: [dx12-java] [DIAG] minecraft:pipeline/end_sky inputElems=3 sems=[POSITION, TEXCOORD0, TEXCOORD1]
+[23:27:25] [Worker-Main-5/INFO]: [dx12-java] minecraft:pipeline/end_sky COMPILE OK (handle=4294967325)
+[23:27:25] [Worker-Main-5/INFO]: [dx12-java] uniform table minecraft:pipeline/end_sky (3 entries, CreateInfo binding max 2): [Projection, DynamicTransforms, Sampler0]
+[23:27:25] [Worker-Main-10/INFO]: [STDERR]: [dx12-java] [DIAG] minecraft:pipeline/entity_solid inputElems=6 sems=[POSITION, TEXCOORD0, TEXCOORD1, TEXCOORD2, TEXCOORD3, TEXCOORD4]
+[23:27:25] [Worker-Main-10/INFO]: [dx12-java] minecraft:pipeline/entity_solid COMPILE OK (handle=4294967326)
+[23:27:25] [Worker-Main-10/INFO]: [dx12-java] uniform table minecraft:pipeline/entity_solid (7 entries, CreateInfo binding max 6): [Projection, DynamicTransforms, Lighting, Fog, Sampler2, Sampler1, Sampler0]
+[23:27:25] [Worker-Main-3/INFO]: [STDERR]: [dx12-java] [DIAG] minecraft:pipeline/entity_solid_glint inputElems=6 sems=[POSITION, TEXCOORD0, TEXCOORD1, TEXCOORD2, TEXCOORD3, TEXCOORD4]
+[23:27:25] [Worker-Main-3/INFO]: [dx12-java] minecraft:pipeline/entity_solid_glint COMPILE OK (handle=4294967327)
+[23:27:25] [Worker-Main-3/INFO]: [dx12-java] uniform table minecraft:pipeline/entity_solid_glint (9 entries, CreateInfo binding max 8): [Projection, DynamicTransforms, Lighting, Fog, Sampler2, Sampler1, Globals, GlintSampler, Sampler0]
+[23:27:25] [Worker-Main-11/INFO]: [STDERR]: [dx12-java] [DIAG] minecraft:pipeline/entity_cutout inputElems=6 sems=[POSITION, TEXCOORD0, TEXCOORD1, TEXCOORD2, TEXCOORD3, TEXCOORD4]
+[23:27:25] [Worker-Main-11/INFO]: [dx12-java] minecraft:pipeline/entity_cutout COMPILE OK (handle=4294967328)
+[23:27:25] [Worker-Main-11/INFO]: [dx12-java] uniform table minecraft:pipeline/entity_cutout (7 entries, CreateInfo binding max 6): [Projection, DynamicTransforms, Lighting, Fog, Sampler2, Sampler1, Sampler0]
+[23:27:25] [Worker-Main-6/INFO]: [STDERR]: [dx12-java] [DIAG] minecraft:pipeline/entity_cutout_cull inputElems=6 sems=[POSITION, TEXCOORD0, TEXCOORD1, TEXCOORD2, TEXCOORD3, TEXCOORD4]
+[23:27:25] [Worker-Main-6/INFO]: [dx12-java] minecraft:pipeline/entity_cutout_cull COMPILE OK (handle=4294967329)
+[23:27:25] [Worker-Main-6/INFO]: [dx12-java] uniform table minecraft:pipeline/entity_cutout_cull (7 entries, CreateInfo binding max 6): [Projection, DynamicTransforms, Lighting, Fog, Sampler2, Sampler1, Sampler0]
+[23:27:25] [Worker-Main-12/INFO]: [STDERR]: [dx12-java] [DIAG] minecraft:pipeline/entity_cutout_dissolve inputElems=6 sems=[POSITION, TEXCOORD0, TEXCOORD1, TEXCOORD2, TEXCOORD3, TEXCOORD4]
+[23:27:25] [Worker-Main-12/INFO]: [dx12-java] minecraft:pipeline/entity_cutout_dissolve COMPILE OK (handle=4294967330)
+[23:27:25] [Worker-Main-12/INFO]: [dx12-java] uniform table minecraft:pipeline/entity_cutout_dissolve (8 entries, CreateInfo binding max 7): [Projection, DynamicTransforms, Lighting, Fog, Sampler2, Sampler1, Sampler0, DissolveMaskSampler]
+[23:27:25] [Worker-Main-14/INFO]: [STDERR]: [dx12-java] [DIAG] minecraft:pipeline/entity_armor_cutout_no_cull inputElems=6 sems=[POSITION, TEXCOORD0, TEXCOORD1, TEXCOORD2, TEXCOORD3, TEXCOORD4]
+[23:27:25] [Worker-Main-14/INFO]: [dx12-java] minecraft:pipeline/entity_armor_cutout_no_cull COMPILE OK (handle=4294967331)
+[23:27:25] [Worker-Main-14/INFO]: [dx12-java] uniform table minecraft:pipeline/entity_armor_cutout_no_cull (6 entries, CreateInfo binding max 5): [Projection, DynamicTransforms, Lighting, Fog, Sampler2, Sampler0]
+[23:27:25] [Worker-Main-4/INFO]: [STDERR]: [dx12-java] [DIAG] minecraft:pipeline/entity_armor_cutout_no_cull_glint inputElems=6 sems=[POSITION, TEXCOORD0, TEXCOORD1, TEXCOORD2, TEXCOORD3, TEXCOORD4]
+[23:27:25] [Worker-Main-4/INFO]: [dx12-java] minecraft:pipeline/entity_armor_cutout_no_cull_glint COMPILE OK (handle=4294967332)
+[23:27:25] [Worker-Main-4/INFO]: [dx12-java] uniform table minecraft:pipeline/entity_armor_cutout_no_cull_glint (8 entries, CreateInfo binding max 7): [Projection, DynamicTransforms, Lighting, Fog, Sampler2, Globals, GlintSampler, Sampler0]
+[23:27:25] [Worker-Main-13/INFO]: [STDERR]: [dx12-java] [DIAG] minecraft:pipeline/entity_armor_decal_cutout_no_cull inputElems=6 sems=[POSITION, TEXCOORD0, TEXCOORD1, TEXCOORD2, TEXCOORD3, TEXCOORD4]
+[23:27:25] [Worker-Main-13/INFO]: [dx12-java] minecraft:pipeline/entity_armor_decal_cutout_no_cull COMPILE OK (handle=4294967333)
+[23:27:25] [Worker-Main-13/INFO]: [dx12-java] uniform table minecraft:pipeline/entity_armor_decal_cutout_no_cull (6 entries, CreateInfo binding max 5): [Projection, DynamicTransforms, Lighting, Fog, Sampler2, Sampler0]
+[23:27:25] [Worker-Main-15/INFO]: [STDERR]: [dx12-java] [DIAG] minecraft:pipeline/entity_wolf_armor_cracks inputElems=6 sems=[POSITION, TEXCOORD0, TEXCOORD1, TEXCOORD2, TEXCOORD3, TEXCOORD4]
+[23:27:25] [Worker-Main-15/INFO]: [dx12-java] minecraft:pipeline/entity_wolf_armor_cracks COMPILE OK (handle=4294967334)
+[23:27:25] [Worker-Main-15/INFO]: [dx12-java] uniform table minecraft:pipeline/entity_wolf_armor_cracks (6 entries, CreateInfo binding max 5): [Projection, DynamicTransforms, Lighting, Fog, Sampler2, Sampler0]
+[23:27:25] [Worker-Main-8/INFO]: [STDERR]: [dx12-java] [DIAG] minecraft:pipeline/entity_end_crystal_beam inputElems=6 sems=[POSITION, TEXCOORD0, TEXCOORD1, TEXCOORD2, TEXCOORD3, TEXCOORD4]
+[23:27:25] [Worker-Main-8/INFO]: [dx12-java] minecraft:pipeline/entity_end_crystal_beam COMPILE OK (handle=4294967335)
+[23:27:25] [Worker-Main-8/INFO]: [dx12-java] uniform table minecraft:pipeline/entity_end_crystal_beam (6 entries, CreateInfo binding max 5): [Projection, DynamicTransforms, Lighting, Fog, Sampler2, Sampler0]
+[23:27:25] [Worker-Main-2/INFO]: [STDERR]: [dx12-java] [DIAG] minecraft:pipeline/entity_banner_pattern inputElems=6 sems=[POSITION, TEXCOORD0, TEXCOORD1, TEXCOORD2, TEXCOORD3, TEXCOORD4]
+[23:27:25] [Worker-Main-2/INFO]: [dx12-java] minecraft:pipeline/entity_banner_pattern COMPILE OK (handle=4294967336)
+[23:27:25] [Worker-Main-2/INFO]: [dx12-java] uniform table minecraft:pipeline/entity_banner_pattern (6 entries, CreateInfo binding max 5): [Projection, DynamicTransforms, Lighting, Fog, Sampler2, Sampler0]
+[23:27:25] [Worker-Main-7/INFO]: [STDERR]: [dx12-java] [DIAG] minecraft:pipeline/entity_translucent inputElems=6 sems=[POSITION, TEXCOORD0, TEXCOORD1, TEXCOORD2, TEXCOORD3, TEXCOORD4]
+[23:27:25] [Worker-Main-7/INFO]: [dx12-java] minecraft:pipeline/entity_translucent COMPILE OK (handle=4294967337)
+[23:27:25] [Worker-Main-7/INFO]: [dx12-java] uniform table minecraft:pipeline/entity_translucent (7 entries, CreateInfo binding max 6): [Projection, DynamicTransforms, Lighting, Fog, Sampler2, Sampler1, Sampler0]
+[23:27:25] [Worker-Main-1/INFO]: [STDERR]: [dx12-java] [DIAG] minecraft:pipeline/entity_translucent_cull inputElems=6 sems=[POSITION, TEXCOORD0, TEXCOORD1, TEXCOORD2, TEXCOORD3, TEXCOORD4]
+[23:27:25] [Worker-Main-1/INFO]: [dx12-java] minecraft:pipeline/entity_translucent_cull COMPILE OK (handle=4294967338)
+[23:27:25] [Worker-Main-1/INFO]: [dx12-java] uniform table minecraft:pipeline/entity_translucent_cull (7 entries, CreateInfo binding max 6): [Projection, DynamicTransforms, Lighting, Fog, Sampler2, Sampler1, Sampler0]
+[23:27:25] [Worker-Main-9/INFO]: [STDERR]: [dx12-java] [DIAG] minecraft:pipeline/entity_translucent_emissive inputElems=6 sems=[POSITION, TEXCOORD0, TEXCOORD1, TEXCOORD2, TEXCOORD3, TEXCOORD4]
+[23:27:25] [Worker-Main-9/INFO]: [dx12-java] minecraft:pipeline/entity_translucent_emissive COMPILE OK (handle=4294967339)
+[23:27:25] [Worker-Main-9/INFO]: [dx12-java] uniform table minecraft:pipeline/entity_translucent_emissive (6 entries, CreateInfo binding max 5): [Projection, DynamicTransforms, Lighting, Fog, Sampler1, Sampler0]
+[23:27:25] [Worker-Main-5/INFO]: [STDERR]: [dx12-java] [DIAG] minecraft:pipeline/entity_breeze_wind inputElems=6 sems=[POSITION, TEXCOORD0, TEXCOORD1, TEXCOORD2, TEXCOORD3, TEXCOORD4]
+[23:27:25] [Worker-Main-5/INFO]: [dx12-java] minecraft:pipeline/entity_breeze_wind COMPILE OK (handle=4294967340)
+[23:27:25] [Worker-Main-5/INFO]: [dx12-java] uniform table minecraft:pipeline/entity_breeze_wind (5 entries, CreateInfo binding max 4): [Projection, DynamicTransforms, Fog, Sampler2, Sampler0]
+[23:27:25] [Worker-Main-10/INFO]: [STDERR]: [dx12-java] [DIAG] minecraft:pipeline/entity_eyes inputElems=6 sems=[POSITION, TEXCOORD0, TEXCOORD1, TEXCOORD2, TEXCOORD3, TEXCOORD4]
+[23:27:25] [Worker-Main-10/INFO]: [dx12-java] minecraft:pipeline/entity_eyes COMPILE OK (handle=4294967341)
+[23:27:25] [Worker-Main-10/INFO]: [dx12-java] uniform table minecraft:pipeline/entity_eyes (4 entries, CreateInfo binding max 3): [Projection, DynamicTransforms, Fog, Sampler0]
+[23:27:25] [Worker-Main-3/INFO]: [STDERR]: [dx12-java] [DIAG] minecraft:pipeline/entity_energy_swirl inputElems=6 sems=[POSITION, TEXCOORD0, TEXCOORD1, TEXCOORD2, TEXCOORD3, TEXCOORD4]
+[23:27:25] [Worker-Main-3/INFO]: [dx12-java] minecraft:pipeline/entity_energy_swirl COMPILE OK (handle=4294967342)
+[23:27:25] [Worker-Main-3/INFO]: [dx12-java] uniform table minecraft:pipeline/entity_energy_swirl (4 entries, CreateInfo binding max 3): [Projection, DynamicTransforms, Fog, Sampler0]
+[23:27:25] [Worker-Main-11/INFO]: [STDERR]: [dx12-java] [DIAG] minecraft:pipeline/lines_solid inputElems=4 sems=[POSITION, TEXCOORD0, TEXCOORD1, TEXCOORD2]
+[23:27:25] [Worker-Main-11/INFO]: [dx12-java] minecraft:pipeline/lines_solid COMPILE OK (handle=4294967343)
+[23:27:25] [Worker-Main-11/INFO]: [dx12-java] uniform table minecraft:pipeline/lines_solid (4 entries, CreateInfo binding max 3): [Projection, DynamicTransforms, Globals, Fog]
+[23:27:25] [Worker-Main-6/INFO]: [STDERR]: [dx12-java] [DIAG] minecraft:pipeline/lines_solid_with_depth_bias inputElems=4 sems=[POSITION, TEXCOORD0, TEXCOORD1, TEXCOORD2]
+[23:27:26] [Worker-Main-6/INFO]: [dx12-java] minecraft:pipeline/lines_solid_with_depth_bias COMPILE OK (handle=4294967344)
+[23:27:26] [Worker-Main-6/INFO]: [dx12-java] uniform table minecraft:pipeline/lines_solid_with_depth_bias (4 entries, CreateInfo binding max 3): [Projection, DynamicTransforms, Globals, Fog]
+[23:27:26] [Worker-Main-12/INFO]: [STDERR]: [dx12-java] [DIAG] minecraft:pipeline/lines_translucent inputElems=4 sems=[POSITION, TEXCOORD0, TEXCOORD1, TEXCOORD2]
+[23:27:26] [Worker-Main-12/INFO]: [dx12-java] minecraft:pipeline/lines_translucent COMPILE OK (handle=4294967345)
+[23:27:26] [Worker-Main-12/INFO]: [dx12-java] uniform table minecraft:pipeline/lines_translucent (4 entries, CreateInfo binding max 3): [Projection, DynamicTransforms, Globals, Fog]
+[23:27:26] [Worker-Main-14/INFO]: [STDERR]: [dx12-java] [DIAG] minecraft:pipeline/lines_translucent_no_depth_write inputElems=4 sems=[POSITION, TEXCOORD0, TEXCOORD1, TEXCOORD2]
+[23:27:26] [Worker-Main-14/INFO]: [dx12-java] minecraft:pipeline/lines_translucent_no_depth_write COMPILE OK (handle=4294967346)
+[23:27:26] [Worker-Main-14/INFO]: [dx12-java] uniform table minecraft:pipeline/lines_translucent_no_depth_write (4 entries, CreateInfo binding max 3): [Projection, DynamicTransforms, Globals, Fog]
+[23:27:26] [Worker-Main-4/INFO]: [STDERR]: [dx12-java] [DIAG] minecraft:pipeline/particles_opaque inputElems=4 sems=[POSITION, TEXCOORD0, TEXCOORD1, TEXCOORD2]
+[23:27:26] [Worker-Main-4/INFO]: [dx12-java] minecraft:pipeline/particles_opaque COMPILE OK (handle=4294967347)
+[23:27:26] [Worker-Main-4/INFO]: [dx12-java] uniform table minecraft:pipeline/particles_opaque (5 entries, CreateInfo binding max 4): [Projection, DynamicTransforms, Fog, Sampler2, Sampler0]
+[23:27:26] [Worker-Main-13/INFO]: [STDERR]: [dx12-java] [DIAG] minecraft:pipeline/particles_translucent inputElems=4 sems=[POSITION, TEXCOORD0, TEXCOORD1, TEXCOORD2]
+[23:27:26] [Worker-Main-13/INFO]: [dx12-java] minecraft:pipeline/particles_translucent COMPILE OK (handle=4294967348)
+[23:27:26] [Worker-Main-13/INFO]: [dx12-java] uniform table minecraft:pipeline/particles_translucent (5 entries, CreateInfo binding max 4): [Projection, DynamicTransforms, Fog, Sampler2, Sampler0]
+[23:27:26] [Worker-Main-15/INFO]: [STDERR]: [dx12-java] [DIAG] minecraft:pipeline/particles_weather inputElems=4 sems=[POSITION, TEXCOORD0, TEXCOORD1, TEXCOORD2]
+[23:27:26] [Worker-Main-15/INFO]: [dx12-java] minecraft:pipeline/particles_weather COMPILE OK (handle=4294967349)
+[23:27:26] [Worker-Main-15/INFO]: [dx12-java] uniform table minecraft:pipeline/particles_weather (5 entries, CreateInfo binding max 4): [Projection, DynamicTransforms, Fog, Sampler2, Sampler0]
+[23:27:26] [Worker-Main-8/INFO]: [STDERR]: [dx12-java] [DIAG] minecraft:pipeline/item_cutout inputElems=6 sems=[POSITION, TEXCOORD0, TEXCOORD1, TEXCOORD2, TEXCOORD3, TEXCOORD4]
+[23:27:26] [Worker-Main-8/INFO]: [dx12-java] minecraft:pipeline/item_cutout COMPILE OK (handle=4294967350)
+[23:27:26] [Worker-Main-8/INFO]: [dx12-java] uniform table minecraft:pipeline/item_cutout (7 entries, CreateInfo binding max 6): [Projection, DynamicTransforms, Lighting, Fog, Sampler2, Sampler1, Sampler0]
+[23:27:26] [Worker-Main-2/INFO]: [STDERR]: [dx12-java] [DIAG] minecraft:pipeline/item_cutout_glint inputElems=6 sems=[POSITION, TEXCOORD0, TEXCOORD1, TEXCOORD2, TEXCOORD3, TEXCOORD4]
+[23:27:26] [Worker-Main-2/INFO]: [dx12-java] minecraft:pipeline/item_cutout_glint COMPILE OK (handle=4294967351)
+[23:27:26] [Worker-Main-2/INFO]: [dx12-java] uniform table minecraft:pipeline/item_cutout_glint (9 entries, CreateInfo binding max 8): [Projection, DynamicTransforms, Lighting, Fog, Sampler2, Sampler1, Globals, GlintSampler, Sampler0]
+[23:27:26] [Worker-Main-7/INFO]: [STDERR]: [dx12-java] [DIAG] minecraft:pipeline/item_cutout_glint_special inputElems=7 sems=[POSITION, TEXCOORD0, TEXCOORD1, TEXCOORD2, TEXCOORD3, TEXCOORD4, TEXCOORD5]
+[23:27:26] [Worker-Main-7/INFO]: [dx12-java] minecraft:pipeline/item_cutout_glint_special COMPILE OK (handle=4294967352)
+[23:27:26] [Worker-Main-7/INFO]: [dx12-java] uniform table minecraft:pipeline/item_cutout_glint_special (9 entries, CreateInfo binding max 8): [Projection, DynamicTransforms, Lighting, Fog, Sampler2, Sampler1, Globals, GlintSampler, Sampler0]
+[23:27:26] [Worker-Main-1/INFO]: [STDERR]: [dx12-java] [DIAG] minecraft:pipeline/item_translucent inputElems=6 sems=[POSITION, TEXCOORD0, TEXCOORD1, TEXCOORD2, TEXCOORD3, TEXCOORD4]
+[23:27:26] [Worker-Main-1/INFO]: [dx12-java] minecraft:pipeline/item_translucent COMPILE OK (handle=4294967353)
+[23:27:26] [Worker-Main-1/INFO]: [dx12-java] uniform table minecraft:pipeline/item_translucent (7 entries, CreateInfo binding max 6): [Projection, DynamicTransforms, Lighting, Fog, Sampler2, Sampler1, Sampler0]
+[23:27:26] [Worker-Main-9/INFO]: [STDERR]: [dx12-java] [DIAG] minecraft:pipeline/item_translucent_glint inputElems=6 sems=[POSITION, TEXCOORD0, TEXCOORD1, TEXCOORD2, TEXCOORD3, TEXCOORD4]
+[23:27:26] [Worker-Main-9/INFO]: [dx12-java] minecraft:pipeline/item_translucent_glint COMPILE OK (handle=4294967354)
+[23:27:26] [Worker-Main-9/INFO]: [dx12-java] uniform table minecraft:pipeline/item_translucent_glint (9 entries, CreateInfo binding max 8): [Projection, DynamicTransforms, Lighting, Fog, Sampler2, Sampler1, Globals, GlintSampler, Sampler0]
+[23:27:26] [Worker-Main-5/INFO]: [STDERR]: [dx12-java] [DIAG] minecraft:pipeline/item_translucent_glint_special inputElems=7 sems=[POSITION, TEXCOORD0, TEXCOORD1, TEXCOORD2, TEXCOORD3, TEXCOORD4, TEXCOORD5]
+[23:27:26] [Worker-Main-5/INFO]: [dx12-java] minecraft:pipeline/item_translucent_glint_special COMPILE OK (handle=4294967355)
+[23:27:26] [Worker-Main-5/INFO]: [dx12-java] uniform table minecraft:pipeline/item_translucent_glint_special (9 entries, CreateInfo binding max 8): [Projection, DynamicTransforms, Lighting, Fog, Sampler2, Sampler1, Globals, GlintSampler, Sampler0]
+[23:27:26] [Worker-Main-10/INFO]: [STDERR]: [dx12-java] [DIAG] minecraft:pipeline/block_solid inputElems=4 sems=[POSITION, TEXCOORD0, TEXCOORD1, TEXCOORD2]
+[23:27:26] [Worker-Main-10/INFO]: [dx12-java] minecraft:pipeline/block_solid COMPILE OK (handle=4294967356)
+[23:27:26] [Worker-Main-10/INFO]: [dx12-java] uniform table minecraft:pipeline/block_solid (5 entries, CreateInfo binding max 4): [DynamicTransforms, Projection, Fog, Sampler2, Sampler0]
+[23:27:26] [Worker-Main-3/INFO]: [STDERR]: [dx12-java] [DIAG] minecraft:pipeline/block_cutout inputElems=4 sems=[POSITION, TEXCOORD0, TEXCOORD1, TEXCOORD2]
+[23:27:26] [Worker-Main-3/INFO]: [dx12-java] minecraft:pipeline/block_cutout COMPILE OK (handle=4294967357)
+[23:27:26] [Worker-Main-3/INFO]: [dx12-java] uniform table minecraft:pipeline/block_cutout (5 entries, CreateInfo binding max 4): [DynamicTransforms, Projection, Fog, Sampler2, Sampler0]
+[23:27:26] [Worker-Main-11/INFO]: [STDERR]: [dx12-java] [DIAG] minecraft:pipeline/block_translucent inputElems=4 sems=[POSITION, TEXCOORD0, TEXCOORD1, TEXCOORD2]
+[23:27:26] [Worker-Main-11/INFO]: [dx12-java] minecraft:pipeline/block_translucent COMPILE OK (handle=4294967358)
+[23:27:26] [Worker-Main-11/INFO]: [dx12-java] uniform table minecraft:pipeline/block_translucent (5 entries, CreateInfo binding max 4): [DynamicTransforms, Projection, Fog, Sampler2, Sampler0]
+[23:27:26] [Worker-Main-6/INFO]: [STDERR]: [dx12-java] [DIAG] minecraft:pipeline/text_world inputElems=4 sems=[POSITION, TEXCOORD0, TEXCOORD1, TEXCOORD2]
+[23:27:26] [Worker-Main-6/INFO]: [dx12-java] minecraft:pipeline/text_world COMPILE OK (handle=4294967359)
+[23:27:26] [Worker-Main-6/INFO]: [dx12-java] uniform table minecraft:pipeline/text_world (5 entries, CreateInfo binding max 4): [Projection, DynamicTransforms, Fog, Sampler2, Sampler0]
+[23:27:26] [Worker-Main-14/INFO]: [STDERR]: [dx12-java] [DIAG] minecraft:pipeline/text_world_grayscale inputElems=4 sems=[POSITION, TEXCOORD0, TEXCOORD1, TEXCOORD2]
+[23:27:26] [Worker-Main-14/INFO]: [dx12-java] minecraft:pipeline/text_world_grayscale COMPILE OK (handle=4294967360)
+[23:27:26] [Worker-Main-14/INFO]: [dx12-java] uniform table minecraft:pipeline/text_world_grayscale (5 entries, CreateInfo binding max 4): [Projection, DynamicTransforms, Fog, Sampler2, Sampler0]
+[23:27:26] [Worker-Main-13/INFO]: [STDERR]: [dx12-java] [DIAG] minecraft:pipeline/text_gui inputElems=3 sems=[POSITION, TEXCOORD0, TEXCOORD1]
+[23:27:26] [Worker-Main-13/INFO]: [dx12-java] minecraft:pipeline/text_gui COMPILE OK (handle=4294967361)
+[23:27:26] [Worker-Main-13/INFO]: [dx12-java] uniform table minecraft:pipeline/text_gui (3 entries, CreateInfo binding max 2): [Projection, DynamicTransforms, Sampler0]
+[23:27:26] [Worker-Main-8/INFO]: [STDERR]: [dx12-java] [DIAG] minecraft:pipeline/text_gui_grayscale inputElems=3 sems=[POSITION, TEXCOORD0, TEXCOORD1]
+[23:27:26] [Worker-Main-8/INFO]: [dx12-java] minecraft:pipeline/text_gui_grayscale COMPILE OK (handle=4294967362)
+[23:27:26] [Worker-Main-8/INFO]: [dx12-java] uniform table minecraft:pipeline/text_gui_grayscale (3 entries, CreateInfo binding max 2): [Projection, DynamicTransforms, Sampler0]
+[23:27:26] [Worker-Main-7/INFO]: [STDERR]: [dx12-java] [DIAG] minecraft:pipeline/text_world_polygon_offset inputElems=4 sems=[POSITION, TEXCOORD0, TEXCOORD1, TEXCOORD2]
+[23:27:26] [Worker-Main-7/INFO]: [dx12-java] minecraft:pipeline/text_world_polygon_offset COMPILE OK (handle=4294967363)
+[23:27:26] [Worker-Main-7/INFO]: [dx12-java] uniform table minecraft:pipeline/text_world_polygon_offset (5 entries, CreateInfo binding max 4): [Projection, DynamicTransforms, Fog, Sampler2, Sampler0]
+[23:27:26] [Worker-Main-9/INFO]: [STDERR]: [dx12-java] [DIAG] minecraft:pipeline/text_world_grayscale_polygon_offset inputElems=4 sems=[POSITION, TEXCOORD0, TEXCOORD1, TEXCOORD2]
+[23:27:26] [Worker-Main-9/INFO]: [dx12-java] minecraft:pipeline/text_world_grayscale_polygon_offset COMPILE OK (handle=4294967364)
+[23:27:26] [Worker-Main-9/INFO]: [dx12-java] uniform table minecraft:pipeline/text_world_grayscale_polygon_offset (5 entries, CreateInfo binding max 4): [Projection, DynamicTransforms, Fog, Sampler2, Sampler0]
+[23:27:26] [Worker-Main-10/INFO]: [STDERR]: [dx12-java] [DIAG] minecraft:pipeline/text_world_see_through inputElems=3 sems=[POSITION, TEXCOORD0, TEXCOORD1]
+[23:27:26] [Worker-Main-10/INFO]: [dx12-java] minecraft:pipeline/text_world_see_through COMPILE OK (handle=4294967365)
+[23:27:26] [Worker-Main-10/INFO]: [dx12-java] uniform table minecraft:pipeline/text_world_see_through (3 entries, CreateInfo binding max 2): [Projection, DynamicTransforms, Sampler0]
+[23:27:26] [Worker-Main-11/INFO]: [STDERR]: [dx12-java] [DIAG] minecraft:pipeline/text_world_grayscale_see_through inputElems=3 sems=[POSITION, TEXCOORD0, TEXCOORD1]
+[23:27:26] [Worker-Main-11/INFO]: [dx12-java] minecraft:pipeline/text_world_grayscale_see_through COMPILE OK (handle=4294967366)
+[23:27:26] [Worker-Main-11/INFO]: [dx12-java] uniform table minecraft:pipeline/text_world_grayscale_see_through (3 entries, CreateInfo binding max 2): [Projection, DynamicTransforms, Sampler0]
+[23:27:26] [Worker-Main-14/INFO]: [STDERR]: [dx12-java] [DIAG] minecraft:pipeline/gui_invert inputElems=2 sems=[POSITION, TEXCOORD0]
+[23:27:26] [Worker-Main-14/INFO]: [dx12-java] minecraft:pipeline/gui_invert COMPILE OK (handle=4294967367)
+[23:27:26] [Worker-Main-14/INFO]: [dx12-java] uniform table minecraft:pipeline/gui_invert (2 entries, CreateInfo binding max 1): [Projection, DynamicTransforms]
+[23:27:26] [Worker-Main-13/INFO]: [STDERR]: [dx12-java] [DIAG] minecraft:pipeline/gui_text_highlight inputElems=2 sems=[POSITION, TEXCOORD0]
+[23:27:26] [Worker-Main-13/INFO]: [dx12-java] minecraft:pipeline/gui_text_highlight COMPILE OK (handle=4294967368)
+[23:27:26] [Worker-Main-13/INFO]: [dx12-java] uniform table minecraft:pipeline/gui_text_highlight (2 entries, CreateInfo binding max 1): [Projection, DynamicTransforms]
+[23:27:26] [Worker-Main-7/INFO]: [STDERR]: [dx12-java] [DIAG] minecraft:pipeline/gui_textured_premultiplied_alpha inputElems=3 sems=[POSITION, TEXCOORD0, TEXCOORD1]
+[23:27:26] [Worker-Main-7/INFO]: [dx12-java] minecraft:pipeline/gui_textured_premultiplied_alpha COMPILE OK (handle=4294967369)
+[23:27:26] [Worker-Main-7/INFO]: [dx12-java] uniform table minecraft:pipeline/gui_textured_premultiplied_alpha (3 entries, CreateInfo binding max 2): [Projection, DynamicTransforms, Sampler0]
+[23:27:26] [Worker-Main-5/INFO]: [STDERR]: [dx12-java] [DIAG] minecraft:pipeline/gui_opaque_textured_background inputElems=3 sems=[POSITION, TEXCOORD0, TEXCOORD1]
+[23:27:26] [Worker-Main-5/INFO]: [dx12-java] minecraft:pipeline/gui_opaque_textured_background COMPILE OK (handle=4294967370)
+[23:27:26] [Worker-Main-5/INFO]: [dx12-java] uniform table minecraft:pipeline/gui_opaque_textured_background (3 entries, CreateInfo binding max 2): [Projection, DynamicTransforms, Sampler0]
+[23:27:26] [Worker-Main-10/INFO]: [STDERR]: [dx12-java] [DIAG] minecraft:pipeline/gui_nausea_overlay inputElems=3 sems=[POSITION, TEXCOORD0, TEXCOORD1]
+[23:27:26] [Worker-Main-10/INFO]: [dx12-java] minecraft:pipeline/gui_nausea_overlay COMPILE OK (handle=4294967371)
+[23:27:26] [Worker-Main-10/INFO]: [dx12-java] uniform table minecraft:pipeline/gui_nausea_overlay (3 entries, CreateInfo binding max 2): [Projection, DynamicTransforms, Sampler0]
+[23:27:26] [Worker-Main-6/INFO]: [STDERR]: [dx12-java] [DIAG] minecraft:pipeline/gui_vignette inputElems=3 sems=[POSITION, TEXCOORD0, TEXCOORD1]
+[23:27:26] [Worker-Main-6/INFO]: [dx12-java] minecraft:pipeline/gui_vignette COMPILE OK (handle=4294967372)
+[23:27:26] [Worker-Main-6/INFO]: [dx12-java] uniform table minecraft:pipeline/gui_vignette (3 entries, CreateInfo binding max 2): [Projection, DynamicTransforms, Sampler0]
+[23:27:26] [Worker-Main-14/INFO]: [STDERR]: [dx12-java] [DIAG] minecraft:pipeline/gui_crosshair inputElems=3 sems=[POSITION, TEXCOORD0, TEXCOORD1]
+[23:27:26] [Worker-Main-14/INFO]: [dx12-java] minecraft:pipeline/gui_crosshair COMPILE OK (handle=4294967373)
+[23:27:26] [Worker-Main-14/INFO]: [dx12-java] uniform table minecraft:pipeline/gui_crosshair (3 entries, CreateInfo binding max 2): [Projection, DynamicTransforms, Sampler0]
+[23:27:26] [Worker-Main-8/INFO]: [STDERR]: [dx12-java] [DIAG] minecraft:pipeline/beacon_beam__translucent inputElems=4 sems=[POSITION, TEXCOORD0, TEXCOORD1, TEXCOORD3]
+[23:27:26] [Worker-Main-8/INFO]: [dx12-java] minecraft:pipeline/beacon_beam__translucent COMPILE OK (handle=4294967374)
+[23:27:26] [Worker-Main-8/INFO]: [dx12-java] uniform table minecraft:pipeline/beacon_beam__translucent (4 entries, CreateInfo binding max 3): [Projection, DynamicTransforms, Fog, Sampler0]
+[23:27:26] [Worker-Main-13/INFO]: [STDERR]: [dx12-java] [DIAG] minecraft:pipeline/entity_shadow inputElems=6 sems=[POSITION, TEXCOORD0, TEXCOORD1, TEXCOORD3, TEXCOORD4, TEXCOORD5]
+[23:27:26] [Worker-Main-13/INFO]: [dx12-java] minecraft:pipeline/entity_shadow COMPILE OK (handle=4294967375)
+[23:27:26] [Worker-Main-13/INFO]: [dx12-java] uniform table minecraft:pipeline/entity_shadow (4 entries, CreateInfo binding max 3): [Projection, DynamicTransforms, Fog, Sampler0]
+[23:27:26] [Worker-Main-7/INFO]: [STDERR]: [dx12-java] [DIAG] minecraft:pipeline/world_border inputElems=2 sems=[POSITION, TEXCOORD0]
+[23:27:26] [Worker-Main-7/INFO]: [dx12-java] minecraft:pipeline/world_border COMPILE OK (handle=4294967376)
+[23:27:26] [Worker-Main-7/INFO]: [dx12-java] uniform table minecraft:pipeline/world_border (3 entries, CreateInfo binding max 2): [DynamicTransforms, Projection, Sampler0]
+[23:27:26] [Worker-Main-9/INFO]: [STDERR]: [dx12-java] [DIAG] minecraft:pipeline/crumbling inputElems=4 sems=[POSITION, TEXCOORD0, TEXCOORD1, TEXCOORD2]
+[23:27:26] [Worker-Main-9/INFO]: [dx12-java] minecraft:pipeline/crumbling COMPILE OK (handle=4294967377)
+[23:27:26] [Worker-Main-9/INFO]: [dx12-java] uniform table minecraft:pipeline/crumbling (4 entries, CreateInfo binding max 3): [Projection, DynamicTransforms, Fog, Sampler0]
+[23:27:26] [Worker-Main-1/INFO]: [STDERR]: [dx12-java] [DIAG] minecraft:pipeline/beacon_beam__opaque inputElems=4 sems=[POSITION, TEXCOORD0, TEXCOORD1, TEXCOORD3]
+[23:27:26] [Worker-Main-1/INFO]: [dx12-java] minecraft:pipeline/beacon_beam__opaque COMPILE OK (handle=4294967378)
+[23:27:26] [Worker-Main-1/INFO]: [dx12-java] uniform table minecraft:pipeline/beacon_beam__opaque (4 entries, CreateInfo binding max 3): [Projection, DynamicTransforms, Fog, Sampler0]
+[23:27:26] [Worker-Main-3/INFO]: [STDERR]: [dx12-java] [DIAG] minecraft:pipeline/additive_visual_effect__quads inputElems=2 sems=[POSITION, TEXCOORD0]
+[23:27:26] [Worker-Main-3/INFO]: [dx12-java] minecraft:pipeline/additive_visual_effect__quads COMPILE OK (handle=4294967379)
+[23:27:26] [Worker-Main-3/INFO]: [dx12-java] uniform table minecraft:pipeline/additive_visual_effect__quads (3 entries, CreateInfo binding max 2): [Projection, DynamicTransforms, Fog]
+[23:27:26] [Worker-Main-5/INFO]: [STDERR]: [dx12-java] [DIAG] minecraft:pipeline/additive_visual_effect__triangles inputElems=2 sems=[POSITION, TEXCOORD0]
+[23:27:26] [Worker-Main-5/INFO]: [dx12-java] minecraft:pipeline/additive_visual_effect__triangles COMPILE OK (handle=4294967380)
+[23:27:26] [Worker-Main-5/INFO]: [dx12-java] uniform table minecraft:pipeline/additive_visual_effect__triangles (3 entries, CreateInfo binding max 2): [Projection, DynamicTransforms, Fog]
+[23:27:26] [Worker-Main-10/INFO]: [STDERR]: [dx12-java] [DIAG] minecraft:pipeline/end_gateway inputElems=1 sems=[POSITION]
+[23:27:26] [Worker-Main-10/INFO]: [dx12-java] minecraft:pipeline/end_gateway COMPILE OK (handle=4294967381)
+[23:27:26] [Worker-Main-10/INFO]: [dx12-java] uniform table minecraft:pipeline/end_gateway (6 entries, CreateInfo binding max 5): [Projection, DynamicTransforms, Fog, Globals, Sampler0, Sampler1]
+[23:27:26] [Worker-Main-12/INFO]: [STDERR]: [dx12-java] [DIAG] minecraft:pipeline/end_portal inputElems=1 sems=[POSITION]
+[23:27:26] [Worker-Main-12/INFO]: [dx12-java] minecraft:pipeline/end_portal COMPILE OK (handle=4294967382)
+[23:27:26] [Worker-Main-12/INFO]: [dx12-java] uniform table minecraft:pipeline/end_portal (6 entries, CreateInfo binding max 5): [Projection, DynamicTransforms, Fog, Globals, Sampler0, Sampler1]
+[23:27:26] [Worker-Main-11/INFO]: [STDERR]: [dx12-java] [DIAG] minecraft:pipeline/end_portal_gui inputElems=1 sems=[POSITION]
+[23:27:26] [Worker-Main-11/INFO]: [dx12-java] minecraft:pipeline/end_portal_gui COMPILE OK (handle=4294967383)
+[23:27:26] [Worker-Main-11/INFO]: [dx12-java] uniform table minecraft:pipeline/end_portal_gui (6 entries, CreateInfo binding max 5): [Projection, DynamicTransforms, Fog, Globals, Sampler0, Sampler1]
+[23:27:26] [Render thread/INFO]: OpenAL initialized on device OpenAL Soft on AORUS FO27Q2 (AMD High Definition Audio Device)
+[23:27:26] [Render thread/INFO]: Sound engine started
+[23:27:26] [Render thread/INFO]: Created: 512x256x0 minecraft:textures/atlas/particles.png-atlas
+[23:27:26] [Render thread/INFO]: Created: 256x128x0 minecraft:textures/atlas/celestials.png-atlas
+[23:27:26] [Render thread/INFO]: Created: 128x128x0 minecraft:textures/atlas/decorated_pot.png-atlas
+[23:27:26] [Render thread/INFO]: Created: 512x256x0 minecraft:textures/atlas/paintings.png-atlas
+[23:27:26] [Render thread/INFO]: Created: 1024x512x0 minecraft:textures/atlas/shield_patterns.png-atlas
+[23:27:26] [Render thread/INFO]: Created: 1024x512x0 minecraft:textures/atlas/banner_patterns.png-atlas
+[23:27:26] [Render thread/INFO]: Created: 2048x2048x4 minecraft:textures/atlas/blocks.png-atlas
+[23:27:27] [Render thread/INFO]: Created: 1024x512x0 minecraft:textures/atlas/items.png-atlas
+[23:27:27] [dx12-exit-watchdog/INFO]: [STDERR]: [dx12-java] watchdog: cached render thread name='Render thread' after 1 thread-list walks; polling isAlive() from here (no per-tick stack capture)
+[23:27:28] [Render thread/INFO]: Created: 1024x1024x0 minecraft:textures/atlas/gui.png-atlas
+[23:27:28] [Render thread/INFO]: Created: 128x64x0 minecraft:textures/atlas/map_decorations.png-atlas
+[23:27:28] [Render thread/INFO]: Created: 512x512x0 minecraft:textures/atlas/chest.png-atlas
+[23:27:28] [Render thread/INFO]: Created: 512x512x0 minecraft:textures/atlas/shulker_boxes.png-atlas
+[23:27:28] [Render thread/INFO]: [STDERR]: [dx12-debug] onResourceLoadFinished() called
+[23:27:28] [Render thread/INFO]: [STDERR]: [dx12-debug] onGameLoadFinished() called — gameLoadFinished flips to true
+[23:27:28] [Download-2/INFO]: Could not authorize you against Realms server: java.lang.RuntimeException: Failed to parse into SignedJWT: 0
+[23:27:28] [Download-2/ERROR]: Couldn't connect to realms
+com.mojang.realmsclient.exception.RealmsServiceException: Realms authentication error with message 'java.lang.RuntimeException: Failed to parse into SignedJWT: 0'
+	at knot//com.mojang.realmsclient.client.RealmsClient.execute(RealmsClient.java:703)
+	at knot//com.mojang.realmsclient.client.RealmsClient.execute(RealmsClient.java:674)
+	at knot//com.mojang.realmsclient.client.RealmsClient.clientCompatible(RealmsClient.java:372)
+	at knot//com.mojang.realmsclient.RealmsAvailability.lambda$check$0(RealmsAvailability.java:48)
+	at java.base/java.util.concurrent.CompletableFuture$AsyncSupply.run(Unknown Source)
+	at java.base/java.util.concurrent.ThreadPoolExecutor.runWorker(Unknown Source)
+	at java.base/java.util.concurrent.ThreadPoolExecutor$Worker.run(Unknown Source)
+	at java.base/java.lang.Thread.run(Unknown Source)
+[23:27:29] [Render thread/INFO]: [STDERR]: [dx12-diag] draws=256 indexed=256 diagCalls=256 clockReads=1 (1 per 256 calls) texBinds=21890 texPairAllocs=0 batchFlushes=0 batchDraws=0 batchFallbacks=0 pipeline=minecraft:pipeline/gui_mojang_logo idx=12 inst=1
+[23:27:30] [Render thread/INFO]: [STDERR]: [bench] BENCH openWorld('FrozenAB2') attempt 1 at tick 100
+[23:27:30] [Render thread/INFO]: [STDERR]: [dx12-java] [DIAG] minecraft:blur/0 inputElems=0 sems=[]
+[23:27:30] [Render thread/INFO]: [dx12-java] minecraft:blur/0 COMPILE OK (handle=4294967384)
+[23:27:30] [Render thread/INFO]: [dx12-java] uniform table minecraft:blur/0 (4 entries, CreateInfo binding max 3): [SamplerInfo, BlurConfig, Globals, InSampler]
+[23:27:30] [Render thread/INFO]: [STDERR]: [dx12-java] [DIAG] minecraft:blur/1 inputElems=0 sems=[]
+[23:27:30] [Render thread/INFO]: [dx12-java] minecraft:blur/1 COMPILE OK (handle=4294967385)
+[23:27:30] [Render thread/INFO]: [dx12-java] uniform table minecraft:blur/1 (4 entries, CreateInfo binding max 3): [SamplerInfo, BlurConfig, Globals, InSampler]
+[23:27:30] [Render thread/INFO]: [STDERR]: [dx12-java] [DIAG] minecraft:blur/2 inputElems=0 sems=[]
+[23:27:30] [Render thread/INFO]: [dx12-java] minecraft:blur/2 COMPILE OK (handle=4294967386)
+[23:27:30] [Render thread/INFO]: [dx12-java] uniform table minecraft:blur/2 (4 entries, CreateInfo binding max 3): [SamplerInfo, BlurConfig, Globals, InSampler]
+[23:27:30] [Render thread/INFO]: [STDERR]: [dx12-java] [DIAG] minecraft:blur/3 inputElems=0 sems=[]
+[23:27:30] [Render thread/INFO]: [dx12-java] minecraft:blur/3 COMPILE OK (handle=4294967387)
+[23:27:30] [Render thread/INFO]: [dx12-java] uniform table minecraft:blur/3 (4 entries, CreateInfo binding max 3): [SamplerInfo, BlurConfig, Globals, InSampler]
+[23:27:30] [Render thread/INFO]: [STDERR]: [dx12-java] [DIAG] minecraft:blur/4 inputElems=0 sems=[]
+[23:27:31] [Render thread/INFO]: [dx12-java] minecraft:blur/4 COMPILE OK (handle=4294967388)
+[23:27:31] [Render thread/INFO]: [dx12-java] uniform table minecraft:blur/4 (4 entries, CreateInfo binding max 3): [SamplerInfo, BlurConfig, Globals, InSampler]
+[23:27:31] [Render thread/INFO]: [STDERR]: [dx12-java] [DIAG] minecraft:blur/5 inputElems=0 sems=[]
+[23:27:31] [Render thread/INFO]: [dx12-java] minecraft:blur/5 COMPILE OK (handle=4294967389)
+[23:27:31] [Render thread/INFO]: [dx12-java] uniform table minecraft:blur/5 (4 entries, CreateInfo binding max 3): [SamplerInfo, BlurConfig, Globals, InSampler]
+[23:27:31] [Worker-Main-6/INFO]: Loaded 1919 advancements
+[23:27:31] [Render thread/INFO]: [STDERR]: [dx12-debug] Minecraft.doWorldLoad() ENTERED — world loading started
+[23:27:31] [Render thread/INFO]: Applied 0 biome modifications to 0 of 68 new biomes in 589.2 μs
+[23:27:31] [Server thread/INFO]: Starting integrated minecraft server version 26.4
+[23:27:31] [Server thread/INFO]: Loading 0 persistent chunks...
+[23:27:31] [Server thread/INFO]: Preparing spawn area: 16%
+[23:27:31] [Server thread/INFO]: Saving chunks for level 'ServerLevel[FrozenAB2]'/minecraft:overworld
+[23:27:31] [Server thread/INFO]: Saving chunks for level 'ServerLevel[FrozenAB2]'/minecraft:the_end
+[23:27:31] [Server thread/INFO]: Saving chunks for level 'ServerLevel[FrozenAB2]'/minecraft:the_nether
+[23:27:32] [Server thread/INFO]: Loading 48 chunks for player spawn...
+[23:27:32] [Server thread/INFO]: Preparing spawn area: 16%
+[23:27:32] [Server thread/INFO]: Time elapsed: 673 ms
+[23:27:32] [Server thread/INFO]: FactoryBench[local:E:9a3436b9] logged in with entity id 1 at (12.5, 79.0, -391.5)
+[23:27:32] [Server thread/INFO]: System chat: FactoryBench joined the game
+[23:27:32] [Netty Local IO #1/INFO]: [STDERR]: [dx12-debug] ClientPacketListener.handleLogin() called — login packet received
+[23:27:32] [Render thread/INFO]: [STDERR]: [dx12-debug] ClientPacketListener.handleLogin() called — login packet received
+[23:27:32] [Render thread/INFO]: [STDERR]: [dx12-debug] Minecraft.setLevel() called: level=non-null
+[23:27:32] [Render thread/INFO]: [STDERR]: [bench] loaded 1 scenarios from C:\Users\ShibbityShwab\Documents\deepseek-harness\default-workspace\mc-redstone-dx12\eval\scenarios\nrc-deadband-long.json (settle=stable rows: 1)
+[23:27:32] [Server thread/INFO]: Changing view distance to 12, from 10
+[23:27:32] [Server thread/INFO]: Changing simulation distance to 12, from 0
+[23:27:32] [Render thread/INFO]: [STDERR]: [bench] original pose 12.50,79.00,-391.50 yaw=0.0 pitch=0.0
+[23:27:32] [Render thread/INFO]: [STDERR]: [bench] baseline commands applied (frozen time/weather, creative)
+[23:27:32] [Render thread/INFO]: [STDERR]: [bench] session start: world='FrozenAB2' scenarios=1 profileKeys=52 dll=02877688ed83 jar=redstonerender-1.6-ourDLL.jar
+[23:27:32] [Render thread/WARN]: Requested post effect does not exist: minecraft:end_of_frame
+[23:27:32] [Render thread/INFO]: [STDERR]: [rt-shadow] enabled (built-in mode, no shader pack) — capturing chunk geometry
+[23:27:32] [Render thread/INFO]: [STDERR]: [rt-shadow] invalidateCompiledGeometry scheduled (rebuilding all section meshes for RT capture)
+[23:27:32] [Render thread/INFO]: [STDERR]: [rt-shadow] rt_lighting=0 legacy sun-cone visibility mask
+[23:27:32] [Render thread/INFO]: [STDERR]: [rt-shadow] targets created 1715x964 colorFmt=RGBA8_UNORM visibility=RGBA16_FLOAT(uav) depth=0x200000049
+[23:27:32] [Render thread/INFO]: [STDERR]: [rt-shadow] camera fov: option=70.0deg projM00=92.09023 projM11=163.71597 tan=(1.2457012,0.70020753) aspect=1.7790457
+[23:27:32] [Render thread/INFO]: [STDERR]: [rt-shadow] camera basis: right=(-1.0,0.0,0.0) up=(0.0,1.0,0.0) fwd=(-0.0,-0.0,1.0) tan=(1.2457012,0.70020753) playerRot=0.0,0.0
+[23:27:32] [Render thread/INFO]: [STDERR]: [rt-shadow] status: dispatches=0 failed=1 composites=0 size=1715x964 guides=0/0 denoise=0/0 hand=0/0 radiance=0/0 reflections=0/0 lighting=0 stats=sections=0 built=0 tris=0 tlas=no | uploads[try=0 ok=0 nativeFalse=0 bytes=0 placeholderIdx=0 skip(layer=0 miss=0 small=0) removed=31751 materialGrids[active=0 done=0]]
+[23:27:32] [Render thread/INFO]: Resizing Dynamic Transforms UBO, capacity limit of 2 reached during a single frame. New capacity will be 4.
+[23:27:32] [Render thread/INFO]: Loaded 2 advancements
+[23:27:32] [Render thread/INFO]: Resizing Dynamic Transforms UBO, capacity limit of 4 reached during a single frame. New capacity will be 8.
+[23:27:32] [Render thread/INFO]: Resizing Dynamic Transforms UBO, capacity limit of 8 reached during a single frame. New capacity will be 16.
+[23:27:33] [Worker-Main-12/INFO]: [shaderpack] RT first chunk geometry: node=4398020296709 layer=SOLID packedBytes=3840 faceRecordBytes=32 (native decodes the packed stream; indices are a placeholder)
+[23:27:33] [Worker-Main-4/INFO]: [shaderpack] RT solid probe (layout reference): layer=SOLID records=166 decoded=166 bbox=[-0.47..16.53, -0.47..16.53, -0.47..16.53] inRange=166 idxFirst=
+[23:27:33] [Worker-Main-6/INFO]: [shaderpack] RT native 接受首个 section 几何: node=-4398071676924 layer=SOLID
+[23:27:33] [Render thread/INFO]: [STDERR]: [rt-shadow] first dispatch ok: 1715x964 depthView=0x50000209b visibility=0x600002063 strength=55%
+[23:27:33] [Render thread/INFO]: [STDERR]: [rt-shadow] shared G-buffer enabled (automatic for Ray Regeneration): one guide set for every consumer | gbuffer enabled=1 frames=0 fail=0 0x0 water=absent | gbuffer: enabled (waiting for the first dispatch) | guides normal=DERIVED(depth,silhouette-guarded,SHARED) albedo=ESTIMATED(colour/illuminant,sqrt-encoded,SHARED) roughness=TABLE(default 0.70 (water mask absent)) material=TABLE(0=opaque) labpbr=MISSING (no material table) depth=MISSING motion=MISSING class=OFF(depth-rule) prev-depth=legacy(prevW+12) rt-composite=off no-surface=sky+cloud+water(depth rule 3.0e-4) signal=direct-diffuse
+[23:27:33] [Render thread/INFO]: [STDERR]: [rt-shadow] first shared G-buffer frame ok: 1715x964 in=depth(REAL)+mv(REAL)+colour+visibility out=normals/albedo/roughness/material | gbuffer enabled=1 frames=1 fail=0 1715x964 water=absent | gbuffer: ready | guides normal=DERIVED(depth,silhouette-guarded,SHARED) albedo=ESTIMATED(colour/illuminant,sqrt-encoded,SHARED) roughness=TABLE(default 0.70 (water mask absent)) material=TABLE(0=opaque) labpbr=MISSING (no material table) depth=REAL motion=REAL class=OFF(depth-rule) prev-depth=legacy(prevW+12) rt-composite=off no-surface=sky+cloud+water(depth rule 3.0e-4) signal=direct-diffuse
+[23:27:33] [Render thread/INFO]: [STDERR]: [rt-shadow] hand denoise deferred: shared G-buffer + Ray Regeneration own the filter chain (two redundant full-resolution passes skipped)
+[23:27:33] [Render thread/INFO]: [STDERR]: [rt-shadow] denoised target created 1715x964 fmt=R16_FLOAT(uav)
+[23:27:33] [Render thread/INFO]: [STDERR]: [rt-shadow] denoise enabled: FSR Ray Regeneration 1.2.1, signal=direct-diffuse (automatic shared G-buffer guides; legacy dominant-light-visibility only if the guides are unavailable), penumbra=0.0px | RayRegen: not initialized (enabled=1 signal=dominant-light-visibility penumbra=0.0px angularRadius=0.00465 rad) | tuning_requested=off (no RayRegen tuning overrides; provider defaults kept) pending_next_context=0 applied_to_current_context=(no context)
+[23:27:33] [Render thread/INFO]: [STDERR]: [rt-shadow] first denoised dispatch ok: 1715x964 in=RGBA16_FLOAT(raw mask) out=R16_FLOAT(visibility)
+[23:27:33] [Render thread/INFO]: [STDERR]: [rt-shadow] NRC enabled: FidelityFX Radiance Caching 0.9.0, grid=1/2, train=2048 samples every 1 frame(s), holdout=256, netAlbedo=0.6 (constant), roughness=0.9 (constant), debugView=0, lr=0.002 (constant), box snap=64 blocks, resets: box>0.05 cam>16.0blk sun>5.0deg cooldown=30 | GI composite: 35% in place, gain=1.0, mask(depth=0.06 normal=0.75), gamma=2.2, albedoPerPixel=measured | the FIRST ffx context in a process compiles the provider kernels and takes ~20 s
+[23:27:33] [Render thread/INFO]: [STDERR]: [rt-shadow] MASK SERIES armed (session start): 5 samples at frames 120..360 (+60 each) - steady state, not warm-up
+[23:27:33] [Render thread/INFO]: Resizing Chunk Sections UBO, capacity limit of 2 reached during a single frame. New capacity will be 32.
+[23:27:33] [Render thread/INFO]: [STDERR]: [rt-shadow] NRC prediction target 858x482 fmt=RGBA16_FLOAT(uav) for render 1715x964 + composite terms 1715x964
+[23:27:33] [Render thread/INFO]: [STDERR]: [rt-shadow] NRC ready: grid 858x482 (413556 samples) | NrcCache: provider/context/contract ready | provider='0.9.0' maxInference=1036288 maxTraining=2048 | grid=858x482(413556) render=1715x964 resDiv=2 holdout=256 train=2048/1 | live A-D frame path ready
+[23:27:33] [Render thread/INFO]: [STDERR]: [rt-shadow] first NRC frame ok: 1715x964 depth=0x50000209b pred=0x5000020ac grid=858x482 -> NrcCache: provider/context/contract ready | provider='0.9.0' maxInference=1036288 maxTraining=2048 | grid=858x482(413556) render=1715x964 resDiv=2 holdout=256 train=2048/1 | live frames=1 counters=0/0 canary=0x00000000 relL1=0.0000 kAmb=0.0000 kSun=0.0000 ratio=0.0000
+[23:27:33] [Render thread/INFO]: Resizing Chunk Sections UBO, capacity limit of 32 reached during a single frame. New capacity will be 64.
+[23:27:33] [Render thread/INFO]: Resizing Chunk Sections UBO, capacity limit of 64 reached during a single frame. New capacity will be 256.
+[23:27:33] [Render thread/INFO]: [STDERR]: [rt-shadow] nrc diag: counters=119302/586 canary=0xc0ffee | heldout relL1=0.8507 absL1=1.0060 meanTarget=1.1109 n=69 | train relL1=0.8560 n=586 roll=0.8507 lr=0.002000 resets=1 drift=0.0000 n=0 | GI ratio=3.0970 kAmb=0.2000 kSun=0.5500 flat=0.010/0.240 sh=0.013/0.080 side=0.013/0.080 cor=0.016/0.210 sceneLit/Sh=0.240/0.000 n=118647 | frames=3
+[23:27:33] [Render thread/INFO]: Resizing Chunk Sections UBO, capacity limit of 256 reached during a single frame. New capacity will be 512.
+[23:27:33] [Render thread/INFO]: Resizing Chunk Sections UBO, capacity limit of 512 reached during a single frame. New capacity will be 1024.
+[23:27:34] [Render thread/INFO]: [STDERR]: [dx12-diag] draws=10752 indexed=10752 diagCalls=10752 clockReads=42 (1 per 256 calls) texBinds=67949 texPairAllocs=0 batchFlushes=52 batchDraws=9071 batchFallbacks=0 pipeline=minecraft:pipeline/terrain_solid_improved_fog idx=4848 inst=1
+[23:27:34] [Render thread/INFO]: Resizing Chunk Sections UBO, capacity limit of 1024 reached during a single frame. New capacity will be 2048.
+[23:27:35] [Render thread/INFO]: [STDERR]: [rt-shadow] MASK GBUFFER gbuffer guides slot=1 1715x964 frames=37 | albedo(INPUT) encMean=0.548 encMax=1.000 linMean=0.454 linRGB=0.470/0.460/0.430 cover=100.0% | normals meanNdotL=0.671 pos=68.8% rough mean=0.82 min=0.70 max=1.00 mat0=100.0% mat1=0.0% mat2=0.0% | linZ min=0.00 mean=6.80 max=143.34 sky=41.0% | motion meanPx=0.00 maxPx=0.00 meanZ=-6.455 | spec mean=0.153 | hit=4.6% | sun=(-0.000,1.000,-0.000) strength=0.85 | bands=[y96 alb=1.000 linZ=0.000 sky=100.0% y289 alb=0.726 linZ=2.907 sky=65.8% y482 alb=0.719 linZ=5.672 sky=49.3% y674 alb=0.210 linZ=11.446 sky=0.0% y867 alb=0.172 linZ=4.607 sky=0.0%]
+[23:27:36] [Render thread/INFO]: [STDERR]: [rt-shadow] MASK SAMPLE frame=120 pose=12.50,80.62,-391.50 sunDeg=0.000
+[23:27:36] [Render thread/INFO]: [STDERR]: [rt-shadow] MASK EVIDENCE rt-mask 1715x964 min=0.000 mean=0.953 max=1.000 | shadowed(0)=4.7% lit(1)=95.2% penumbra=0.2% gradMean=0.5961 edge(>0.25)=4.930% | missProbe=100.0% ndlLit=0.496 ndlDark=0.236 -> penumbra present | wrote rt-shadow-mask.pgm | wrote rt-shadow-mask-raw-f0120.pgm
+[23:27:36] [Render thread/INFO]: [STDERR]: [rt-shadow] MASK EVIDENCE rt-mask-denoised 1715x964 min=0.000 mean=0.929 max=1.000 | shadowed(0)=3.6% lit(1)=78.4% penumbra=17.9% gradMean=0.2009 edge(>0.25)=5.388% | missProbe=-1.0% ndlLit=-1.000 ndlDark=-1.000 -> penumbra present | wrote rt-shadow-mask.pgm | wrote rt-shadow-mask-resolved-f0120.pgm
+[23:27:36] [Render thread/INFO]: [STDERR]: [rt-shadow] MASK EVIDENCE nrc-gi 1715x964 min=0.000 mean=0.009 max=0.206 | shadowed(0)=49.4% lit(1)=0.0% penumbra=50.6% gradMean=0.0118 edge(>0.25)=0.000% | missProbe=0.0% ndlLit=-1.000 ndlDark=0.000 -> penumbra present | wrote rt-shadow-mask.pgm | wrote rt-shadow-mask-terms-f0120.pgm
+[23:27:36] [Render thread/INFO]: [STDERR]: [rt-shadow] MASK RADIANCE rt-radiance slot=2 1715x964 meanRaw=1.2436 meanDen=1.2337 maxRaw=3.000 maxDen=3.000 | ratio(means)=0.992 mean(den/raw)=0.974 within5%=70.2% coverage=67.0% -> denoiser preserves radiance scale
+[23:27:37] [Render thread/INFO]: [STDERR]: [rt-shadow] MASK SAMPLE frame=180 pose=12.50,80.62,-391.50 sunDeg=0.000
+[23:27:37] [Render thread/INFO]: [STDERR]: [rt-shadow] MASK EVIDENCE rt-mask 1715x964 min=0.000 mean=0.952 max=1.000 | shadowed(0)=4.7% lit(1)=95.1% penumbra=0.2% gradMean=0.5945 edge(>0.25)=4.831% | missProbe=100.0% ndlLit=0.496 ndlDark=0.233 -> penumbra present | wrote rt-shadow-mask.pgm | wrote rt-shadow-mask-raw-f0180.pgm
+[23:27:37] [Render thread/INFO]: [STDERR]: [rt-shadow] MASK EVIDENCE rt-mask-denoised 1715x964 min=0.000 mean=0.926 max=1.000 | shadowed(0)=3.6% lit(1)=77.4% penumbra=19.0% gradMean=0.1941 edge(>0.25)=5.373% | missProbe=-1.0% ndlLit=-1.000 ndlDark=-1.000 -> penumbra present | wrote rt-shadow-mask.pgm | wrote rt-shadow-mask-resolved-f0180.pgm
+[23:27:37] [Render thread/INFO]: [STDERR]: [rt-shadow] MASK EVIDENCE nrc-gi 1715x964 min=0.000 mean=0.008 max=0.208 | shadowed(0)=49.6% lit(1)=0.0% penumbra=50.4% gradMean=0.0109 edge(>0.25)=0.000% | missProbe=0.0% ndlLit=-1.000 ndlDark=0.000 -> penumbra present | wrote rt-shadow-mask.pgm | wrote rt-shadow-mask-terms-f0180.pgm
+[23:27:37] [Render thread/INFO]: [STDERR]: [rt-shadow] MASK RADIANCE rt-radiance slot=2 1715x964 meanRaw=1.2434 meanDen=1.2327 maxRaw=3.000 maxDen=3.000 | ratio(means)=0.991 mean(den/raw)=0.966 within5%=69.8% coverage=67.0% -> denoiser preserves radiance scale
+[23:27:37] [Render thread/INFO]: [STDERR]: [rt-shadow] MASK SAMPLE frame=240 pose=12.50,80.62,-391.50 sunDeg=0.000
+[23:27:37] [Render thread/INFO]: [STDERR]: [rt-shadow] MASK EVIDENCE rt-mask 1715x964 min=0.000 mean=0.953 max=1.000 | shadowed(0)=4.6% lit(1)=95.2% penumbra=0.2% gradMean=0.5940 edge(>0.25)=4.962% | missProbe=100.0% ndlLit=0.497 ndlDark=0.233 -> penumbra present | wrote rt-shadow-mask.pgm | wrote rt-shadow-mask-raw-f0240.pgm
+[23:27:37] [Render thread/INFO]: [STDERR]: [rt-shadow] MASK EVIDENCE rt-mask-denoised 1715x964 min=0.000 mean=0.924 max=1.000 | shadowed(0)=3.6% lit(1)=76.7% penumbra=19.7% gradMean=0.1923 edge(>0.25)=5.484% | missProbe=-1.0% ndlLit=-1.000 ndlDark=-1.000 -> penumbra present | wrote rt-shadow-mask.pgm | wrote rt-shadow-mask-resolved-f0240.pgm
+[23:27:37] [Render thread/INFO]: [STDERR]: [rt-shadow] MASK EVIDENCE nrc-gi 1715x964 min=0.000 mean=0.007 max=0.102 | shadowed(0)=49.7% lit(1)=0.0% penumbra=50.3% gradMean=0.0103 edge(>0.25)=0.000% | missProbe=0.0% ndlLit=-1.000 ndlDark=0.000 -> penumbra present | wrote rt-shadow-mask.pgm | wrote rt-shadow-mask-terms-f0240.pgm
+[23:27:37] [Render thread/INFO]: [STDERR]: [rt-shadow] MASK RADIANCE rt-radiance slot=2 1715x964 meanRaw=1.2437 meanDen=1.2327 maxRaw=3.000 maxDen=3.000 | ratio(means)=0.991 mean(den/raw)=0.962 within5%=69.8% coverage=67.0% -> denoiser preserves radiance scale
+[23:27:37] [Render thread/INFO]: [STDERR]: [rt-shadow] ok dispatches=242 composites=242 size=1715x964 strength=55% denoise=242/242 radiance=0/0 reflections=0/0 pathTrace=0/0 nrcPath=0/0 lighting=0 stats=sections=453 built=831 tris=849352 tlas=yes | uploads[try=831 ok=831 nativeFalse=0 bytes=16114176 placeholderIdx=831 skip(layer=241 miss=0 small=0) removed=72334 materialGrids[active=453 done=0]]
+[23:27:38] [Render thread/INFO]: [STDERR]: [rt-shadow] MASK SAMPLE frame=300 pose=12.50,80.62,-391.50 sunDeg=0.000
+[23:27:38] [Render thread/INFO]: [STDERR]: [rt-shadow] MASK EVIDENCE rt-mask 1715x964 min=0.000 mean=0.953 max=1.000 | shadowed(0)=4.7% lit(1)=95.2% penumbra=0.2% gradMean=0.5959 edge(>0.25)=4.912% | missProbe=100.0% ndlLit=0.496 ndlDark=0.236 -> penumbra present | wrote rt-shadow-mask.pgm | wrote rt-shadow-mask-raw-f0300.pgm
+[23:27:38] [Render thread/INFO]: [STDERR]: [rt-shadow] MASK EVIDENCE rt-mask-denoised 1715x964 min=0.000 mean=0.922 max=1.000 | shadowed(0)=3.6% lit(1)=76.2% penumbra=20.1% gradMean=0.1894 edge(>0.25)=5.423% | missProbe=-1.0% ndlLit=-1.000 ndlDark=-1.000 -> penumbra present | wrote rt-shadow-mask.pgm | wrote rt-shadow-mask-resolved-f0300.pgm
+[23:27:38] [Render thread/INFO]: [STDERR]: [rt-shadow] MASK EVIDENCE nrc-gi 1715x964 min=0.000 mean=0.007 max=0.111 | shadowed(0)=49.7% lit(1)=0.0% penumbra=50.3% gradMean=0.0101 edge(>0.25)=0.000% | missProbe=0.0% ndlLit=-1.000 ndlDark=0.000 -> penumbra present | wrote rt-shadow-mask.pgm | wrote rt-shadow-mask-terms-f0300.pgm
+[23:27:38] [Render thread/INFO]: [STDERR]: [rt-shadow] MASK RADIANCE rt-radiance slot=2 1715x964 meanRaw=1.2437 meanDen=1.2326 maxRaw=3.000 maxDen=3.000 | ratio(means)=0.991 mean(den/raw)=0.959 within5%=69.6% coverage=67.0% -> denoiser preserves radiance scale
+[23:27:38] [Render thread/INFO]: [STDERR]: [dx12-diag] blitFromTexture #600 tex=0x20000004a
+[23:27:38] [Render thread/INFO]: [STDERR]: [dx12-java] transient staging: submits=600 blocksCreated=650 bytesCreated=367001600 avgBlocksPerSubmit=1.08 queuedFrames=2
+[23:27:38] [Render thread/INFO]: [STDERR]: [dx12-java] FSR4 present-path skipped (blit-path FSR already dispatched this frame) count=600 attempts=0 — fallback stays armed for a frame without blitFromTexture
+[23:27:38] [Render thread/INFO]: [STDERR]: [dx12-hud] gui-target=2560x1440 main-target=1715x964 window=2560x1440 frames=602
+[23:27:39] [Render thread/INFO]: [STDERR]: [rt-shadow] MASK SAMPLE frame=360 pose=12.50,80.62,-391.50 sunDeg=0.000
+[23:27:39] [Render thread/INFO]: [STDERR]: [rt-shadow] MASK EVIDENCE rt-mask 1715x964 min=0.000 mean=0.953 max=1.000 | shadowed(0)=4.7% lit(1)=95.2% penumbra=0.2% gradMean=0.5955 edge(>0.25)=4.960% | missProbe=100.0% ndlLit=0.496 ndlDark=0.235 -> penumbra present | wrote rt-shadow-mask.pgm | wrote rt-shadow-mask-raw-f0360.pgm
+[23:27:39] [Render thread/INFO]: [STDERR]: [rt-shadow] MASK EVIDENCE rt-mask-denoised 1715x964 min=0.000 mean=0.921 max=1.000 | shadowed(0)=3.6% lit(1)=75.9% penumbra=20.4% gradMean=0.1897 edge(>0.25)=5.498% | missProbe=-1.0% ndlLit=-1.000 ndlDark=-1.000 -> penumbra present | wrote rt-shadow-mask.pgm | wrote rt-shadow-mask-resolved-f0360.pgm
+[23:27:39] [Render thread/INFO]: [STDERR]: [rt-shadow] MASK EVIDENCE nrc-gi 1715x964 min=0.000 mean=0.007 max=0.099 | shadowed(0)=49.8% lit(1)=0.0% penumbra=50.2% gradMean=0.0100 edge(>0.25)=0.000% | missProbe=0.0% ndlLit=-1.000 ndlDark=0.000 -> penumbra present | wrote rt-shadow-mask.pgm | wrote rt-shadow-mask-terms-f0360.pgm
+[23:27:39] [Render thread/INFO]: [STDERR]: [rt-shadow] MASK RADIANCE rt-radiance slot=2 1715x964 meanRaw=1.2439 meanDen=1.2328 maxRaw=3.000 maxDen=3.000 | ratio(means)=0.991 mean(den/raw)=0.956 within5%=69.3% coverage=67.0% -> denoiser preserves radiance scale
+[23:27:39] [Render thread/INFO]: [STDERR]: [rt-shadow] MASK SERIES rt-mask          120=0.953 180=0.952 240=0.953 300=0.953 360=0.953
+[23:27:39] [Render thread/INFO]: [STDERR]: [rt-shadow] MASK SERIES rt-mask-hand     
+[23:27:39] [Render thread/INFO]: [STDERR]: [rt-shadow] MASK SERIES rt-mask-denoised 120=0.929 180=0.926 240=0.924 300=0.922 360=0.921
+[23:27:39] [Render thread/INFO]: [STDERR]: [dx12-diag] draws=391680 indexed=391680 diagCalls=391680 clockReads=1530 (1 per 256 calls) texBinds=132185 texPairAllocs=0 batchFlushes=1114 batchDraws=387636 batchFallbacks=0 pipeline=minecraft:pipeline/terrain_solid_improved_fog idx=3228 inst=1
+[23:27:39] [Render thread/INFO]: [STDERR]: [bench] sun calibrated: a(6000)=0.0000deg a(6100)=0.9035deg slope=+0.009035 deg/tick
+[23:27:39] [Render thread/INFO]: [STDERR]: [bench] scenario[0] 'nrc-deadband-long-forest' apply
+[23:27:39] [Render thread/INFO]: [STDERR]: [bench] WARN unknown profile key 'hdr'
+[23:27:39] [Worker-Main-8/INFO]: [shaderpack] RT material grid uploaded: node=39582383996932 sections=1 filled=578 roundTrip=(136, 72, -520)= 0
+[23:27:39] [Worker-Main-13/INFO]: [shaderpack] RT water scene first section: node=43980434702339 faces=520 indices=3072
+[23:27:39] [Worker-Main-12/INFO]: [shaderpack] water section census: node=48378480164867 glassBlocks=0
+[23:27:39] [Render thread/INFO]: [STDERR]: [rt-shadow] targets created 2560x1440 colorFmt=RGBA8_UNORM visibility=RGBA16_FLOAT(uav) depth=0x300000048
+[23:27:39] [Render thread/INFO]: [STDERR]: [rt-shadow] rt-materials probe: sections=197 at(130,-2147483648,-485) id=0 albedo=null
+[23:27:39] [Render thread/INFO]: [STDERR]: [rt-shadow] rtx_reflections probe ignored while rt_path_trace=1: path tracing owns indirect specular reflections
+[23:27:39] [Render thread/INFO]: [STDERR]: [rt-shadow] rtx_sky replacement ignored while rt_path_trace=1: hybrid-only display sky pass; path tracer keeps the vanilla carrier
+[23:27:39] [Render thread/INFO]: [STDERR]: [rt-path-trace] entity proxies: entities=0 blockEntities=1 heldItems=0 particles=23 boxes=24 cap=64 (TLAS proxy cubes: each box is one instance of a shared 6-face/12-triangle unit-cube BLAS in the main path-trace TLAS with a scale+translate AABB transform and flat proxy hit attributes; traced for primary/shadow/GI/reflection/transmission rays, not analytic-primary-only; capture budgets: entities<=24 blockEntities<=32 heldItems<=2 particles=remaining slots (at least 6), entity/block-entity candidates nearest-first; still AABB proxy cubes only: no skinned entity/player models, no block-entity/item/held-item meshes, no textured quads or UV/atlas sampling; block-entity boxes=block-cell AABB+0.002 (MC 26.4 has no BlockEntity.getRenderBoundingBox), map-colour tint, block-light/15 emission; held-item boxes=first-person camera-basis AABB approximation for non-empty main/offhand stacks; proxy emission is indirect-bounce only; word3=previous AABB centre+valid flag, currently unread by the shader; particleEnumeration=ok)
+[23:27:39] [Render thread/INFO]: [STDERR]: [rt-shadow] path-trace block atlas SRV bound: 2048x2048 mips=5 format=RGBA8_UNORM handle=0x6000002b6
+[23:27:39] [Render thread/INFO]: [STDERR]: [rt-shadow] path-trace LabPBR sidecar atlases: sprites=1332 labpbr_s=0 labpbr_n=0 decodeFail=0 flags=0 size=2048x2048 _s.emissiveTexels=0 _s.alpha255=0 uvOriginPadded=1332 uvOriginPadMax=16px uvPadExtruded=0 (19 ms)
+[23:27:39] [Render thread/INFO]: [STDERR]: [rt-path-trace] Stage-C linear-HDR preview targets created 2560x1440 signals=4 (RGBA16F) + dedicated RGBA8_UNORM primary guide + RGBA16F primary emission + RGBA16F full-RGB specular F0 guide + linear RGBA16F ping-pong targets
+[23:27:39] [Render thread/INFO]: [STDERR]: [rt-path-trace] primary guide=dedicated RGBA8_UNORM 2560x1440 native=u6 copy=dx12RtPathTraceGuideCopy preview=t5 layout=rgb:diffuseAlbedo8,a:128|F0_7; sentinel=0 (RR-independent)
+[23:27:39] [Render thread/INFO]: [STDERR]: [rt-path-trace] primary emission=RGBA16F 2560x1440 native=u10 copy=dx12RtPathTraceEmissionCopy preview=t6 additive=linear-HDR; sky=0
+[23:27:39] [Render thread/INFO]: [STDERR]: [rt-path-trace] primary specular F0 guide=RGBA16F 2560x1440 native=u9 copy=dx12RtPathTraceSpecularGuideCopy preview=t8 layout=rgb:sqrt(F0_rgb),a:1; fallback=scalar u6/legacy F0 replicated
+[23:27:39] [Render thread/INFO]: [STDERR]: [rt-path-trace] Stage-B guided preview first dispatch ok: 2560x1440 signals=4 lights=0 (four-signal path trace; denoised by native AMD RR when guides are ready)
+[23:27:39] [Render thread/INFO]: [STDERR]: [rt-path-trace] path signal mode=nrc-only env=DX12_PT_SIGNAL_MODE request=auto (raw IndirectDiffuse + NRC guides u4/u5 + dedicated guide u6 + emission u10; direct NEE, first-lobe-specular/water-secondary rays, IndirectSpecular and RR-guide writes skipped)
+[23:27:39] [Render thread/INFO]: [STDERR]: [rt-shadow] NRC path-trace bridge active: inference/training ran on the path-traced frame and its bounded correction was composited additively over the path preview | NrcCache: provider/context/contract ready | provider='0.9.0' maxInference=1036288 maxTraining=2048 | grid=858x482(413556) render=1715x964 resDiv=2 holdout=256 train=2048/1 | live frames=388 counters=245192/1199 canary=0x00C0FFEE relL1=0.2295 kAmb=0.2000 kSun=0.5500 ratio=0.1860
+[23:27:39] [Render thread/INFO]: [STDERR]: [dx12-java] FSR4 inputs pushed: depth=0x300000048 render=2560x1440
+[23:27:39] [Render thread/INFO]: [STDERR]: [rt-path-trace] Stage-C linear-HDR preview history active: 2560x1440 (camera-continuous, relative HDR clamp, 0.65 history mix)
+[23:27:40] [dx12-block-materials/INFO]: [STDERR]: [rt-materials] table: java=738 native=738 (673 ms) pbrSmooth=738 pbrMetal=0 pbrEmissive=0 optical[water=1 flowing=0 glass=2 stained=33 ice=8 leavesCutout=107 opaque=586 unknown=1] | textures=1322 labpbr_n=0 labpbr_s=0 decoded_fail=0
+[23:27:41] [Render thread/INFO]: [STDERR]: [dx12-rtx] lights: active=0 scanned=3757 radius=16 step=2
+[23:27:42] [Render thread/INFO]: [STDERR]: [rt-shadow] ok dispatches=388 composites=388 size=2560x1440 strength=100% denoise=388/388 radiance=0/0 reflections=0/0 pathTrace=56/56 nrcPath=56/56 lighting=0 stats=sections=589 built=1285 tris=1076744 tlas=yes | uploads[try=1790 ok=1790 nativeFalse=0 bytes=29165280 placeholderIdx=1571 skip(layer=241 miss=0 small=0) removed=79582 materialGrids[active=589 done=589]]
+[23:27:43] [Render thread/INFO]: [STDERR]: [rt-shadow] nrc diag: counters=923898/2043 canary=0xc0ffee | heldout relL1=1.6392 absL1=0.1234 meanTarget=0.0679 n=255 | train relL1=1.6506 n=2043 roll=0.9055 lr=0.002000 resets=4 drift=0.1638 n=255 | GI ratio=0.1860 kAmb=0.2000 kSun=0.5500 flat=0.000/0.000 sh=0.000/0.000 side=0.000/0.000 cor=0.000/0.000 sceneLit/Sh=0.000/0.000 n=0 | frames=480
+[23:27:43] [Render thread/INFO]: [STDERR]: [bench] scenario[0] settled stable after 117 frames (checks=5 stableWindowFrames=47 eps=0 built=1285); movedSinceStart[dSections=136 dBuilt=454 dTris=227392 tlasChanged=false dUploads(try=962 ok=962 reject=0 bytes=13095264) dRemoved=7248] lastWindow[dSections=0 dBuilt=0 dTris=0 tlasChanged=false dUploads(try=0 ok=0 reject=0 bytes=0) dRemoved=0]
+[23:27:44] [Render thread/INFO]: [STDERR]: [dx12-diag] draws=544256 indexed=544256 diagCalls=544256 clockReads=2126 (1 per 256 calls) texBinds=186908 texPairAllocs=0 batchFlushes=1630 batchDraws=538507 batchFallbacks=0 pipeline=minecraft:pipeline/terrain_solid_improved_fog idx=2016 inst=1
+[23:27:46] [Render thread/INFO]: [STDERR]: [rt-path-trace] entity proxies: entities=0 blockEntities=1 heldItems=0 particles=63 boxes=64 cap=64 (TLAS proxy cubes: each box is one instance of a shared 6-face/12-triangle unit-cube BLAS in the main path-trace TLAS with a scale+translate AABB transform and flat proxy hit attributes; traced for primary/shadow/GI/reflection/transmission rays, not analytic-primary-only; capture budgets: entities<=24 blockEntities<=32 heldItems<=2 particles=remaining slots (at least 6), entity/block-entity candidates nearest-first; still AABB proxy cubes only: no skinned entity/player models, no block-entity/item/held-item meshes, no textured quads or UV/atlas sampling; block-entity boxes=block-cell AABB+0.002 (MC 26.4 has no BlockEntity.getRenderBoundingBox), map-colour tint, block-light/15 emission; held-item boxes=first-person camera-basis AABB approximation for non-empty main/offhand stacks; proxy emission is indirect-bounce only; word3=previous AABB centre+valid flag, currently unread by the shader; particleEnumeration=ok)
+[23:27:47] [Render thread/INFO]: [STDERR]: [rt-shadow] ok dispatches=388 composites=388 size=2560x1440 strength=100% denoise=388/388 radiance=0/0 reflections=0/0 pathTrace=448/448 nrcPath=448/448 lighting=0 stats=sections=589 built=1285 tris=1076742 tlas=yes | uploads[try=1811 ok=1811 nativeFalse=0 bytes=29434624 placeholderIdx=1589 skip(layer=241 miss=0 small=0) removed=79582 materialGrids[active=589 done=589]]
+[23:27:48] [Render thread/INFO]: [STDERR]: [dx12-diag] blitFromTexture #1200 tex=0x400000047
+[23:27:48] [Render thread/INFO]: [STDERR]: [dx12-java] transient staging: submits=1200 blocksCreated=1265 bytesCreated=689438720 avgBlocksPerSubmit=1.05 queuedFrames=2
+[23:27:48] [Render thread/INFO]: [STDERR]: [dx12-java] FSR4 present-path skipped (blit-path FSR already dispatched this frame) count=1200 attempts=0 — fallback stays armed for a frame without blitFromTexture
+[23:27:48] [Render thread/INFO]: [STDERR]: [dx12-hud] gui-target=2560x1440 main-target=2560x1440 window=2560x1440 frames=1202
+[23:27:49] [Render thread/INFO]: [STDERR]: [dx12-diag] draws=941312 indexed=941312 diagCalls=941312 clockReads=3677 (1 per 256 calls) texBinds=262959 texPairAllocs=0 batchFlushes=2863 batchDraws=931834 batchFallbacks=0 pipeline=minecraft:pipeline/terrain_solid_improved_fog idx=1872 inst=1
+[23:27:49] [Render thread/INFO]: [STDERR]: [rt-path-trace] entity proxies: entities=0 blockEntities=1 heldItems=0 particles=63 boxes=64 cap=64 (TLAS proxy cubes: each box is one instance of a shared 6-face/12-triangle unit-cube BLAS in the main path-trace TLAS with a scale+translate AABB transform and flat proxy hit attributes; traced for primary/shadow/GI/reflection/transmission rays, not analytic-primary-only; capture budgets: entities<=24 blockEntities<=32 heldItems<=2 particles=remaining slots (at least 6), entity/block-entity candidates nearest-first; still AABB proxy cubes only: no skinned entity/player models, no block-entity/item/held-item meshes, no textured quads or UV/atlas sampling; block-entity boxes=block-cell AABB+0.002 (MC 26.4 has no BlockEntity.getRenderBoundingBox), map-colour tint, block-light/15 emission; held-item boxes=first-person camera-basis AABB approximation for non-empty main/offhand stacks; proxy emission is indirect-bounce only; word3=previous AABB centre+valid flag, currently unread by the shader; particleEnumeration=ok)
+[23:27:52] [Render thread/INFO]: [STDERR]: [rt-shadow] ok dispatches=388 composites=388 size=2560x1440 strength=100% denoise=388/388 radiance=0/0 reflections=0/0 pathTrace=867/867 nrcPath=867/867 lighting=0 stats=sections=589 built=1285 tris=1076736 tlas=yes | uploads[try=1839 ok=1839 nativeFalse=0 bytes=29987744 placeholderIdx=1614 skip(layer=241 miss=0 small=0) removed=79582 materialGrids[active=589 done=589]]
+[23:27:53] [Render thread/INFO]: [STDERR]: [rt-path-trace] entity proxies: entities=0 blockEntities=1 heldItems=0 particles=63 boxes=64 cap=64 (TLAS proxy cubes: each box is one instance of a shared 6-face/12-triangle unit-cube BLAS in the main path-trace TLAS with a scale+translate AABB transform and flat proxy hit attributes; traced for primary/shadow/GI/reflection/transmission rays, not analytic-primary-only; capture budgets: entities<=24 blockEntities<=32 heldItems<=2 particles=remaining slots (at least 6), entity/block-entity candidates nearest-first; still AABB proxy cubes only: no skinned entity/player models, no block-entity/item/held-item meshes, no textured quads or UV/atlas sampling; block-entity boxes=block-cell AABB+0.002 (MC 26.4 has no BlockEntity.getRenderBoundingBox), map-colour tint, block-light/15 emission; held-item boxes=first-person camera-basis AABB approximation for non-empty main/offhand stacks; proxy emission is indirect-bounce only; word3=previous AABB centre+valid flag, currently unread by the shader; particleEnumeration=ok)
+[23:27:53] [Render thread/INFO]: [STDERR]: [rt-shadow] nrc diag: counters=923888/2033 canary=0xc0ffee | heldout relL1=0.2955 absL1=0.0387 meanTarget=0.0609 n=255 | train relL1=0.2821 n=2033 roll=0.2902 lr=0.002000 resets=4 drift=0.1862 n=255 | GI ratio=0.1860 kAmb=0.2000 kSun=0.5500 flat=0.000/0.000 sh=0.000/0.000 side=0.000/0.000 cor=0.000/0.000 sceneLit/Sh=0.000/0.000 n=0 | frames=1306
+[23:27:54] [Render thread/INFO]: [STDERR]: [dx12-diag] draws=1344000 indexed=1344000 diagCalls=1344000 clockReads=5250 (1 per 256 calls) texBinds=339296 texPairAllocs=0 batchFlushes=4114 batchDraws=1330903 batchFallbacks=0 pipeline=minecraft:pipeline/terrain_solid_improved_fog idx=2046 inst=1
+[23:27:56] [Render thread/INFO]: [STDERR]: [dx12-diag] blitFromTexture #1800 tex=0x400000047
+[23:27:56] [Render thread/INFO]: [STDERR]: [dx12-java] transient staging: submits=1800 blocksCreated=1865 bytesCreated=1004011520 avgBlocksPerSubmit=1.04 queuedFrames=2
+[23:27:56] [Render thread/INFO]: [STDERR]: [dx12-java] FSR4 present-path skipped (blit-path FSR already dispatched this frame) count=1800 attempts=0 — fallback stays armed for a frame without blitFromTexture
+[23:27:56] [Render thread/INFO]: [STDERR]: [dx12-hud] gui-target=2560x1440 main-target=2560x1440 window=2560x1440 frames=1802
+[23:27:56] [Render thread/INFO]: [STDERR]: [rt-path-trace] entity proxies: entities=0 blockEntities=1 heldItems=0 particles=63 boxes=64 cap=64 (TLAS proxy cubes: each box is one instance of a shared 6-face/12-triangle unit-cube BLAS in the main path-trace TLAS with a scale+translate AABB transform and flat proxy hit attributes; traced for primary/shadow/GI/reflection/transmission rays, not analytic-primary-only; capture budgets: entities<=24 blockEntities<=32 heldItems<=2 particles=remaining slots (at least 6), entity/block-entity candidates nearest-first; still AABB proxy cubes only: no skinned entity/player models, no block-entity/item/held-item meshes, no textured quads or UV/atlas sampling; block-entity boxes=block-cell AABB+0.002 (MC 26.4 has no BlockEntity.getRenderBoundingBox), map-colour tint, block-light/15 emission; held-item boxes=first-person camera-basis AABB approximation for non-empty main/offhand stacks; proxy emission is indirect-bounce only; word3=previous AABB centre+valid flag, currently unread by the shader; particleEnumeration=ok)
+[23:27:57] [Render thread/INFO]: [STDERR]: [rt-shadow] ok dispatches=388 composites=388 size=2560x1440 strength=100% denoise=388/388 radiance=0/0 reflections=0/0 pathTrace=1291/1291 nrcPath=1291/1291 lighting=0 stats=sections=589 built=1285 tris=1076748 tlas=yes | uploads[try=1863 ok=1863 nativeFalse=0 bytes=30392672 placeholderIdx=1635 skip(layer=241 miss=0 small=0) removed=79582 materialGrids[active=589 done=589]]
+[23:27:59] [Render thread/INFO]: [STDERR]: [dx12-diag] draws=1755648 indexed=1755648 diagCalls=1755648 clockReads=6858 (1 per 256 calls) texBinds=415814 texPairAllocs=0 batchFlushes=5392 batchDraws=1738585 batchFallbacks=0 pipeline=minecraft:pipeline/terrain_solid_improved_fog idx=2484 inst=1
+[23:28:00] [Render thread/INFO]: [STDERR]: [rt-path-trace] entity proxies: entities=0 blockEntities=1 heldItems=0 particles=63 boxes=64 cap=64 (TLAS proxy cubes: each box is one instance of a shared 6-face/12-triangle unit-cube BLAS in the main path-trace TLAS with a scale+translate AABB transform and flat proxy hit attributes; traced for primary/shadow/GI/reflection/transmission rays, not analytic-primary-only; capture budgets: entities<=24 blockEntities<=32 heldItems<=2 particles=remaining slots (at least 6), entity/block-entity candidates nearest-first; still AABB proxy cubes only: no skinned entity/player models, no block-entity/item/held-item meshes, no textured quads or UV/atlas sampling; block-entity boxes=block-cell AABB+0.002 (MC 26.4 has no BlockEntity.getRenderBoundingBox), map-colour tint, block-light/15 emission; held-item boxes=first-person camera-basis AABB approximation for non-empty main/offhand stacks; proxy emission is indirect-bounce only; word3=previous AABB centre+valid flag, currently unread by the shader; particleEnumeration=ok)
+[23:28:02] [Render thread/INFO]: [STDERR]: [rt-shadow] ok dispatches=388 composites=388 size=2560x1440 strength=100% denoise=388/388 radiance=0/0 reflections=0/0 pathTrace=1702/1702 nrcPath=1702/1702 lighting=0 stats=sections=589 built=1285 tris=1076744 tlas=yes | uploads[try=1889 ok=1889 nativeFalse=0 bytes=30874368 placeholderIdx=1659 skip(layer=241 miss=0 small=0) removed=79582 materialGrids[active=589 done=589]]
+[23:28:03] [Render thread/INFO]: [STDERR]: [dx12-diag] blitFromTexture #2400 tex=0x400000047
+[23:28:03] [Render thread/INFO]: [STDERR]: [dx12-java] transient staging: submits=2400 blocksCreated=2465 bytesCreated=1318584320 avgBlocksPerSubmit=1.03 queuedFrames=2
+[23:28:03] [Render thread/INFO]: [STDERR]: [dx12-java] FSR4 present-path skipped (blit-path FSR already dispatched this frame) count=2400 attempts=0 — fallback stays armed for a frame without blitFromTexture
+[23:28:03] [Render thread/INFO]: [STDERR]: [dx12-hud] gui-target=2560x1440 main-target=2560x1440 window=2560x1440 frames=2402
+[23:28:03] [Render thread/INFO]: [STDERR]: [rt-shadow] nrc diag: counters=923893/2038 canary=0xc0ffee | heldout relL1=0.2007 absL1=0.0379 meanTarget=0.0932 n=255 | train relL1=0.2322 n=2038 roll=0.2711 lr=0.002000 resets=4 drift=0.2086 n=255 | GI ratio=0.1860 kAmb=0.2000 kSun=0.5500 flat=0.000/0.000 sh=0.000/0.000 side=0.000/0.000 cor=0.000/0.000 sceneLit/Sh=0.000/0.000 n=0 | frames=2144
+[23:28:04] [Render thread/INFO]: [STDERR]: [rt-path-trace] entity proxies: entities=0 blockEntities=1 heldItems=0 particles=63 boxes=64 cap=64 (TLAS proxy cubes: each box is one instance of a shared 6-face/12-triangle unit-cube BLAS in the main path-trace TLAS with a scale+translate AABB transform and flat proxy hit attributes; traced for primary/shadow/GI/reflection/transmission rays, not analytic-primary-only; capture budgets: entities<=24 blockEntities<=32 heldItems<=2 particles=remaining slots (at least 6), entity/block-entity candidates nearest-first; still AABB proxy cubes only: no skinned entity/player models, no block-entity/item/held-item meshes, no textured quads or UV/atlas sampling; block-entity boxes=block-cell AABB+0.002 (MC 26.4 has no BlockEntity.getRenderBoundingBox), map-colour tint, block-light/15 emission; held-item boxes=first-person camera-basis AABB approximation for non-empty main/offhand stacks; proxy emission is indirect-bounce only; word3=previous AABB centre+valid flag, currently unread by the shader; particleEnumeration=ok)
+[23:28:04] [Render thread/INFO]: [STDERR]: [dx12-diag] draws=2155520 indexed=2155520 diagCalls=2155520 clockReads=8420 (1 per 256 calls) texBinds=492614 texPairAllocs=0 batchFlushes=6634 batchDraws=2134783 batchFallbacks=0 pipeline=minecraft:pipeline/terrain_solid_improved_fog idx=2160 inst=1
+[23:28:07] [Render thread/INFO]: [STDERR]: [rt-path-trace] entity proxies: entities=0 blockEntities=1 heldItems=0 particles=63 boxes=64 cap=64 (TLAS proxy cubes: each box is one instance of a shared 6-face/12-triangle unit-cube BLAS in the main path-trace TLAS with a scale+translate AABB transform and flat proxy hit attributes; traced for primary/shadow/GI/reflection/transmission rays, not analytic-primary-only; capture budgets: entities<=24 blockEntities<=32 heldItems<=2 particles=remaining slots (at least 6), entity/block-entity candidates nearest-first; still AABB proxy cubes only: no skinned entity/player models, no block-entity/item/held-item meshes, no textured quads or UV/atlas sampling; block-entity boxes=block-cell AABB+0.002 (MC 26.4 has no BlockEntity.getRenderBoundingBox), map-colour tint, block-light/15 emission; held-item boxes=first-person camera-basis AABB approximation for non-empty main/offhand stacks; proxy emission is indirect-bounce only; word3=previous AABB centre+valid flag, currently unread by the shader; particleEnumeration=ok)
+[23:28:07] [Render thread/INFO]: [STDERR]: [rt-shadow] ok dispatches=388 composites=388 size=2560x1440 strength=100% denoise=388/388 radiance=0/0 reflections=0/0 pathTrace=2122/2122 nrcPath=2122/2122 lighting=0 stats=sections=589 built=1285 tris=1076750 tlas=yes | uploads[try=1909 ok=1909 nativeFalse=0 bytes=31253152 placeholderIdx=1676 skip(layer=241 miss=0 small=0) removed=79582 materialGrids[active=589 done=589]]
+[23:28:09] [Render thread/INFO]: [STDERR]: [dx12-diag] draws=2558208 indexed=2558208 diagCalls=2558208 clockReads=9993 (1 per 256 calls) texBinds=568855 texPairAllocs=0 batchFlushes=7885 batchDraws=2533852 batchFallbacks=0 pipeline=minecraft:pipeline/terrain_solid_improved_fog idx=2676 inst=1
+[23:28:10] [Render thread/INFO]: [STDERR]: [dx12-diag] blitFromTexture #3000 tex=0x400000047
+[23:28:10] [Render thread/INFO]: [STDERR]: [dx12-java] transient staging: submits=3000 blocksCreated=3065 bytesCreated=1633157120 avgBlocksPerSubmit=1.02 queuedFrames=2
+[23:28:10] [Render thread/INFO]: [STDERR]: [dx12-java] FSR4 present-path skipped (blit-path FSR already dispatched this frame) count=3000 attempts=0 — fallback stays armed for a frame without blitFromTexture
+[23:28:10] [Render thread/INFO]: [STDERR]: [dx12-hud] gui-target=2560x1440 main-target=2560x1440 window=2560x1440 frames=3002
+[23:28:11] [Render thread/INFO]: [STDERR]: [rt-path-trace] entity proxies: entities=0 blockEntities=1 heldItems=0 particles=63 boxes=64 cap=64 (TLAS proxy cubes: each box is one instance of a shared 6-face/12-triangle unit-cube BLAS in the main path-trace TLAS with a scale+translate AABB transform and flat proxy hit attributes; traced for primary/shadow/GI/reflection/transmission rays, not analytic-primary-only; capture budgets: entities<=24 blockEntities<=32 heldItems<=2 particles=remaining slots (at least 6), entity/block-entity candidates nearest-first; still AABB proxy cubes only: no skinned entity/player models, no block-entity/item/held-item meshes, no textured quads or UV/atlas sampling; block-entity boxes=block-cell AABB+0.002 (MC 26.4 has no BlockEntity.getRenderBoundingBox), map-colour tint, block-light/15 emission; held-item boxes=first-person camera-basis AABB approximation for non-empty main/offhand stacks; proxy emission is indirect-bounce only; word3=previous AABB centre+valid flag, currently unread by the shader; particleEnumeration=ok)
+[23:28:12] [Render thread/INFO]: [STDERR]: [rt-shadow] ok dispatches=388 composites=388 size=2560x1440 strength=100% denoise=388/388 radiance=0/0 reflections=0/0 pathTrace=2542/2542 nrcPath=2542/2542 lighting=0 stats=sections=589 built=1285 tris=1076754 tlas=yes | uploads[try=1911 ok=1911 nativeFalse=0 bytes=31326496 placeholderIdx=1678 skip(layer=241 miss=0 small=0) removed=79582 materialGrids[active=589 done=589]]
+[23:28:13] [Render thread/INFO]: [STDERR]: [rt-shadow] nrc diag: counters=923896/2041 canary=0xc0ffee | heldout relL1=0.1830 absL1=0.0321 meanTarget=0.0750 n=255 | train relL1=0.2248 n=2041 roll=0.2510 lr=0.002000 resets=4 drift=0.1621 n=255 | GI ratio=0.1860 kAmb=0.2000 kSun=0.5500 flat=0.000/0.000 sh=0.000/0.000 side=0.000/0.000 cor=0.000/0.000 sceneLit/Sh=0.000/0.000 n=0 | frames=2981
+[23:28:14] [Render thread/INFO]: [STDERR]: [dx12-diag] draws=2966016 indexed=2966016 diagCalls=2966016 clockReads=11586 (1 per 256 calls) texBinds=645305 texPairAllocs=0 batchFlushes=9151 batchDraws=2937706 batchFallbacks=0 pipeline=minecraft:pipeline/terrain_solid_improved_fog idx=2838 inst=1
+[23:28:14] [Render thread/INFO]: [STDERR]: [rt-path-trace] entity proxies: entities=0 blockEntities=1 heldItems=0 particles=63 boxes=64 cap=64 (TLAS proxy cubes: each box is one instance of a shared 6-face/12-triangle unit-cube BLAS in the main path-trace TLAS with a scale+translate AABB transform and flat proxy hit attributes; traced for primary/shadow/GI/reflection/transmission rays, not analytic-primary-only; capture budgets: entities<=24 blockEntities<=32 heldItems<=2 particles=remaining slots (at least 6), entity/block-entity candidates nearest-first; still AABB proxy cubes only: no skinned entity/player models, no block-entity/item/held-item meshes, no textured quads or UV/atlas sampling; block-entity boxes=block-cell AABB+0.002 (MC 26.4 has no BlockEntity.getRenderBoundingBox), map-colour tint, block-light/15 emission; held-item boxes=first-person camera-basis AABB approximation for non-empty main/offhand stacks; proxy emission is indirect-bounce only; word3=previous AABB centre+valid flag, currently unread by the shader; particleEnumeration=ok)
+[23:28:17] [Render thread/INFO]: [STDERR]: [dx12-diag] blitFromTexture #3600 tex=0x400000047
+[23:28:17] [Render thread/INFO]: [STDERR]: [dx12-java] transient staging: submits=3600 blocksCreated=3665 bytesCreated=1947729920 avgBlocksPerSubmit=1.02 queuedFrames=2
+[23:28:17] [Render thread/INFO]: [STDERR]: [dx12-java] FSR4 present-path skipped (blit-path FSR already dispatched this frame) count=3600 attempts=0 — fallback stays armed for a frame without blitFromTexture
+[23:28:17] [Render thread/INFO]: [STDERR]: [dx12-hud] gui-target=2560x1440 main-target=2560x1440 window=2560x1440 frames=3602
+[23:28:17] [Render thread/INFO]: [STDERR]: [rt-shadow] ok dispatches=388 composites=388 size=2560x1440 strength=100% denoise=388/388 radiance=0/0 reflections=0/0 pathTrace=2965/2965 nrcPath=2965/2965 lighting=0 stats=sections=589 built=1285 tris=1076742 tlas=yes | uploads[try=1915 ok=1915 nativeFalse=0 bytes=31471968 placeholderIdx=1682 skip(layer=241 miss=0 small=0) removed=79582 materialGrids[active=589 done=589]]
+[23:28:18] [Render thread/INFO]: [STDERR]: [rt-path-trace] entity proxies: entities=0 blockEntities=1 heldItems=0 particles=63 boxes=64 cap=64 (TLAS proxy cubes: each box is one instance of a shared 6-face/12-triangle unit-cube BLAS in the main path-trace TLAS with a scale+translate AABB transform and flat proxy hit attributes; traced for primary/shadow/GI/reflection/transmission rays, not analytic-primary-only; capture budgets: entities<=24 blockEntities<=32 heldItems<=2 particles=remaining slots (at least 6), entity/block-entity candidates nearest-first; still AABB proxy cubes only: no skinned entity/player models, no block-entity/item/held-item meshes, no textured quads or UV/atlas sampling; block-entity boxes=block-cell AABB+0.002 (MC 26.4 has no BlockEntity.getRenderBoundingBox), map-colour tint, block-light/15 emission; held-item boxes=first-person camera-basis AABB approximation for non-empty main/offhand stacks; proxy emission is indirect-bounce only; word3=previous AABB centre+valid flag, currently unread by the shader; particleEnumeration=ok)
+[23:28:19] [Render thread/INFO]: [STDERR]: [dx12-diag] draws=3371776 indexed=3371776 diagCalls=3371776 clockReads=13171 (1 per 256 calls) texBinds=721675 texPairAllocs=0 batchFlushes=10411 batchDraws=3339646 batchFallbacks=0 pipeline=minecraft:pipeline/terrain_solid_improved_fog idx=1794 inst=1
+[23:28:22] [Render thread/INFO]: [STDERR]: [rt-path-trace] entity proxies: entities=0 blockEntities=1 heldItems=0 particles=63 boxes=64 cap=64 (TLAS proxy cubes: each box is one instance of a shared 6-face/12-triangle unit-cube BLAS in the main path-trace TLAS with a scale+translate AABB transform and flat proxy hit attributes; traced for primary/shadow/GI/reflection/transmission rays, not analytic-primary-only; capture budgets: entities<=24 blockEntities<=32 heldItems<=2 particles=remaining slots (at least 6), entity/block-entity candidates nearest-first; still AABB proxy cubes only: no skinned entity/player models, no block-entity/item/held-item meshes, no textured quads or UV/atlas sampling; block-entity boxes=block-cell AABB+0.002 (MC 26.4 has no BlockEntity.getRenderBoundingBox), map-colour tint, block-light/15 emission; held-item boxes=first-person camera-basis AABB approximation for non-empty main/offhand stacks; proxy emission is indirect-bounce only; word3=previous AABB centre+valid flag, currently unread by the shader; particleEnumeration=ok)
+[23:28:22] [Render thread/INFO]: [STDERR]: [rt-shadow] ok dispatches=388 composites=388 size=2560x1440 strength=100% denoise=388/388 radiance=0/0 reflections=0/0 pathTrace=3367/3367 nrcPath=3367/3367 lighting=0 stats=sections=589 built=1285 tris=1076746 tlas=yes | uploads[try=1922 ok=1922 nativeFalse=0 bytes=31643904 placeholderIdx=1688 skip(layer=241 miss=0 small=0) removed=79582 materialGrids[active=589 done=589]]
+[23:28:23] [Render thread/INFO]: [STDERR]: [rt-shadow] nrc diag: counters=923896/2040 canary=0xc0ffee | heldout relL1=0.1975 absL1=0.0291 meanTarget=0.0603 n=256 | train relL1=0.2243 n=2040 roll=0.2284 lr=0.002000 resets=4 drift=0.2244 n=256 | GI ratio=0.1860 kAmb=0.2000 kSun=0.5500 flat=0.000/0.000 sh=0.000/0.000 side=0.000/0.000 cor=0.000/0.000 sceneLit/Sh=0.000/0.000 n=0 | frames=3799
+[23:28:24] [Render thread/INFO]: [STDERR]: [dx12-diag] draws=3750400 indexed=3750400 diagCalls=3750400 clockReads=14650 (1 per 256 calls) texBinds=797197 texPairAllocs=0 batchFlushes=11587 batchDraws=3714790 batchFallbacks=0 pipeline=minecraft:pipeline/terrain_solid_improved_fog idx=1764 inst=1
+[23:28:25] [Render thread/INFO]: [STDERR]: [dx12-diag] blitFromTexture #4200 tex=0x400000047
+[23:28:25] [Render thread/INFO]: [STDERR]: [dx12-java] transient staging: submits=4200 blocksCreated=4265 bytesCreated=2262302720 avgBlocksPerSubmit=1.02 queuedFrames=2
+[23:28:25] [Render thread/INFO]: [STDERR]: [dx12-java] FSR4 present-path skipped (blit-path FSR already dispatched this frame) count=4200 attempts=0 — fallback stays armed for a frame without blitFromTexture
+[23:28:25] [Render thread/INFO]: [STDERR]: [dx12-hud] gui-target=2560x1440 main-target=2560x1440 window=2560x1440 frames=4202
+[23:28:25] [Render thread/INFO]: [STDERR]: [rt-path-trace] entity proxies: entities=0 blockEntities=1 heldItems=0 particles=63 boxes=64 cap=64 (TLAS proxy cubes: each box is one instance of a shared 6-face/12-triangle unit-cube BLAS in the main path-trace TLAS with a scale+translate AABB transform and flat proxy hit attributes; traced for primary/shadow/GI/reflection/transmission rays, not analytic-primary-only; capture budgets: entities<=24 blockEntities<=32 heldItems<=2 particles=remaining slots (at least 6), entity/block-entity candidates nearest-first; still AABB proxy cubes only: no skinned entity/player models, no block-entity/item/held-item meshes, no textured quads or UV/atlas sampling; block-entity boxes=block-cell AABB+0.002 (MC 26.4 has no BlockEntity.getRenderBoundingBox), map-colour tint, block-light/15 emission; held-item boxes=first-person camera-basis AABB approximation for non-empty main/offhand stacks; proxy emission is indirect-bounce only; word3=previous AABB centre+valid flag, currently unread by the shader; particleEnumeration=ok)
+[23:28:27] [Render thread/INFO]: [STDERR]: [rt-shadow] ok dispatches=388 composites=388 size=2560x1440 strength=100% denoise=388/388 radiance=0/0 reflections=0/0 pathTrace=3770/3770 nrcPath=3770/3770 lighting=0 stats=sections=589 built=1285 tris=1076732 tlas=yes | uploads[try=1944 ok=1944 nativeFalse=0 bytes=32038496 placeholderIdx=1706 skip(layer=241 miss=0 small=0) removed=79582 materialGrids[active=589 done=589]]
+[23:28:29] [Render thread/INFO]: [STDERR]: [dx12-diag] draws=4147456 indexed=4147456 diagCalls=4147456 clockReads=16201 (1 per 256 calls) texBinds=873246 texPairAllocs=0 batchFlushes=12820 batchDraws=4108117 batchFallbacks=0 pipeline=minecraft:pipeline/terrain_solid_improved_fog idx=2406 inst=1
+[23:28:29] [Render thread/INFO]: [STDERR]: [rt-path-trace] entity proxies: entities=0 blockEntities=1 heldItems=0 particles=63 boxes=64 cap=64 (TLAS proxy cubes: each box is one instance of a shared 6-face/12-triangle unit-cube BLAS in the main path-trace TLAS with a scale+translate AABB transform and flat proxy hit attributes; traced for primary/shadow/GI/reflection/transmission rays, not analytic-primary-only; capture budgets: entities<=24 blockEntities<=32 heldItems<=2 particles=remaining slots (at least 6), entity/block-entity candidates nearest-first; still AABB proxy cubes only: no skinned entity/player models, no block-entity/item/held-item meshes, no textured quads or UV/atlas sampling; block-entity boxes=block-cell AABB+0.002 (MC 26.4 has no BlockEntity.getRenderBoundingBox), map-colour tint, block-light/15 emission; held-item boxes=first-person camera-basis AABB approximation for non-empty main/offhand stacks; proxy emission is indirect-bounce only; word3=previous AABB centre+valid flag, currently unread by the shader; particleEnumeration=ok)
+[23:28:32] [Render thread/INFO]: [STDERR]: [bench] WARN scene changed during warmup (dSections=0 dBuilt=0 dTris=-36 tlasChanged=false dUploads(try=160 ok=160 reject=0 bytes=3040992) dRemoved=0); the sample series does not start from the settled counters
+[23:28:32] [Render thread/INFO]: [STDERR]: [dx12-diag] blitFromTexture #4800 tex=0x400000047
+[23:28:32] [Render thread/INFO]: [STDERR]: [dx12-java] transient staging: submits=4800 blocksCreated=4865 bytesCreated=2576875520 avgBlocksPerSubmit=1.01 queuedFrames=2
+[23:28:32] [Render thread/INFO]: [STDERR]: [dx12-java] FSR4 present-path skipped (blit-path FSR already dispatched this frame) count=4800 attempts=0 — fallback stays armed for a frame without blitFromTexture
+[23:28:32] [Render thread/INFO]: [STDERR]: [dx12-hud] gui-target=2560x1440 main-target=2560x1440 window=2560x1440 frames=4802
+[23:28:32] [Render thread/INFO]: [STDERR]: [rt-shadow] ok dispatches=388 composites=388 size=2560x1440 strength=100% denoise=388/388 radiance=0/0 reflections=0/0 pathTrace=4160/4160 nrcPath=4160/4160 lighting=0 stats=sections=589 built=1285 tris=1076712 tlas=yes | uploads[try=1955 ok=1955 nativeFalse=0 bytes=32313120 placeholderIdx=1716 skip(layer=241 miss=0 small=0) removed=79582 materialGrids[active=589 done=589]]
+[23:28:33] [Render thread/INFO]: [STDERR]: [rt-shadow] nrc diag: counters=923901/2047 canary=0xc0ffee | heldout relL1=0.2673 absL1=0.0415 meanTarget=0.0848 n=254 | train relL1=0.2740 n=2047 roll=0.2453 lr=0.002000 resets=4 drift=0.2843 n=254 | GI ratio=0.1860 kAmb=0.2000 kSun=0.5500 flat=0.000/0.000 sh=0.000/0.000 side=0.000/0.000 cor=0.000/0.000 sceneLit/Sh=0.000/0.000 n=0 | frames=4585
+[23:28:33] [Render thread/INFO]: [STDERR]: [rt-path-trace] entity proxies: entities=0 blockEntities=1 heldItems=0 particles=63 boxes=64 cap=64 (TLAS proxy cubes: each box is one instance of a shared 6-face/12-triangle unit-cube BLAS in the main path-trace TLAS with a scale+translate AABB transform and flat proxy hit attributes; traced for primary/shadow/GI/reflection/transmission rays, not analytic-primary-only; capture budgets: entities<=24 blockEntities<=32 heldItems<=2 particles=remaining slots (at least 6), entity/block-entity candidates nearest-first; still AABB proxy cubes only: no skinned entity/player models, no block-entity/item/held-item meshes, no textured quads or UV/atlas sampling; block-entity boxes=block-cell AABB+0.002 (MC 26.4 has no BlockEntity.getRenderBoundingBox), map-colour tint, block-light/15 emission; held-item boxes=first-person camera-basis AABB approximation for non-empty main/offhand stacks; proxy emission is indirect-bounce only; word3=previous AABB centre+valid flag, currently unread by the shader; particleEnumeration=ok)
+[23:28:34] [Render thread/INFO]: [STDERR]: [dx12-diag] draws=4491264 indexed=4491264 diagCalls=4491264 clockReads=17544 (1 per 256 calls) texBinds=947696 texPairAllocs=0 batchFlushes=13888 batchDraws=4448809 batchFallbacks=0 pipeline=minecraft:pipeline/terrain_solid_improved_fog idx=2010 inst=1
+[23:28:34] [Render thread/INFO]: [STDERR]: [bench] WARN scene changed during the sample series (dSections=0 dBuilt=0 dTris=4 tlasChanged=false dUploads(try=2 ok=2 reject=0 bytes=62688) dRemoved=0); mask/image parity is NOT proven
+[23:28:37] [Render thread/INFO]: [STDERR]: [rt-path-trace] entity proxies: entities=0 blockEntities=1 heldItems=0 particles=63 boxes=64 cap=64 (TLAS proxy cubes: each box is one instance of a shared 6-face/12-triangle unit-cube BLAS in the main path-trace TLAS with a scale+translate AABB transform and flat proxy hit attributes; traced for primary/shadow/GI/reflection/transmission rays, not analytic-primary-only; capture budgets: entities<=24 blockEntities<=32 heldItems<=2 particles=remaining slots (at least 6), entity/block-entity candidates nearest-first; still AABB proxy cubes only: no skinned entity/player models, no block-entity/item/held-item meshes, no textured quads or UV/atlas sampling; block-entity boxes=block-cell AABB+0.002 (MC 26.4 has no BlockEntity.getRenderBoundingBox), map-colour tint, block-light/15 emission; held-item boxes=first-person camera-basis AABB approximation for non-empty main/offhand stacks; proxy emission is indirect-bounce only; word3=previous AABB centre+valid flag, currently unread by the shader; particleEnumeration=ok)
+[23:28:37] [Render thread/INFO]: [STDERR]: [rt-shadow] ok dispatches=388 composites=388 size=2560x1440 strength=100% denoise=388/388 radiance=0/0 reflections=0/0 pathTrace=4511/4511 nrcPath=4511/4511 lighting=0 stats=sections=589 built=1285 tris=1076716 tlas=yes | uploads[try=1966 ok=1966 nativeFalse=0 bytes=32536736 placeholderIdx=1724 skip(layer=241 miss=0 small=0) removed=79582 materialGrids[active=589 done=589]]
+[23:28:39] [Render thread/INFO]: [STDERR]: [dx12-diag] draws=4860416 indexed=4860416 diagCalls=4860416 clockReads=18986 (1 per 256 calls) texBinds=1022848 texPairAllocs=0 batchFlushes=15034 batchDraws=4814383 batchFallbacks=0 pipeline=minecraft:pipeline/terrain_solid_improved_fog idx=600 inst=1
+[23:28:40] [Render thread/INFO]: [STDERR]: [dx12-diag] blitFromTexture #5400 tex=0x400000047
+[23:28:40] [Render thread/INFO]: [STDERR]: [dx12-java] transient staging: submits=5400 blocksCreated=5465 bytesCreated=2891448320 avgBlocksPerSubmit=1.01 queuedFrames=2
+[23:28:40] [Render thread/INFO]: [STDERR]: [dx12-java] FSR4 present-path skipped (blit-path FSR already dispatched this frame) count=5400 attempts=0 — fallback stays armed for a frame without blitFromTexture
+[23:28:40] [Render thread/INFO]: [STDERR]: [dx12-hud] gui-target=2560x1440 main-target=2560x1440 window=2560x1440 frames=5402
+[23:28:41] [Render thread/INFO]: [STDERR]: [rt-path-trace] entity proxies: entities=0 blockEntities=1 heldItems=0 particles=63 boxes=64 cap=64 (TLAS proxy cubes: each box is one instance of a shared 6-face/12-triangle unit-cube BLAS in the main path-trace TLAS with a scale+translate AABB transform and flat proxy hit attributes; traced for primary/shadow/GI/reflection/transmission rays, not analytic-primary-only; capture budgets: entities<=24 blockEntities<=32 heldItems<=2 particles=remaining slots (at least 6), entity/block-entity candidates nearest-first; still AABB proxy cubes only: no skinned entity/player models, no block-entity/item/held-item meshes, no textured quads or UV/atlas sampling; block-entity boxes=block-cell AABB+0.002 (MC 26.4 has no BlockEntity.getRenderBoundingBox), map-colour tint, block-light/15 emission; held-item boxes=first-person camera-basis AABB approximation for non-empty main/offhand stacks; proxy emission is indirect-bounce only; word3=previous AABB centre+valid flag, currently unread by the shader; particleEnumeration=ok)
+[23:28:42] [Render thread/INFO]: [STDERR]: [bench] WARN fps window timed out after 641 frames
+[23:28:42] [Render thread/INFO]: [STDERR]: [bench] WARN scene changed between sampling and capture (dSections=0 dBuilt=0 dTris=-4 tlasChanged=false dUploads(try=24 ok=24 reject=0 bytes=433888) dRemoved=0); the captured PNG is not provably the sampled scene state
+[23:28:43] [Render thread/INFO]: [STDERR]: [rt-shadow] ok dispatches=388 composites=388 size=2560x1440 strength=100% denoise=388/388 radiance=0/0 reflections=0/0 pathTrace=4906/4906 nrcPath=4906/4906 lighting=0 stats=sections=589 built=1285 tris=1076708 tlas=yes | uploads[try=1979 ok=1979 nativeFalse=0 bytes=32747008 placeholderIdx=1734 skip(layer=241 miss=0 small=0) removed=79582 materialGrids[active=589 done=589]]
+[23:28:43] [Render thread/INFO]: [STDERR]: [bench] scenario 'nrc-deadband-long-forest' done wall=63.64s fps=invalid cam=130.65,67.62,-484.32 sun=34.599 raw=4522=0.000 4554=0.000 4585=0.000 4617=0.000 4648=0.000 hand=(none) resolved=(none)
+[23:28:43] [Render thread/INFO]: [STDERR]: [bench] scenario 'nrc-deadband-long-forest' frameTimesMs p50=12.460 p95=19.355 p99=21.180 max=38.359 count=641 fpsRendered=79.574 windowFocused=true fgEnabled=false
+[23:28:43] [Render thread/INFO]: [STDERR]: [bench] scenario 'nrc-deadband-long-forest' gpuTiming frames=641 freqHz=100000000 frameMs[count=641 mean=8.193 p50=8.068 p95=8.882 max=13.217] path_trace[count=641 mean=4.742 p50=4.652 p95=5.133 max=8.109] fsr_upscale[count=641 mean=0.706 p50=0.698 p95=0.726 max=1.068] gbuffer[count=641 mean=0.231 p50=0.229 p95=0.246 max=0.381] nrc_update[count=641 mean=1.582 p50=1.559 p95=1.707 max=2.548] present_blit[count=641 mean=0.016 p50=0.016 p95=0.017 max=0.023] fg_prepare[count=641 mean=0.102 p50=0.101 p95=0.109 max=0.121] rt_build[count=641 mean=0.055 p50=0.000 p95=0.195 max=1.492] world_raster[count=641 mean=0.263 p50=0.257 p95=0.298 max=0.464] world_sky[count=641 mean=0.033 p50=0.030 p95=0.053 max=0.164] dropped(noSlot=0 overflow=0 abandoned=0 empty=0) anomalies=0 pending=0
+[23:28:43] [Render thread/INFO]: [STDERR]: [bench] scenario 'nrc-deadband-long-forest' settle mode=stable settled=true timedOut=false frames=117 checks=5 sampleDelta[dSections=0 dBuilt=0 dTris=4 tlasChanged=false dUploads(try=2 ok=2 reject=0 bytes=62688) dRemoved=0] captureDelta[dSections=0 dBuilt=0 dTris=-4 tlasChanged=false dUploads(try=24 ok=24 reject=0 bytes=433888) dRemoved=0]
+[23:28:43] [Render thread/INFO]: [STDERR]: [bench] scenario 'nrc-deadband-long-forest' warnings: [unknown profile key 'hdr' ignored, scene changed during warmup (dSections=0 dBuilt=0 dTris=-36 tlasChanged=false dUploads(try=160 ok=160 reject=0 bytes=3040992) dRemoved=0); the sample series does not start from the settled counters, scene changed during the sample series (dSections=0 dBuilt=0 dTris=4 tlasChanged=false dUploads(try=2 ok=2 reject=0 bytes=62688) dRemoved=0); mask/image parity is NOT proven, fps window timed out after 641 frames, scene changed between sampling and capture (dSections=0 dBuilt=0 dTris=-4 tlasChanged=false dUploads(try=24 ok=24 reject=0 bytes=433888) dRemoved=0); the captured PNG is not provably the sampled scene state]
+[23:28:43] [Render thread/INFO]: [STDERR]: [bench] restoring config snapshot (52 keys)
+[23:28:43] [Render thread/INFO]: [STDERR]: [bench] DONE rows=1/1 jsonl=C:\Users\ShibbityShwab\Documents\deepseek-harness\default-workspace\mc-redstone-dx12\bench\matrix-nrc-deadband-r8-A.jsonl
+[23:28:43] [Render thread/INFO]: [STDERR]: [rt-shadow] targets created 1715x964 colorFmt=RGBA8_UNORM visibility=RGBA16_FLOAT(uav) depth=0x900002065
+[23:28:43] [Render thread/INFO]: [STDERR]: [rt-shadow] denoised target created 1715x964 fmt=R16_FLOAT(uav)
+[23:28:43] [Render thread/INFO]: [STDERR]: [dx12-java] FSR4 inputs pushed: depth=0x900002065 render=1715x964
+[23:28:43] [Render thread/INFO]: [STDERR]: [rt-shadow] nrc diag: counters=237858/1173 canary=0xc0ffee | heldout relL1=0.8712 absL1=1.2356 meanTarget=1.3455 n=138 | train relL1=0.8724 n=1173 roll=0.2488 lr=0.002000 resets=5 drift=0.0297 n=138 | GI ratio=1.0416 kAmb=0.1871 kSun=0.0251 flat=0.006/0.039 sh=0.011/0.033 side=0.012/0.038 cor=0.009/0.032 sceneLit/Sh=0.039/0.000 n=236547 | frames=5303
+[23:28:44] [Render thread/INFO]: [STDERR]: [dx12-diag] draws=5148160 indexed=5148160 diagCalls=5148160 clockReads=20110 (1 per 256 calls) texBinds=1089925 texPairAllocs=0 batchFlushes=15958 batchDraws=5099605 batchFallbacks=0 pipeline=minecraft:pipeline/terrain_solid_improved_fog idx=1920 inst=1

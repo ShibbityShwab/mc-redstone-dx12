@@ -215,7 +215,7 @@ try {
     [IO.File]::WriteAllText($manifestPath, $manifestJson + "`n", $utf8NoBom)
     $reportPath = Join-Path $outDirFull 'report.json'
     $reportText = Join-Path $outDirFull 'report.txt'
-    $anArgs = @($analyzer, 'analyze', '--manifest', $manifestPath, '--output', $reportPath)
+    $anArgs = @($analyzer, 'analyze', $manifestPath, '--output', $reportPath)
     $anOutput = & $py @anArgs 2>&1
     $anCode = $LASTEXITCODE
     $anOutput | Tee-Object -FilePath $reportText

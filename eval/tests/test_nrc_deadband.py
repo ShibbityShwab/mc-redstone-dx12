@@ -329,6 +329,14 @@ class PlanTests(unittest.TestCase):
 
     def test_plan_warmup_and_scenario_contract(self) -> None:
         plan = nd.build_plan(run_id="unit")
+        # The analyzer accepts the manifest as a positional argument; `--manifest` is not
+        # a CLI option (the serial driver must use the same invocation as the plan).
+        self.assertNotIn("analyze --manifest", plan["analysis"]["command"])
+        self.assertIn("analyze ", plan["analysis"]["command"])
+        driver = (Path(__file__).resolve().parents[2] / "scripts" / "nrc-deadband-ab.ps1").read_text(
+            encoding="utf-8")
+        self.assertNotIn("'--manifest', $manifestPath", driver)
+        self.assertIn("@($analyzer, 'analyze', $manifestPath, '--output', $reportPath)", driver)
         warm = plan["warmup"]
         self.assertGreaterEqual(warm["recommendedFrames"], 3000)
         self.assertLessEqual(warm["recommendedFrames"], 5000)
@@ -399,6 +407,30 @@ class AnalyzerTests(unittest.TestCase):
         self.assertEqual(gate_by_id(report, "mechanism.D")["evidence"]["beforeAfter"]["openLines"], 0)
         self.assertEqual(gate_by_id(report, "timing.arm_D_diagnostic")["status"], "pass")
         self.assertEqual(gate_by_id(report, "training.D")["status"], "pass")
+
+    def test_startup_frame_lines_are_not_mechanism_evidence(self) -> None:
+        # Real Rust logs also use `frame N:` for promotion notices and the initial
+        # pre-resize 1715x964 frames. Those must not trip the full-grid/guide checks or
+        # be treated as conflicting evidence lines at the same frame number.
+        manifest = build_fixture(self.tmp)
+        startup = (
+            "[t=9682.2ms] [dx12-nrc-gi] frame 1: promoted the five provider buffers COMMON -> UNORDERED_ACCESS\n"
+            "[t=9687.6ms] [dx12-nrc-gi] frame 1: 1715x964 grid=858x482 (413556) "
+            "inference~413556 train=2048 reset=1 lr=0.002000 provider='0.9.0' frames=1\n"
+        )
+        for arm in ("A", "B", "C"):
+            for log in manifest["arms"][arm].get("logs", []):
+                path = Path(log)
+                if path.name.endswith("dll-diag.log"):
+                    path.write_text(startup + path.read_text(encoding="utf-8"), encoding="utf-8")
+        report = analyze(manifest)
+        self.assertEqual(report["verdict"], "pass", report["summary"] + "\n" + "\n".join(
+            f"{g['id']}={g['status']}: {g['detail']}" for g in report["gates"] if g["status"] != "pass"))
+        for arm in ("A", "B", "C"):
+            mech = gate_by_id(report, f"mechanism.{arm}")
+            self.assertEqual(mech["status"], "pass")
+            self.assertEqual(mech["evidence"]["ignoredNonEvidenceFrameLines"], 2)
+            self.assertEqual(mech["evidence"]["renderSize"], [(2560, 1440)])
 
     def test_geometry_mismatch_fails(self) -> None:
         def mutate_c(row: dict) -> None:

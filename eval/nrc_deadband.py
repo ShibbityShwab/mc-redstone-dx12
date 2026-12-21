@@ -382,7 +382,7 @@ def build_plan(run_id: str = DEFAULT_RUN_ID, out_dir: str | None = None, include
         },
         "analysis": {
             "command": (
-                "python eval/nrc_deadband.py analyze --manifest "
+                "python eval/nrc_deadband.py analyze "
                 + _ps_quote(str(out_path / "results-manifest.json"))
             ),
             "requiresForPass": [
@@ -672,11 +672,19 @@ def _check_arm_mechanism(arm_id: str, lines: list[dict[str, Any]], spec: dict[st
     failures: list[str] = []
     inconclusives: list[str] = []
 
+    # Real diag logs also contain provider startup lines in the same `frame N:` family:
+    # "promoted the ... buffers" notices and the initial 1715x964 pre-resize frames. Only
+    # final-window frame lines carrying bridge guide evidence (or provider counters) are
+    # mechanism evidence; ignoring the startup lines keeps the full-grid/guide checks strict.
+    evidence_input = [r for r in lines
+                        if r.get("width") is not None and r.get("height") is not None
+                        and (r.get("guides") is not None or r.get("has_provider_counters"))]
+    ignored = len(lines) - len(evidence_input)
     # Deduplicate exact duplicate frame records (e.g. a harvested slice overlapping a previous one),
     # but treat conflicting records at one frame as broken evidence.
     by_frame: dict[int, dict[str, Any]] = {}
     duplicates = 0
-    for record in lines:
+    for record in evidence_input:
         frame = record["frame"]
         prior = by_frame.get(frame)
         if prior is None:
@@ -688,6 +696,7 @@ def _check_arm_mechanism(arm_id: str, lines: list[dict[str, Any]], spec: dict[st
     records = [by_frame[frame] for frame in sorted(by_frame)]
     summary["uniqueEvidenceLines"] = len(records)
     summary["duplicatesDropped"] = duplicates
+    summary["ignoredNonEvidenceFrameLines"] = ignored
     if len(records) < min_evidence:
         status = "fail" if failures else "inconclusive"
         detail = (failures[0] if failures else
