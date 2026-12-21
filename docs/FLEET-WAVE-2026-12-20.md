@@ -2112,7 +2112,11 @@ this on `main` soon.
   `docs/evidence/factory-smoke-pass-a1-20261221.log`. Note: spread30% is high; the robust median
   still passed within tolerance, but future flakiness would suggest raising repeats or
   investigating launch2's slow window.
-- Merge to `main` performed after committing evidence; live relaunched from final main tree.
+- **Merged to `main`:** `main` was a strict ancestor; fast-forwarded `main` to `redstone-render`
+  at `683642a` and pushed `origin/main` (`8a4eb7e..683642a`). Live relaunched from the merged tree
+  as `fleet-round53-live-main`: DLL `de0fb5f0…` + jar, garden pose, max-quality all-on incl.
+  `rt_path_trace=1`, FG guard, RR, NRC: **26.9 fps**, masks raw/resolved **1.0000/1.0000**, capture
+  ok; config aligned all-on; client left running.
 
 ## Goal round 17 — R-002 root cause fixed with dedicated RR-independent primary guide
 
