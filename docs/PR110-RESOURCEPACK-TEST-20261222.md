@@ -317,3 +317,10 @@ updated summary.
   warnings[]-clean; earlier `pr110v3` run had warnings[] with the old jar. It does not
   invalidate the pack's clean visuals or the no-pack `clean4` baseline candidate (29/29
   warnings[]); note for owner review. Evidence `pr110fix-full-*.jsonl` six, updated summary.
+
+**Round-34 retry:** canonical pack + fixed jar, fresh reset, focused Horde full5
+(`pr110fix2-20261223-horde`): **all5 captures OK, warnings[]**, luma
+`[142.6,92.8,107.3,121.8,59.9]` vs cleanctrl `[142.9,92.6,107.3,121.4,59.5]`, hero MAE0.91
+(moving 4.6–16.1 timing). The Horde herd-pan settle warning did not reproduce and is
+transient rather than a stable pack defect. Evidence `pr110fix-horde-retry.jsonl`, updated
+summary.

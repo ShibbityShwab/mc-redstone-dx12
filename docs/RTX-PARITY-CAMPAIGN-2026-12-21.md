@@ -916,3 +916,20 @@ exit; the file has been re-aligned after this launch.
   `9f97ad90…`: launch row **63.2 fps**, masks raw/resolved **0.9630/0.9510**, capture yes;
   steady FG at t≈31.4 s: rendered1263/presented2236, uplift **1.77×**, prepareOk1263/1263,
   guard released, HUD failures0; vanilla startup atlas sprites1332 flags0 size2048.
+
+## Round 34 addendum — Horde settle warning transient, pack retry clean
+
+- Canonical `noenv-v3` + fixed jar `9f97ad90…`, fresh reset, focused Horde full5
+  (`pr110fix2-20261223-horde`): **all5 captures OK, warnings[]**, luma
+  `[142.6,92.8,107.3,121.8,59.9]` vs cleanctrl `[142.9,92.6,107.3,121.4,59.5]`, hero MAE0.91
+  (moving4.63–16.12 timing). The single moving `crimson-herd-pan` TLAS settle warning from
+  the full pass did not reproduce; treat as transient, not a stable pack defect. Pack visuals
+  and no-pack `clean4` proxy-fix baseline candidate unaffected. Evidence
+  `pr110fix-horde-retry.jsonl`, updated summary; PR110 doc section13 note.
+- **Round-34 live hand-back:** test pack removed, world reset from template (hash OK),
+  `resourcePacks:[]`, clouds true/128, configs aligned. Tracked live client **PID 9540**
+  (owned48) is in-world at live-forest max-quality all-on on DLL `02877688…` with fixed jar
+  `9f97ad90…`: launch row **57.9 fps**, masks **1.0000/1.0000**, capture yes; steady FG at
+  t≈32.1 s: rendered1241/presented2196, uplift **1.77×**, prepareOk1241/1241, guard released,
+  HUD failures0; vanilla startup atlas sprites1332 flags0 size2048. No code/default change;
+  GPU runs/docs only.

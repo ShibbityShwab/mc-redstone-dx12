@@ -657,6 +657,34 @@
     },
     "luma_control": 109.75,
     "luma_pack": 109.75,
-    "notes": "No black banners; Foundry/Vista banners colored; Foundry be-pan1.51/hero0.94; Horde hero0.64. One transient settle timeout in moving Horde herd-pan prevents claiming warnings[] clean on this run; previous pr110v3 run had warnings[] with old jar. Likely TLAS particle/mob streaming settle; not a visual failure."
+    "notes": "No black banners; Foundry/Vista banners colored; Foundry be-pan1.51/hero0.94; Horde hero0.64. One transient settle timeout in moving Horde herd-pan prevents claiming warnings[] clean on this run; previous pr110v3 run had warnings[] with old jar. Likely TLAS particle/mob streaming settle; not a visual failure.",
+    "retry": "Focused Horde full5 retry on reset world: all5 captures OK/warnings[], luma[142.6, 92.8, 107.3, 121.8, 59.9] vs cleanctrl[142.9, 92.6, 107.3, 121.4, 59.5]; warning did not reproduce (transient)."
+  },
+  "pr110fix_horde_retry": {
+    "shots": 5,
+    "captures_ok": true,
+    "warnings": 0,
+    "luma": [
+      142.6,
+      92.8,
+      107.3,
+      121.8,
+      59.9
+    ],
+    "control_luma": [
+      142.9,
+      92.6,
+      107.3,
+      121.4,
+      59.5
+    ],
+    "mae_vs_cleanctrl": [
+      0.91,
+      6.76,
+      16.12,
+      6.8,
+      4.63
+    ],
+    "result": "all5 warnings[]; Horde settle warning from full29 run did not reproduce in focused retry; transient."
   }
 }
