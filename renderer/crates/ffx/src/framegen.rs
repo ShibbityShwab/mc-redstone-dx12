@@ -87,6 +87,7 @@ use crate::api::{
 };
 use crate::guarded;
 use crate::loader::{FfxLibrary, ProviderVersion, VersionInfo, provider_id_text, versions_text};
+use crate::motion::{CameraOrientation, rotation_delta_deg, translation_delta};
 use crate::upscale::CameraParams;
 
 /// The SDR swapchain format the FI swapchain uses by default.
@@ -174,6 +175,219 @@ pub fn interpolation_allowed(
     let render_h = estimate.render_h.max(1) as f32;
     let threshold = gate_px * (render_h / 720.0);
     estimate.p99_px < threshold
+}
+
+/// Default per-frame camera rotation above which the interactive-stability guard suspends
+/// interpolation. 0.05 degrees is well below one pixel of camera pan at 1080p / 80 degree FOV, so
+/// even a gentle look-around is treated as interaction rather than a still frame.
+pub const DEFAULT_INTERACTIVE_GUARD_ANGLE_DEG: f32 = 0.05;
+/// Default per-frame camera translation above which the guard suspends interpolation. 0.01 blocks
+/// is below a single render pixel of parallax for a surface 8 blocks away; walking always crosses it.
+pub const DEFAULT_INTERACTIVE_GUARD_TRANSLATE_BLOCKS: f32 = 0.01;
+/// Number of consecutive still rendered frames required before interpolation resumes. Two keeps
+/// both endpoints of the next interpolated pair stationary: the first still frame's previous frame
+/// was still moving, so enabling generation there would interpolate across the motion boundary.
+pub const DEFAULT_INTERACTIVE_GUARD_SETTLE_FRAMES: u32 = 2;
+/// Upper bound for `DX12_FG_INTERACTIVE_GUARD_SETTLE_FRAMES`.
+pub const MAX_INTERACTIVE_GUARD_SETTLE_FRAMES: u32 = 30;
+
+/// Whether the interactive-stability guard is enabled from `DX12_FG_INTERACTIVE_GUARD`.
+///
+/// The guard is **on by default**; an explicit `0`/`f`/`n`/`off` opts out for A/B diagnosis.
+pub fn interactive_guard_enabled(value: Option<&str>) -> bool {
+    !value.is_some_and(|raw| {
+        let value = raw.trim();
+        value.eq_ignore_ascii_case("off")
+            || value
+                .chars()
+                .next()
+                .is_some_and(|first| matches!(first, '0' | 'f' | 'F' | 'n' | 'N'))
+    })
+}
+
+/// Interactive-stability guard thresholds (read once from the environment).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct InteractiveGuardConfig {
+    /// Default `true`; `DX12_FG_INTERACTIVE_GUARD=0` opts out.
+    pub enabled: bool,
+    /// Rotation above this many degrees per rendered frame suspends interpolation.
+    pub max_rotation_deg: f32,
+    /// Camera translation above this many blocks per rendered frame suspends interpolation.
+    pub max_translation_blocks: f32,
+    /// Consecutive still rendered frames required before interpolation is enabled again.
+    pub settle_frames: u32,
+}
+
+impl Default for InteractiveGuardConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            max_rotation_deg: DEFAULT_INTERACTIVE_GUARD_ANGLE_DEG,
+            max_translation_blocks: DEFAULT_INTERACTIVE_GUARD_TRANSLATE_BLOCKS,
+            settle_frames: DEFAULT_INTERACTIVE_GUARD_SETTLE_FRAMES,
+        }
+    }
+}
+
+impl InteractiveGuardConfig {
+    /// Replace invalid thresholds with defaults and clamp the remaining inputs to bounded ranges.
+    #[must_use]
+    pub fn sanitized(self) -> Self {
+        let default = Self::default();
+        let max_rotation_deg = if self.max_rotation_deg.is_finite() && self.max_rotation_deg > 0.0 {
+            self.max_rotation_deg.clamp(0.001, 45.0)
+        } else {
+            default.max_rotation_deg
+        };
+        let max_translation_blocks =
+            if self.max_translation_blocks.is_finite() && self.max_translation_blocks > 0.0 {
+                self.max_translation_blocks.clamp(0.0001, 16.0)
+            } else {
+                default.max_translation_blocks
+            };
+        Self {
+            enabled: self.enabled,
+            max_rotation_deg,
+            max_translation_blocks,
+            settle_frames: self
+                .settle_frames
+                .clamp(1, MAX_INTERACTIVE_GUARD_SETTLE_FRAMES),
+        }
+    }
+}
+
+/// One frame's interactive-stability measurement and decision.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct InteractiveGuardDecision {
+    /// True when this frame had a previous valid pose to compare against.
+    pub measured: bool,
+    /// Camera rotation or translation exceeded a guard threshold this frame.
+    pub moving: bool,
+    /// Rotation since the previous rendered frame, in degrees.
+    pub rotation_deg: f32,
+    /// Camera translation since the previous rendered frame, in blocks.
+    pub translation_blocks: f32,
+    /// Consecutive still frames observed (saturates at `settle_frames`).
+    pub still_frames: u32,
+    /// Whether frame generation may interpolate this frame.
+    pub interpolation_allowed: bool,
+}
+
+impl Default for InteractiveGuardDecision {
+    fn default() -> Self {
+        Self {
+            measured: false,
+            moving: false,
+            rotation_deg: 0.0,
+            translation_blocks: 0.0,
+            still_frames: 0,
+            interpolation_allowed: true,
+        }
+    }
+}
+
+/// Cross-frame state for the interactive-stability guard.
+///
+/// The guard is deliberately outside the motion-vector/projection path: it compares the camera
+/// orientation and position the renderer already sends to FFX between consecutive rendered frames.
+/// It does not alter MVs, the reset decision, or the provider configuration beyond choosing
+/// `frameGenerationEnabled = false` while the camera is moving. Once motion is detected,
+/// interpolation stays off until [`InteractiveGuardConfig::settle_frames`] consecutive still frames
+/// have been observed.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct InteractiveGuardState {
+    previous_orientation: Option<CameraOrientation>,
+    previous_position: Option<[f32; 3]>,
+    still_frames: u32,
+}
+
+impl InteractiveGuardState {
+    /// Forget the previous pose (context teardown, config change, caller reset).
+    pub fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    /// Observe one rendered frame and decide whether interpolation is stable for it.
+    ///
+    /// `reset` is the same reset pulse sent to FFX this frame. On a reset frame the provider
+    /// discards its history, so there is no previous rendered pair to interpolate and the guard
+    /// does not block the frame; it clears its own history and lets the settle window start on the
+    /// following frame. A missing or degenerate camera pose fails closed (no interpolation) unless
+    /// the guard is disabled.
+    #[must_use]
+    pub fn observe(
+        &mut self,
+        config: InteractiveGuardConfig,
+        orientation: Option<CameraOrientation>,
+        position: [f32; 3],
+        reset: bool,
+    ) -> InteractiveGuardDecision {
+        let config = config.sanitized();
+        if !config.enabled {
+            self.reset();
+            return InteractiveGuardDecision {
+                interpolation_allowed: true,
+                ..InteractiveGuardDecision::default()
+            };
+        }
+        let position_finite = position.iter().all(|value| value.is_finite());
+        let Some(orientation) = orientation.filter(|_| position_finite) else {
+            self.reset();
+            return InteractiveGuardDecision {
+                interpolation_allowed: false,
+                ..InteractiveGuardDecision::default()
+            };
+        };
+
+        let (Some(previous_orientation), Some(previous_position)) =
+            (self.previous_orientation, self.previous_position)
+        else {
+            // First frame after a (re)start: there is no previous rendered frame to compare, so do
+            // not invent motion; establish the reference for the next frame.
+            self.previous_orientation = Some(orientation);
+            self.previous_position = Some(position);
+            self.still_frames = 0;
+            return InteractiveGuardDecision {
+                interpolation_allowed: true,
+                ..InteractiveGuardDecision::default()
+            };
+        };
+
+        if reset {
+            self.previous_orientation = Some(orientation);
+            self.previous_position = Some(position);
+            self.still_frames = 0;
+            return InteractiveGuardDecision {
+                interpolation_allowed: true,
+                ..InteractiveGuardDecision::default()
+            };
+        }
+
+        let rotation_deg = rotation_delta_deg(&previous_orientation, &orientation).unwrap_or(180.0);
+        let translation_blocks =
+            translation_delta(previous_position, position).unwrap_or(f32::INFINITY);
+        let moving = rotation_deg > config.max_rotation_deg
+            || translation_blocks > config.max_translation_blocks;
+        if moving {
+            self.still_frames = 0;
+        } else {
+            self.still_frames = self
+                .still_frames
+                .saturating_add(1)
+                .min(config.settle_frames);
+        }
+        let interpolation_allowed = !moving && self.still_frames >= config.settle_frames;
+        self.previous_orientation = Some(orientation);
+        self.previous_position = Some(position);
+        InteractiveGuardDecision {
+            measured: true,
+            moving,
+            rotation_deg,
+            translation_blocks,
+            still_frames: self.still_frames,
+            interpolation_allowed,
+        }
+    }
 }
 
 /// Environment inputs to [`build_create_flags`], split out so the decision is unit-testable.
@@ -272,6 +486,8 @@ struct EnvInputs {
     enabled: bool,
     gate: Option<f32>,
     flags: CreateFlagInputs,
+    /// Interactive-stability guard (default on; `DX12_FG_INTERACTIVE_GUARD=0` opts out).
+    guard: InteractiveGuardConfig,
     /// `DX12_FG_JITTER_SIGN` (default −1, the AMD sample convention).
     jitter_sign: f32,
     /// `DX12_FG_MV_SCALE` (default 1: pixel-space render-resolution MVs).
@@ -283,6 +499,18 @@ struct EnvInputs {
 impl EnvInputs {
     fn read() -> Self {
         let async_value = std::env::var("DX12_FG_ASYNC").ok();
+        let guard = InteractiveGuardConfig {
+            enabled: interactive_guard_enabled(
+                std::env::var("DX12_FG_INTERACTIVE_GUARD").ok().as_deref(),
+            ),
+            max_rotation_deg: env_f32("DX12_FG_INTERACTIVE_GUARD_ANGLE_DEG")
+                .unwrap_or(DEFAULT_INTERACTIVE_GUARD_ANGLE_DEG),
+            max_translation_blocks: env_f32("DX12_FG_INTERACTIVE_GUARD_TRANSLATE_BLOCKS")
+                .unwrap_or(DEFAULT_INTERACTIVE_GUARD_TRANSLATE_BLOCKS),
+            settle_frames: env_u32("DX12_FG_INTERACTIVE_GUARD_SETTLE_FRAMES")
+                .unwrap_or(DEFAULT_INTERACTIVE_GUARD_SETTLE_FRAMES),
+        }
+        .sanitized();
         Self {
             enabled: enabled_by_env(std::env::var("DX12_AMD_FG").ok().as_deref()),
             gate: env_f32("DX12_FG_INTERP_GATE_PX"),
@@ -294,6 +522,7 @@ impl EnvInputs {
                 mv_display_res: env_flag_on("DX12_FG_MV_DISPLAY_RES"),
                 depth_infinite: env_flag_on("DX12_FG_DEPTH_INFINITE"),
             },
+            guard,
             jitter_sign: env_f32("DX12_FG_JITTER_SIGN").unwrap_or(-1.0),
             mv_scale: env_f32("DX12_FG_MV_SCALE").unwrap_or(1.0),
             debug_flags: env_u32("DX12_FG_DEBUG_FLAGS").unwrap_or(0),
@@ -1038,6 +1267,14 @@ pub struct FramegenRuntime {
     interpolation_enabled: bool,
     /// Last logged state of the motion gate (for one-shot evidence on transitions).
     gate_active: bool,
+    /// Cross-frame camera pose state for the interactive-stability guard.
+    guard: InteractiveGuardState,
+    /// Last guard measurement (diagnostics / status / tests).
+    last_guard: InteractiveGuardDecision,
+    /// Last logged engagement state of the guard.
+    guard_blocked: bool,
+    /// Number of guard state transitions seen (transition logging is rate-limited).
+    guard_transition_logs: u64,
     /// The DXGI colour space applied to the FI swapchain (`12` = PQ/P2020 when HDR10);
     /// `None` for SDR (the swapchain keeps its default sRGB space).
     color_space: Option<u32>,
@@ -1075,6 +1312,15 @@ impl FramegenRuntime {
                  Java config)"
             ));
         }
+        evidence(format!(
+            "[dx12-fg] interactive guard: {} (rotation>{:.3}deg or translation>{:.3} blocks \
+             suspends interpolation; settle={} consecutive still frames; \
+             DX12_FG_INTERACTIVE_GUARD=0 opts out)",
+            if env.guard.enabled { "ON" } else { "OFF" },
+            env.guard.max_rotation_deg,
+            env.guard.max_translation_blocks,
+            env.guard.settle_frames
+        ));
         Self {
             config: FramegenConfig::default(),
             config_explicit: false,
@@ -1099,6 +1345,10 @@ impl FramegenRuntime {
             prepare_fail: 0,
             interpolation_enabled: false,
             gate_active: false,
+            guard: InteractiveGuardState::default(),
+            last_guard: InteractiveGuardDecision::default(),
+            guard_blocked: false,
+            guard_transition_logs: 0,
             color_space: None,
             hdr_rejected: false,
             callback_missing_logged: false,
@@ -1233,6 +1483,9 @@ impl FramegenRuntime {
                 u8::from(on),
                 u8::from(self.env.enabled)
             ));
+            self.guard.reset();
+            self.last_guard = InteractiveGuardDecision::default();
+            self.guard_blocked = false;
         }
         if !on && destroy_on_off {
             self.shutdown();
@@ -1872,10 +2125,50 @@ impl FramegenRuntime {
                 inputs.synthetic_capture
             ));
         }
+        // Interactive-stability guard: camera-only MVs cannot describe moving geometry or a
+        // shading signal that is itself accumulating over time (path-trace/RR history, particles,
+        // foliage). While the camera rotates or translates, suspend generated frames and present
+        // only rendered frames; a still camera keeps the full interpolation path. This is
+        // independent of (and composes with) the optional fg_interp_gate_px pixel-displacement gate.
+        let orientation = if inputs.synthetic_capture {
+            None
+        } else {
+            CameraOrientation::from_basis(basis.right, basis.up, basis.forward)
+        };
+        let guard_config = self.env.guard;
+        let guard_decision = self
+            .guard
+            .observe(guard_config, orientation, basis.position, reset);
+        self.last_guard = guard_decision;
+        let guard_blocked = guard_config.enabled && !guard_decision.interpolation_allowed;
+        if guard_config.enabled && guard_blocked != self.guard_blocked {
+            self.guard_blocked = guard_blocked;
+            self.guard_transition_logs = self.guard_transition_logs.saturating_add(1);
+            if self.guard_transition_logs <= 20 || self.guard_transition_logs % 600 == 0 {
+                evidence(format!(
+                    "[dx12-fg] interactive guard {} — rot={:.3}deg (limit {:.3}) trans={:.3} \
+                     blocks (limit {:.3}) stillFrames={} settle={} frameID={frame_id}",
+                    if guard_blocked {
+                        "ENGAGED: interpolation suspended"
+                    } else {
+                        "released"
+                    },
+                    guard_decision.rotation_deg,
+                    guard_config.max_rotation_deg,
+                    guard_decision.translation_blocks,
+                    guard_config.max_translation_blocks,
+                    guard_decision.still_frames,
+                    guard_config.settle_frames
+                ));
+            }
+        } else if !guard_config.enabled {
+            self.guard_blocked = false;
+        }
         // Generation requires real (non-synthetic, finite-metric) capture inputs, ready
-        // callbacks, and a frame below the configured motion gate. The old code only stored
-        // fg_interp_gate_px for the stats line, so fast motion kept interpolating and ghosting.
-        let enable_interpolation = allowed && !motion_invalid && !gate_engaged;
+        // callbacks, a frame below the configured motion gate, and a still camera under the
+        // interactive-stability guard. The guard is the default-on mitigation for camera-motion
+        // ghosts; `DX12_FG_INTERACTIVE_GUARD=0` restores the previous always-interpolate policy.
+        let enable_interpolation = allowed && !motion_invalid && !gate_engaged && !guard_blocked;
         if have_capture && !callbacks_ready && !self.callback_missing_logged {
             self.callback_missing_logged = true;
             evidence(
@@ -2074,6 +2367,27 @@ impl FramegenRuntime {
         self.callback.as_ref() as *const CallbackContext as *mut c_void
     }
 
+    /// One-word interactive-guard state for status and stats lines.
+    fn guard_state_text(&self) -> &'static str {
+        if !self.env.guard.enabled {
+            "off"
+        } else if !self.last_guard.interpolation_allowed {
+            "engaged"
+        } else {
+            "released"
+        }
+    }
+
+    /// The active interactive-stability guard configuration (diagnostics / tests).
+    pub fn interactive_guard_config(&self) -> InteractiveGuardConfig {
+        self.env.guard
+    }
+
+    /// The last guard measurement (diagnostics / tests).
+    pub fn last_interactive_guard(&self) -> InteractiveGuardDecision {
+        self.last_guard
+    }
+
     /// One-line status for `dx12GetAmdFgStatus`. Never claims a context that does not exist.
     pub fn status_text(&self) -> String {
         if let Some(context) = &self.context {
@@ -2090,7 +2404,7 @@ impl FramegenRuntime {
                 "AMD FG: ready provider='{provider}' (id={id}) display={}x{} maxRender={}x{} \
                  fmt={}(dxgi={}) flags=0x{:x} frameID={} rendered={rendered} generated={generated} \
                  presented={presented} appPresents={} prepareOk={} prepareFail={} enabled={} \
-                 active={} interpolation={}",
+                 active={} interpolation={} guard={}",
                 context.display.0,
                 context.display.1,
                 context.max_render.0,
@@ -2109,6 +2423,7 @@ impl FramegenRuntime {
                 } else {
                     "off"
                 },
+                self.guard_state_text(),
             );
         }
         if let Some(state) = &self.swapchain {
@@ -2145,7 +2460,8 @@ impl FramegenRuntime {
         };
         format!(
             "stats: rendered={} generated={} presented={} appPresents={} frameID={} prepareOk={} \
-             prepareFail={} uplift={uplift:.2}x hudRouteCfg={} gatePx={:.1} interpolation={}",
+             prepareFail={} uplift={uplift:.2}x hudRouteCfg={} gatePx={:.1} interpolation={} \
+             guard={} guardRotDeg={:.3} guardTransBlocks={:.3}",
             rendered,
             generated,
             presented,
@@ -2161,7 +2477,10 @@ impl FramegenRuntime {
                 "on"
             } else {
                 "off"
-            }
+            },
+            self.guard_state_text(),
+            self.last_guard.rotation_deg,
+            self.last_guard.translation_blocks
         )
     }
 
@@ -2362,6 +2681,9 @@ impl FramegenRuntime {
         self.last_prepare = None;
         self.needs_reset = true;
         self.interpolation_enabled = false;
+        self.guard.reset();
+        self.last_guard = InteractiveGuardDecision::default();
+        self.guard_blocked = false;
         self.callback_missing_logged = false;
         self.last_status_log = None;
         if scope == QuiesceScope::Pair {
@@ -2849,6 +3171,163 @@ mod tests {
             Some(estimate(900.0, true, 720)),
             false
         ));
+    }
+
+    fn test_camera_orientation(yaw_deg: f32) -> CameraOrientation {
+        let angle = yaw_deg.to_radians();
+        let (sin, cos) = angle.sin_cos();
+        CameraOrientation::from_basis([cos, 0.0, -sin], [0.0, 1.0, 0.0], [sin, 0.0, cos])
+            .expect("rotated cardinal axes are orthonormal")
+    }
+
+    #[test]
+    fn interactive_guard_defaults_on_with_env_opt_out_and_bounded_thresholds() {
+        assert!(interactive_guard_enabled(None), "guard is on by default");
+        assert!(interactive_guard_enabled(Some("1")));
+        assert!(interactive_guard_enabled(Some("true")));
+        assert!(interactive_guard_enabled(Some(" ")));
+        assert!(!interactive_guard_enabled(Some("0")));
+        assert!(!interactive_guard_enabled(Some("false")));
+        assert!(!interactive_guard_enabled(Some("off")));
+        assert!(!interactive_guard_enabled(Some("No")));
+
+        let defaults = InteractiveGuardConfig::default();
+        assert!(defaults.enabled);
+        assert_eq!(
+            defaults.max_rotation_deg,
+            DEFAULT_INTERACTIVE_GUARD_ANGLE_DEG
+        );
+        assert_eq!(
+            defaults.max_translation_blocks,
+            DEFAULT_INTERACTIVE_GUARD_TRANSLATE_BLOCKS
+        );
+        assert_eq!(
+            defaults.settle_frames,
+            DEFAULT_INTERACTIVE_GUARD_SETTLE_FRAMES
+        );
+        assert_eq!(defaults.sanitized(), defaults);
+
+        let repaired = InteractiveGuardConfig {
+            enabled: true,
+            max_rotation_deg: -1.0,
+            max_translation_blocks: f32::NAN,
+            settle_frames: 0,
+        }
+        .sanitized();
+        assert_eq!(repaired.max_rotation_deg, defaults.max_rotation_deg);
+        assert_eq!(
+            repaired.max_translation_blocks,
+            defaults.max_translation_blocks
+        );
+        assert_eq!(repaired.settle_frames, 1);
+
+        let clamped = InteractiveGuardConfig {
+            enabled: true,
+            max_rotation_deg: 900.0,
+            max_translation_blocks: 900.0,
+            settle_frames: 900,
+        }
+        .sanitized();
+        assert_eq!(clamped.max_rotation_deg, 45.0);
+        assert_eq!(clamped.max_translation_blocks, 16.0);
+        assert_eq!(clamped.settle_frames, MAX_INTERACTIVE_GUARD_SETTLE_FRAMES);
+    }
+
+    #[test]
+    fn interactive_guard_suspends_interpolation_on_rotation_and_translation() {
+        let config = InteractiveGuardConfig::default();
+        let base = test_camera_orientation(0.0);
+        let turned = test_camera_orientation(1.0);
+        let mut guard = InteractiveGuardState::default();
+
+        // First frame establishes the reference; no previous pair exists, so it is not blocked.
+        let first = guard.observe(config, Some(base), [1.0, 2.0, 3.0], false);
+        assert!(!first.measured && !first.moving);
+        assert!(first.interpolation_allowed);
+
+        // Settle window: the first still frame's previous frame was the reference frame, so wait
+        // for two consecutive still frames before enabling interpolation.
+        let still_one = guard.observe(config, Some(base), [1.0, 2.0, 3.0], false);
+        assert!(still_one.measured && !still_one.moving);
+        assert_eq!(still_one.still_frames, 1);
+        assert!(!still_one.interpolation_allowed);
+        assert_eq!(still_one.rotation_deg, 0.0);
+        let still_two = guard.observe(config, Some(base), [1.0, 2.0, 3.0], false);
+        assert_eq!(still_two.still_frames, 2);
+        assert!(still_two.interpolation_allowed);
+
+        // Motion below both thresholds still counts as still.
+        let subpixel = guard.observe(config, Some(base), [1.001, 2.0, 3.0], false);
+        assert!(subpixel.measured && !subpixel.moving);
+        assert!(subpixel.interpolation_allowed);
+        assert!((subpixel.translation_blocks - 0.001).abs() < 1e-5);
+
+        // One degree of rotation suspends interpolation immediately and clears the settle count.
+        let rotated = guard.observe(config, Some(turned), [1.0, 2.0, 3.0], false);
+        assert!(rotated.measured && rotated.moving);
+        assert!(!rotated.interpolation_allowed);
+        assert!((rotated.rotation_deg - 1.0).abs() < 1e-3);
+        assert_eq!(rotated.still_frames, 0);
+
+        // Returning to still needs the settle window again.
+        let settle_one = guard.observe(config, Some(turned), [1.0, 2.0, 3.0], false);
+        assert!(settle_one.measured && !settle_one.moving);
+        assert_eq!(settle_one.still_frames, 1);
+        assert!(!settle_one.interpolation_allowed);
+        let settle_two = guard.observe(config, Some(turned), [1.0, 2.0, 3.0], false);
+        assert_eq!(settle_two.still_frames, 2);
+        assert!(settle_two.interpolation_allowed);
+
+        // Translation above 0.01 blocks suspends interpolation even with an unchanged orientation.
+        let translated = guard.observe(config, Some(turned), [1.02, 2.0, 3.0], false);
+        assert!(translated.measured && translated.moving);
+        assert!(!translated.interpolation_allowed);
+        assert!((translated.translation_blocks - 0.02).abs() < 1e-5);
+        assert_eq!(translated.still_frames, 0);
+
+        // A reset frame is handed to FFX's own reset path and is not blocked by stale history;
+        // the settle window restarts on the following frame.
+        let reset = guard.observe(config, Some(base), [1.0, 2.0, 3.0], true);
+        assert!(!reset.measured && !reset.moving && reset.interpolation_allowed);
+        let after_reset_one = guard.observe(config, Some(base), [1.0, 2.0, 3.0], false);
+        assert!(after_reset_one.measured && !after_reset_one.moving);
+        assert_eq!(after_reset_one.still_frames, 1);
+        assert!(!after_reset_one.interpolation_allowed);
+        let after_reset_two = guard.observe(config, Some(base), [1.0, 2.0, 3.0], false);
+        assert!(after_reset_two.interpolation_allowed);
+    }
+
+    #[test]
+    fn interactive_guard_fails_closed_on_missing_pose_and_honours_opt_out() {
+        let config = InteractiveGuardConfig::default();
+        let mut guard = InteractiveGuardState::default();
+        let missing = guard.observe(config, None, [0.0; 3], false);
+        assert!(!missing.measured && !missing.moving);
+        assert!(
+            !missing.interpolation_allowed,
+            "no pose cannot prove stillness"
+        );
+
+        // A degenerate basis never becomes a CameraOrientation, so it takes the missing-pose path.
+        let degenerate = CameraOrientation::from_basis([0.0; 3], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]);
+        assert!(degenerate.is_none());
+        let missing_again = guard.observe(config, degenerate, [0.0; 3], false);
+        assert!(!missing_again.interpolation_allowed);
+
+        let off = InteractiveGuardConfig {
+            enabled: false,
+            ..config
+        };
+        let bypassed = guard.observe(off, None, [f32::NAN, 0.0, 0.0], false);
+        assert!(!bypassed.measured && !bypassed.moving);
+        assert!(
+            bypassed.interpolation_allowed,
+            "DX12_FG_INTERACTIVE_GUARD=0 restores the pre-guard policy"
+        );
+
+        let mut runtime = FramegenRuntime::new();
+        runtime.set_config(true);
+        assert!(runtime.stats_line().contains("guard="));
     }
 
     #[test]

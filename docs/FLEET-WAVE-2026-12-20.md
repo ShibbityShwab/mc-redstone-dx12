@@ -1636,6 +1636,51 @@ again on the next movement.
   motion vectors on rotation, UI/HUD composition, generated-frame reuse) → fix or gate; revert
   diagnostic config to amd_fg=1.
 
+## Round 38 — FSR frame-generation interactive-stability guard (mitigation) landed and live all-on again
+
+`fg-motion-fix` audited `framegen.rs`, `capture.rs`, `motion.rs`, `mv_cs.hlsl`, native prepare/HUD
+paths and Java present wiring. No single high-confidence matrix/jitter/HUD/reset-ring defect was
+found: camera-only render-res MVs are jitter-free by construction, reset ring and callback/HUD
+structure look consistent, and `fg_interp_gate_px` only gates large pixel displacement. Remaining
+plausible FG mechanism is interpolation of camera-motion-unaware temporal content (moving
+geometry/particles/foliage and slowly accumulating path-trace/RR shading history). Implemented a
+**default-on interactive-stability guard** as mitigation and decisive runtime A/B:
+
+- `motion.rs`: normalized `CameraOrientation`, sub-degree rotation delta (atan2 of trace/skew
+  basis terms) + Euclidean translation delta.
+- `framegen.rs`: `InteractiveGuardConfig/State` wired into `FramegenRuntime::prepare`;
+  `frameGenerationEnabled=false` while moving/turning, 2 still frames required to resume; reset /
+  fail-closed / teardown handled; counters and evidence. Env:
+  - `DX12_FG_INTERACTIVE_GUARD` default **on**; `0/false/no/off` disables (old policy).
+  - `DX12_FG_INTERACTIVE_GUARD_ANGLE_DEG` default **0.050° per rendered frame** (clamp 0.001–45).
+  - `DX12_FG_INTERACTIVE_GUARD_TRANSLATE_BLOCKS` default **0.010 blocks/frame** (clamp 0.0001–16).
+  - `DX12_FG_INTERACTIVE_GUARD_SETTLE_FRAMES` default **2** (clamp 1–30).
+  Guard composes with `fg_interp_gate_px`; `amd_fg=0` bypasses. Still camera resumes previous 2x
+  uplift after two still frames; moving frames present rendered rate (~1.0x). Trade-off documented:
+  FG uplift is now a still-frame benefit; opt-out restores old behavior. Tests: redstone-ffx **157**
+  (6 new guard tests), native 88, shaders green; fmt OK. Docs new `docs/FG-INTERACTIVE-GUARD.md`,
+  updates AMD-FG-INTEGRATION / FG-SHADOW-ARTIFACTS / STATUS. Root cause not proven — guard is a
+  mitigation and an A/B: if overlay persists with guard engaged, it is not FG interpolation.
+- **Runtime guard verification** (`fleet-garden-fg-guard`, garden-motion-slow, all-on, rebuilt DLL
+  `ef9b4e6fcda537a3c02f7f41c1473312e3b39d96ae5f1ccc38c44d0e342e9e68`, defaults): 24.9 fps,
+  masks raw/resolved 1.0000, capture ok. Logs: `interactive guard: ON`; while still `interpolation=on
+  guard=released guardRotDeg=0.000` with generated frames accumulating (e.g. rendered693 generated404);
+  at rotation `rot=0.122deg (limit0.050)` guard **ENGAGED: interpolation suspended**, stats
+  `interpolation=off guard=engaged guardRotDeg=0.122`, generated count frozen at464 between
+  rendered834 and954; `released … stillFrames=2` when still; `prepareFail=0`. So interpolation is
+  actually disabled during turning and resumes when still.
+- **Live restored to all-on:** diagnostic `amd_fg=0` client stopped; relaunched on DLL `ef9b4e6f…`
+  with **amd_fg=1 and guard default on**, all other max-quality features on. Row `fleet-round38-live`
+  at garden pose: **29.9 fps**, masks raw/resolved **1.0000**, capture ok; config aligned all-on
+  (`amd_fg=1`). Live screenshot [evidence/fleet-round38-live-20261221.webp](evidence/fleet-round38-live-20261221.webp)
+  shows the garden pose with the same static raster splotches (separate issue). Client left running
+  for user to move/turn and test the lagging overlay; if clean with guard engaged → FG confirmed
+  and mitigation acceptable; if overlay persists → investigate RR/NRC/preview history next.
+- Also saved a zoomed crop of the garden static splotches for later identification:
+  [evidence/garden-artifact-splotch-crop-20261221.png](evidence/garden-artifact-splotch-crop-20261221.png)
+  (pixelated white/yellow foliage-like clusters in front of a stone wall; present in raster/hybrid
+  and with proxies off — not TLAS proxies, likely raster particle/foliage content).
+
 ## Goal round 17 — R-002 root cause fixed with dedicated RR-independent primary guide
 
 `guide-channel-fix` diagnosed round 16's sparse material guide:

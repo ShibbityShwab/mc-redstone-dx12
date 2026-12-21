@@ -86,6 +86,110 @@ pub struct MotionInputs<'a> {
     pub render: (u32, u32),
 }
 
+/// A normalized world-space camera basis `(right, up, forward)` captured for one rendered frame.
+///
+/// The basis comes from the same camera state that builds the motion-vector matrices, and is the
+/// convention-free input to the frame-generation interactive-stability guard. Keeping the three
+/// axes (instead of only `forward`) makes roll a measurable camera change too.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CameraOrientation {
+    pub right: [f32; 3],
+    pub up: [f32; 3],
+    pub forward: [f32; 3],
+}
+
+fn normalized3(value: [f32; 3]) -> Option<[f32; 3]> {
+    if !value.iter().all(|component| component.is_finite()) {
+        return None;
+    }
+    let length_sq = value[0] * value[0] + value[1] * value[1] + value[2] * value[2];
+    if !length_sq.is_finite() || length_sq < 1.0e-12 {
+        return None;
+    }
+    let inverse = 1.0 / length_sq.sqrt();
+    Some([value[0] * inverse, value[1] * inverse, value[2] * inverse])
+}
+
+fn dot3(a: [f32; 3], b: [f32; 3]) -> f64 {
+    f64::from(a[0]) * f64::from(b[0])
+        + f64::from(a[1]) * f64::from(b[1])
+        + f64::from(a[2]) * f64::from(b[2])
+}
+
+fn cross3(a: [f32; 3], b: [f32; 3]) -> [f64; 3] {
+    let (ax, ay, az) = (f64::from(a[0]), f64::from(a[1]), f64::from(a[2]));
+    let (bx, by, bz) = (f64::from(b[0]), f64::from(b[1]), f64::from(b[2]));
+    [ay * bz - az * by, az * bx - ax * bz, ax * by - ay * bx]
+}
+
+impl CameraOrientation {
+    /// Normalize a camera basis, returning `None` if any axis is non-finite or degenerate.
+    ///
+    /// The basis is expected to be orthonormal (it is built by rotating the cardinal axes). The
+    /// guard treats a degenerate basis as unmeasurable and fails closed instead of guessing that
+    /// the camera is still.
+    #[must_use]
+    pub fn from_basis(right: [f32; 3], up: [f32; 3], forward: [f32; 3]) -> Option<Self> {
+        Some(Self {
+            right: normalized3(right)?,
+            up: normalized3(up)?,
+            forward: normalized3(forward)?,
+        })
+    }
+}
+
+/// Rotation angle in degrees between two orthonormal camera orientations.
+///
+/// For rotation matrix `R` the trace is `1 + 2 cos(theta)`, so the cosine is recovered from the
+/// sum of the axis dot products (`R00 + R11 + R22 = r·r' + u·u' + f·f'`), and the sine magnitude
+/// from `0.5 * |r×r' + u×u' + f×f'|`. `atan2(sin, cos)` is used instead of `acos(cos)` because
+/// the sine stays linear for the tiny per-frame rotations the guard must measure; `acos` loses
+/// most of its precision there in f32. This includes yaw, pitch and roll and does not depend on
+/// the projection convention or on a particular up axis.
+#[must_use]
+pub fn rotation_delta_deg(
+    previous: &CameraOrientation,
+    current: &CameraOrientation,
+) -> Option<f32> {
+    let trace = dot3(previous.right, current.right)
+        + dot3(previous.up, current.up)
+        + dot3(previous.forward, current.forward);
+    let (rx, ry, rz) = (
+        cross3(previous.right, current.right),
+        cross3(previous.up, current.up),
+        cross3(previous.forward, current.forward),
+    );
+    let sin_vector = [
+        0.5 * (rx[0] + ry[0] + rz[0]),
+        0.5 * (rx[1] + ry[1] + rz[1]),
+        0.5 * (rx[2] + ry[2] + rz[2]),
+    ];
+    let sin_theta = (sin_vector[0] * sin_vector[0]
+        + sin_vector[1] * sin_vector[1]
+        + sin_vector[2] * sin_vector[2])
+        .sqrt();
+    let cos_theta = (trace - 1.0) * 0.5;
+    let degrees = sin_theta.atan2(cos_theta).to_degrees();
+    (degrees.is_finite() && degrees >= 0.0).then_some(degrees as f32)
+}
+
+/// Euclidean camera translation between two world-space positions (Minecraft blocks).
+#[must_use]
+pub fn translation_delta(previous: [f32; 3], current: [f32; 3]) -> Option<f32> {
+    if !previous.iter().all(|value| value.is_finite())
+        || !current.iter().all(|value| value.is_finite())
+    {
+        return None;
+    }
+    let delta = [
+        current[0] - previous[0],
+        current[1] - previous[1],
+        current[2] - previous[2],
+    ];
+    let distance = (delta[0] * delta[0] + delta[1] * delta[1] + delta[2] * delta[2]).sqrt();
+    distance.is_finite().then_some(distance)
+}
+
 /// One frame's shared motion estimate (`RtMotionEstimate`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MotionEstimate {
@@ -904,6 +1008,77 @@ mod tests {
         let view_proj = transpose(&column);
         let inverse = transpose(&invert(&column));
         estimate_from_camera(&inputs(&view_proj, &view_proj, &inverse, eye, (1280, 720)))
+    }
+
+    fn rotate_about_y(vector: [f32; 3], angle_rad: f32) -> [f32; 3] {
+        let (sin, cos) = angle_rad.sin_cos();
+        [
+            vector[0] * cos + vector[2] * sin,
+            vector[1],
+            -vector[0] * sin + vector[2] * cos,
+        ]
+    }
+
+    fn orientation_yaw(yaw_deg: f32) -> CameraOrientation {
+        let angle = yaw_deg.to_radians();
+        CameraOrientation::from_basis(
+            rotate_about_y([1.0, 0.0, 0.0], angle),
+            [0.0, 1.0, 0.0],
+            rotate_about_y([0.0, 0.0, 1.0], angle),
+        )
+        .expect("rotated cardinal axes are orthonormal")
+    }
+
+    #[test]
+    fn camera_rotation_math_recovers_yaw_pitch_and_roll_angles() {
+        let base = orientation_yaw(0.0);
+        for degrees in [0.0, 0.25, 5.0, 45.0, 90.0, 180.0] {
+            let current = orientation_yaw(degrees);
+            let measured = rotation_delta_deg(&base, &current).expect("finite angle");
+            assert!(
+                (measured - degrees).abs() < 1e-3,
+                "yaw {degrees} deg measured as {measured}"
+            );
+        }
+        // Different lengths describe the same orientation: normalization removes the scale.
+        let scaled =
+            CameraOrientation::from_basis([2.0, 0.0, 0.0], [0.0, 3.0, 0.0], [0.0, 0.0, 4.0])
+                .expect("positive lengths are normalizable");
+        let unit = orientation_yaw(0.0);
+        assert_eq!(rotation_delta_deg(&unit, &scaled), Some(0.0));
+
+        // Roll: keep the forward axis fixed and move the right/up axes by 30 degrees.
+        let (sin, cos) = 30.0f32.to_radians().sin_cos();
+        let rolled =
+            CameraOrientation::from_basis([cos, sin, 0.0], [-sin, cos, 0.0], [0.0, 0.0, 1.0])
+                .expect("rolled basis is orthonormal");
+        let roll = rotation_delta_deg(&unit, &rolled).expect("finite roll");
+        assert!((roll - 30.0).abs() < 1e-3, "roll measured as {roll}");
+    }
+
+    #[test]
+    fn camera_orientation_rejects_degenerate_or_non_finite_axes() {
+        assert!(
+            CameraOrientation::from_basis([0.0; 3], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]).is_none()
+        );
+        assert!(
+            CameraOrientation::from_basis([1.0, 0.0, 0.0], [f32::NAN, 1.0, 0.0], [0.0, 0.0, 1.0])
+                .is_none()
+        );
+        assert!(
+            CameraOrientation::from_basis([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0; 3]).is_none()
+        );
+    }
+
+    #[test]
+    fn camera_translation_is_euclidean_blocks_and_rejects_non_finite_positions() {
+        assert_eq!(
+            translation_delta([1.0, 2.0, 3.0], [1.0, 2.0, 3.0]),
+            Some(0.0)
+        );
+        let distance = translation_delta([0.0, 0.0, 0.0], [3.0, 4.0, 12.0]).expect("finite");
+        assert!((distance - 13.0).abs() < 1e-5);
+        assert_eq!(translation_delta([0.0; 3], [f32::INFINITY, 0.0, 0.0]), None);
     }
 
     #[test]

@@ -8,6 +8,13 @@ measurement I could make.** None of the four explains the reported ghosting, so 
 best surviving explanation and ships a flag-gated mitigation for it. No default behaviour was
 changed except one always-on correctness fix in the reset decision (§5, the lead's call).
 
+> **2026-12-21 follow-up:** the older C++-era `fg_interp_gate_px` mitigation described here is
+> still present in the Rust renderer, but it defaults to 0 and is a pixel-displacement threshold.
+> The Rust renderer now also ships a default-on **interactive-stability guard** that suspends
+> generated frames during camera rotation/translation and resumes after two still frames
+> (`DX12_FG_INTERACTIVE_GUARD=0` opts out). Audit, CPU tests and the still-required live A/B are
+> in [FG-INTERACTIVE-GUARD.md](FG-INTERACTIVE-GUARD.md).
+
 ---
 
 ## 1. Verdicts

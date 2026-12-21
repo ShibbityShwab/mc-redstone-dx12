@@ -8,6 +8,23 @@ Last verified: 2026-12-20 (Asia/Bangkok) on `redstone-render`. The earlier W7 ca
 branch. Detailed dated evidence below from 2026-12-14 is historical except where superseded by the
 2026-12-20 section.
 
+**2026-12-21 FG interactive-stability guard (mitigation, not live-verified):** owner-reported
+seconds-long white/cloudy overlay during camera movement/turning pointed provisionally at AMD
+Frame Generation after clean `amd_fg=0` motion captures. The code audit found no single
+high-confidence FG matrix/jitter/HUD/reset bug; the remaining plausible FG mechanism is
+interpolation of camera-motion-unaware temporal content (camera-only MVs cannot describe moving
+geometry or slow path-trace/RR shading history). Added a default-on guard in
+`FramegenRuntime::prepare`: consecutive rendered-frame camera orientation/position deltas
+(yaw+pitch+roll >0.05 deg/frame or translation >0.01 blocks/frame, with a 2-still-frame settle)
+suspend generated frames while moving/turning and restore them when still. Opt out with
+`DX12_FG_INTERACTIVE_GUARD=0`; thresholds/settle have `DX12_FG_INTERACTIVE_GUARD_*` overrides.
+`fg_interp_gate_px`, MVs, jitter, reset ring, HUD callback, shaders, Java and native state were
+not changed. CPU proof: `redstone-ffx` 157 passed, `redstone-shaders` and `redstone-native`
+offline suites exit 0; no client/GPU run or instance-config edit was performed. Full audit,
+evidence lines, runtime expectations and residual risk:
+[FG-INTERACTIVE-GUARD.md](FG-INTERACTIVE-GUARD.md). Live A/B still required: if the overlay
+persists while moving with the guard engaged (rendered frames only), it is not FG interpolation.
+
 **2026-12-20 resume / RT performance pass:** at `redstone-render`, the opt-in `rt_path_trace=1`
 route is now a path-trace-owned frame (no sun-cone mask dispatch, hand denoise, single-signal RR,
 NRC, or hybrid composite when active; four-signal AMD RR from maskless capture-depth/motion/colour
@@ -433,6 +450,16 @@ user moved, two CUA captures ~1.2s apart clean landscape no white overlay → **
 primary suspect**, provisional pending user confirmation. Live left running diagnostic amd_fg=0
 (not all-on) at garden pose, config aligned. Next: confirm, isolate/fix FG (motion vectors/UI/
 generated frame), restore amd_fg=1. Goal active.
+**Round 38 — FG interactive-stability guard mitigation (DLL ef9b4e6f):** default-on guard in
+ffx framegen/motion: rotation delta >0.050deg/frame or translation >0.010 blocks/frame suspends
+interpolation; resumes after 2 still frames. Env DX12_FG_INTERACTIVE_GUARD (default on; 0 disables),
+_ANGLE_DEG, _TRANSLATE_BLOCKS, _SETTLE_FRAMES. ffx157 tests (6 new), native88, shaders green, fmt OK.
+Runtime fleet-garden-fg-guard all-on garden-motion-slow: 24.9fps masks1.0 capture; logs guard ON,
+still interpolation=on guard=released with generated accumulating; rotation 0.122deg →
+interpolation=off guard=engaged, generated frozen464 across rendered834→954; released stillFrames2;
+prepareFail0. Root cause unproven; mitigation + A/B. Live restored all-on amd_fg=1 guard on at garden
+pose fleet-round38-live DLLef9b4e6f 29.9fps masks1.0 capture; config aligned all-on. Static splotches
+unchanged (separate raster content). User to test movement. Goal active.
 Default-hybrid no-regression: after pinning LOD off in the bench shipped-profile, a focused
 direct smoke measured 103.9 fps (p50 9.44 ms, p99 12.64 ms, windowFocused=true, masks within ~1.5%).
 Automated factory smoke rows were marked `windowFocused=false` by the new telemetry and were

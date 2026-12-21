@@ -191,3 +191,25 @@ behind them changes (frame-to-frame world difference 30–65 %). Crops:
 8. The Chinese comments in `amd_fg.cpp` were corrupted by a PowerShell encoding
    round-trip during iteration; the file now carries an English design header. Code and
    behaviour are unaffected.
+
+## Interactive-stability guard (2026-12-21, Rust renderer)
+
+The old C++-era `fg_interp_gate_px` mitigation only stops generation above a configurable
+pixel-displacement threshold and defaults to off in code. The Rust renderer now also has a
+default-on **interactive-stability guard** in `FramegenRuntime::prepare`: it compares the camera
+basis/position of consecutive rendered frames and sets `frameGenerationEnabled=false` whenever
+the camera rotates by more than 0.05 degrees/frame or translates by more than 0.01 blocks/frame.
+After motion stops, interpolation resumes only after two consecutive still frames so both
+endpoints of the next interpolated pair are stationary. A reset frame goes through FFX's own
+reset path; a missing/degenerate pose fails closed.
+
+`DX12_FG_INTERACTIVE_GUARD=0` (also `false`/`no`/`off`) opts out and restores the previous
+policy. Thresholds can be changed with `DX12_FG_INTERACTIVE_GUARD_ANGLE_DEG`,
+`DX12_FG_INTERACTIVE_GUARD_TRANSLATE_BLOCKS` and `DX12_FG_INTERACTIVE_GUARD_SETTLE_FRAMES`.
+The guard is complementary to `fg_interp_gate_px`; both must allow a frame for generation.
+Status/stats lines carry `guard=on|off|engaged|released` plus the last rotation/translation.
+
+This is a mitigation for the owner-reported motion-only white/cloudy overlay, not a proven
+root-cause fix; the audit, exact logs, CPU tests and the still-required live A/B are in
+[FG-INTERACTIVE-GUARD.md](FG-INTERACTIVE-GUARD.md). Still frames keep the full 2x uplift;
+moving/turning frames intentionally present rendered frames only (about 1.0x).
