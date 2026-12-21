@@ -2262,7 +2262,8 @@ User asked to continue and swarm more after the round-120 limit. Three disjoint 
 - New DLL **`0917e610738197aa6113fff92fc4c06837f773795730876cafe0eb0b8ed3d91e`** + jar built with
   all committed changes; live restored as `fleet-round58-live-swarm`: garden pose, max-quality
   all-on incl rt_path_trace=1/nrc-only auto/FG guard/full-grid NRC/HDR/100%, LOD off playable
-  trial; launch row recorded below after relaunch. Main pushed after evidence.
+  trial; launch row **44.3 fps** (masks raw/resolved 1.0000/1.0000, capture ok), up from 39.2 in the
+  earlier LOD-off trial and 31.7–33.2 with LOD on. Main pushed (`608df90`).
 
 ## Goal round 17 — R-002 root cause fixed with dedicated RR-independent primary guide
 
