@@ -132,6 +132,12 @@ if ($Mode -eq 'matrix' -and $PSBoundParameters.ContainsKey('Instances') -and $In
     Log "note: -Instances is ignored in matrix mode (fps is only valid serially)"
 }
 if ($Mode -eq 'matrix') { $Instances = 1 }
+# Parallel mode keeps its historical small-window default (640x360, guiScale 2,
+# audio off) when the caller did not ask for a size. Quality captures that need
+# to match a 2560x1440 matrix baseline may pass -WinWidth/-WinHeight explicitly;
+# those use guiScale 0 just like matrix mode. Parallel rows still never make fps
+# claims because the clients share one GPU.
+$parallelHasExplicitWindow = $PSBoundParameters.ContainsKey('WinWidth') -or $PSBoundParameters.ContainsKey('WinHeight')
 if ($Mode -eq 'parallel' -and $PidScoped) {
     Die "-Mode parallel cannot run -PidScoped: the factory lane is one instance; slot copies have no verified client state"
 }
@@ -626,7 +632,11 @@ foreach ($s in $slots) {
     Clear-Artifacts $rt
     Write-Profile $cfg $runProfile $rt $s.N $([int]($Mode -eq 'parallel')) $Scenarios $benchDir
     if ($Mode -eq 'parallel') {
-        Set-Options $s.Mc 640 360 2 $true
+        if ($parallelHasExplicitWindow) {
+            Set-Options $s.Mc $WinWidth $WinHeight 0 $false
+        } else {
+            Set-Options $s.Mc 640 360 2 $true
+        }
     } else {
         Set-Options $s.Mc $WinWidth $WinHeight 0 $false
     }

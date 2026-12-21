@@ -103,6 +103,11 @@ def _normalize_bench(spec: dict[str, Any], job_id: str, tag_prefix: str | None) 
     gpu_timing = _optional_bool(spec.get("gpuTiming"), f"job {job_id!r}: gpuTiming", False)
     keep_client = _optional_bool(spec.get("keepClient"), f"job {job_id!r}: keepClient", False)
     pid_scoped = _optional_bool(spec.get("pidScoped"), f"job {job_id!r}: pidScoped", False)
+    if mode == "parallel" and pid_scoped:
+        raise SuiteError(
+            f"job {job_id!r}: parallel mode cannot use pidScoped "
+            "(the factory lane is one instance; slot copies have no verified client state)"
+        )
 
     client_state = spec.get("clientStateFile")
     if client_state is not None:

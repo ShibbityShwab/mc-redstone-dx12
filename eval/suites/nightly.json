@@ -16,8 +16,8 @@
     },
     {
       "id": "quality-tour-parallel", "kind": "quality", "title": "Tour / parallel quality capture", "type": "bench",
-      "mode": "parallel", "instances": 3, "scenarios": "eval/scenarios/benchmark-tour.json", "tag": "eval-quality-tour",
-      "noBuild": true, "pidScoped": true,
+      "mode": "parallel", "instances": 3, "instanceId": "DX12-26.4-factory", "scenarios": "eval/scenarios/benchmark-tour.json", "tag": "eval-quality-tour",
+      "noBuild": true, "winWidth": 1280, "winHeight": 720,
       "overrides": "render_scale=100;hud_native=1;upscale_mode=0;upscale_sharpness=100;amd_fg=1;fg_interp_gate_px=32;rt_shadows=1;rt_samples=8;rt_sun_angle=0.267;rt_shadow_strength=100;rt_denoise=1;rt_hand_denoise=1;rt_hand_denoise_strength=100;rt_nrc=1;nrc_res_div=1;nrc_gain=100;rt_lighting=0;rtx_lights=1;rtx_sky=1;rtx_reflections=1;rt_path_trace=1;hdr=1;lod_enabled=1;lod_distance=1024;lod_quality=2",
       "tags": ["visual", "mask", "three-instances"]
     },

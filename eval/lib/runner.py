@@ -63,6 +63,36 @@ ACTIVE_STATUSES = (QUEUED, RUNNING)
 _METRIC_KEYS = ("fps", "gpuFrameMs", "maskRaw", "maskResolved")
 
 
+def child_environment(argv: list[str], base: dict[str, str] | None = None) -> dict[str, str]:
+    """Return the environment for a child process.
+
+    Windows PowerShell 5.1 scripts (bench/deploy/factory wrappers) use built-in
+    cmdlets such as ``Get-FileHash`` from its own module path. When the
+    command-center / evalctl process is started from PowerShell 7, the inherited
+    PSModulePath points at PowerShell 7 modules first and Windows PowerShell
+    cannot autoload its Utility module, so those cmdlets disappear. Sanitise
+    PSModulePath only for ``powershell.exe`` children; Python, cargo and pwsh
+    children keep the caller's environment unchanged.
+    """
+    env = dict(os.environ if base is None else base)
+    if os.name != "nt" or not argv:
+        return env
+    exe = Path(argv[0]).name.lower()
+    if exe not in ("powershell.exe", "powershell"):
+        return env
+    system_root = env.get("SystemRoot") or env.get("WINDIR") or r"C:\Windows"
+    program_files = env.get("ProgramFiles") or r"C:\Program Files"
+    parts = [
+        str(Path(program_files) / "WindowsPowerShell" / "Modules"),
+        str(Path(system_root) / "System32" / "WindowsPowerShell" / "v1.0" / "Modules"),
+    ]
+    user_profile = env.get("USERPROFILE")
+    if user_profile:
+        parts.insert(0, str(Path(user_profile) / "Documents" / "WindowsPowerShell" / "Modules"))
+    env["PSModulePath"] = os.pathsep.join(parts)
+    return env
+
+
 class JobConflictError(RuntimeError):
     """A job with this id is already active."""
 
@@ -493,6 +523,7 @@ class Runner:
             else:
                 popen_kwargs: dict[str, Any] = {
                     "cwd": str(self.repo_root),
+                    "env": child_environment(argv),
                     "stdin": subprocess.DEVNULL,
                     "stdout": log,
                     "stderr": subprocess.STDOUT,

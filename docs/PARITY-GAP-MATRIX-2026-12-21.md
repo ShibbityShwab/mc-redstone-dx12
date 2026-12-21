@@ -1,0 +1,91 @@
+# RTX Remix parity gap matrix — Redstone route (2026-12-21)
+
+Status: **living audit document**, written by the lead from the handoff and the
+committed baseline evidence. It separates what is implemented from what the
+default player actually sees. No claim below is an RTX Remix parity claim.
+
+Snapshot: `main` at `2836777` (clean, pushed). The baseline under
+`docs/evidence/showcase-baseline-20261221/` contains **29 rows and 29 PNGs**
+(Atrium 5, Forge 5, Horde 5, Foundry 5, Cavern 5, Vista 4). Several handoff
+sentences say 27 shots; that count is stale. The suites and evidence are
+authoritative.
+
+## 1. What the default all-on route actually renders
+
+Runtime evidence from the showcase baseline (`dll-diag.log` and factory
+`latest.log`) shows:
+
+- `dx12RtPathTrace=1`, `rt_nrc=1`, `rt_denoise=1`, `rt_shadows=1`, HDR requested
+  (`hdr=1`), but the Windows output is SDR (`hdr=auto: ... is SDR; staying SDR`)
+  because Windows HDR is off. Surface format is R8G8B8A8 (SDR).
+- Path signal mode is `nrc-only`. Default guided modulation is off, so the
+  path-trace RR four-signal dispatch is bypassed. The composite is:
+  `SceneColor (raster carrier, sRGB-decoded to linear) + ACES-fitted additive primary
+  emission`, then the guided tone-map does a linear-to-sRGB round-trip. It does
+  not reconstruct path-traced primary shading, GI or reflections over the
+  carrier when guided modulation is off.
+- The carrier is therefore the principal image. That is why the baseline looks
+  like textured Minecraft with vanilla sky/clouds, vanilla entity shading and
+  limited screen-space appearance rather than a Remix-class path-traced frame.
+- `rtx_lights=1`/path-trace/NRC continue to run for emission and (tiny,
+  confidence-gated) path-NRC correction, but those are not a visible full
+  path-traced transport replacement.
+
+## 2. Gap matrix
+
+Scores are candid engineering grades for RTX Remix–class expectations, not
+benchmark scores: **0 absent**, **1 prototype/opt-in**, **2 partial**, **3 solid**,
+**4 parity**. "Evidence" is the shortest pointer to a measured fact.
+
+| Dimension | Current grade | What is real today | What Remix-class parity requires | Gap / evidence |
+|---|---:|---|---|---|
+| Primary visibility & radiance | **1** | Raw path trace exists; default preview is raster carrier + additive primary emission. Full-primary opt-in reconstructs four albedo-F0-demodulated signals. | Every primary pixel is path- or hybrid-path radiance with stable coverage, textures, materials, sky and dynamic geometry; no hidden carrier dependency. | Baseline PNGs are carrier-dominated; `nrc-only` skips direct NEE, primary specular/water secondary and RR writes. Full-primary captures remain noisy/ragged, water has black/cyan holes, and clouds/entities are absent. |
+| Exposure / tone mapping / HDR | **1** | Guided path round-trip is linear-safe; full-primary auto exposure + ACES/Reinhard opt-in; HDR10 auto exists in the native path. | Scene-adaptive, temporally stable exposure and HDR presentation that handles bright interiors and midnight emissives without pastel washout or clipping. | Atrium hero mean RGB `[136.4,141.9,138.3]`, p99 luma `234.1`; ember-apse mean `[143.6,138.9,127.3]`; reflection closeup has 7.61% pixels with any channel ≥250. Other scenes sit near p99 ~220.5. Baseline logs are SDR. Root cause of Atrium washout (additive emission vs carrier lighting vs HDR) is **not yet isolated**. |
+| Sky / atmosphere / weather | **2** | Physical single-scattering Rayleigh/Mie sky with sun disk, twilight, stars is implemented in the path tracer (`SkyRadiance`). Guided preview uses raster sky/clouds. | Shared physical sky/atmosphere, clouds, moon/weather radiance and consistent secondary-sky energy in every view and reflection. | Full-primary path sky documents "no clouds"; screenshots show flat vanilla blue sky and blocky clouds. Baseline confirms path signal mode `nrc-only` with carrier sky. |
+| Reflections / refractions / translucent transport | **1** | Primary dielectric IOR/TIR/Fresnel/absorption class logic exists; four-signal RR path exists; default bypasses RR; carrier does raster translucency. | Correct sorted/refracted glass, tinted glass, water, ice with energy-conserving internal transport, reflections integrated with GI and denoising in the visible frame. | Cavern/Vista baseline shows the raster glass/water look; `nrc-only` explicitly skips primary water/glass secondary transport. Full-primary assessment records black/cyan water holes; secondary rays remain opaque TLAS. |
+| Materials / textures | **2** | Typed hit attributes (UV, lightmap, brightness, tint, normal), block atlas sampling with trilinear footprint filtering, LabPBR `_s`/`_n` sidecar decode/sampling, cutout AnyHit, coloured-metal F0 guide, synthetic-pack tests. | Production-validated per-texel albedo/normal/roughness/metal/emissive/AO/height, alpha and translucency, coloured-metal F0 across raster/path/RR/NRC, real object textures. | Factory/vanilla run logs `sprites=1332 labpbr_s=0 labpbr_n=0`: the default pack has no LabPBR sidecars, so per-texel material response is inactive. Coloured F0 is hidden in the default carrier. A real production LabPBR pack is not installed/validated. |
+| Geometry coverage | **1** | Terrain/water TLAS, cube proxy TLAS for entities/block entities/particles/held item, rigid block-entity meshes opt-in branch (chest/trapped chest/bell/enchanting table; 3 objects/144 tris/0 boxes in lab, 77.7 vs 72.0 fps in lab) behind `DX12_PT_RIGID_MESHES=1`. | Skinned living entities, held/dropped items, particles, block entities with real meshes and textured/cutout shading, bounded animation rebuild cost. | Default is still AABB cubes; Horde's 222 entities are raster-carrier textured models while the path TLAS sees boxes. Rigid branch is unmerged, opt-in, flat-tinted and covers only 4 block-entity types; no ABI pin merge without owner approval. Beige lower-right hand/proxy shape appears in showcase baselines and needs attribution (carrier vs proxy) before blaming geometry. |
+| Emissive / local lights / volumetrics / caustics | **1** | Primary emission channel u10 copied to Java and added with ACES fit; local-light grid/NEE and emission on later bounces; campfires/lava/lamps have block-average emission tables. | Physically calibrated emission, stable local light transport, shadowed volumetrics, caustics, bloom/atmosphere coupling. | Additive primary emission over a carrier that already draws emissive blocks is a double-count candidate (Atrium washout). Synthetic emission test previously showed no visible glow; current baseline only shows carrier emissive textures, no convincing GI/glow/bloom. No volumetrics or caustics implementation found. |
+| Denoise / temporal stability | **1** | AMD RR 1.2.1 integration for hybrid and path four-signal route, guide contract fixes (albedo-free, miss sentinel, diffuse weight), coloured F0 guide, default guided-modulation-off ghost mitigation, full-primary 3×3 guide denoise + static-camera history. | Motion-reprojected, per-pixel validity-gated temporal denoise; no ghost/tint on flat surfaces or thin edges; stable on moving pan/crane and animated content. | RR-on guided modulation still ghosts; raw-signal guided preview is opt-in. Full-primary history requires exact camera equality, has no per-pixel guide/coverage validation and uses a truncated ±25% EMA. Default bypass has no denoised path image. |
+| Performance / cost | **2** | Measured GPU timestamps; path_trace ~10–14 ms, nrc_update ~8–9 ms, RR ~6.6 ms at 2560×1440; NRC deadband cadence opt-in (16 / 0.02); LOD anchor/retry fixes; default RR bypass for passthrough. Showcase baseline mean 43.9–60.7 fps across scenes. | Competitive frame time at Remix-class effects; adaptive cost with convergence proof; full NRC savings without quality loss; stable long-run LOD. | NRC cadence/deadband training-only convergence and long-run visual diff not proven; defaults stay exact-zero. Showcase baseline is single-pass, not repeated counterbalanced A/B. FG and GPU timing caveats remain. |
+| Evaluation & regression gates | **2** | Command center, exclusive perf lane, parallel quality lane, 6 scenes/29 shots, golden world template, vendor evidence, eval scheduler tests, worker isolation. | Every scene/shot has numeric pass/fail gates; two-client quality pass executed; reproducible baseline with unambiguous shot count; failures caught before dispatch. | Baseline docs count 27 instead of 29. `showcase-quality.json` originally combined `pidScoped` with parallel mode and was refused; it also omitted `instanceId` and window size, so a naive run targeted the user instance at 640×360. Lead fixed validation, explicit parallel window support, runtime PSModulePath sanitisation, and factory targeting; rerun in progress. No per-scene regression gate yet. |
+
+## 3. Highest-impact defects visible in the baseline
+
+1. **Default image is not path-traced.** Carrier dominates; GI, reflections,
+   shadows-with-GI and primary radiance are not the default visual.
+2. **Lumen Atrium washout / low contrast.** Pastel whites, high luma and
+   bright-material clipping; needs paired geometry-settled A/B to separate
+   additive primary emission, NRC and HDR/raster carrier.
+3. **No full-primary production look.** Existing full-primary captures show
+   noisy, ragged silhouettes, dark/cyan water holes, missing clouds/entities,
+   and static-only history.
+4. **Geometry is proxies by default.** 212 Horde mobs + armor stands, Foundry
+   chests/bells/enchanting tables, held items and particles are boxes in the
+   path TLAS until the opt-in slices are validated and enabled.
+5. **Material response is inert on the shipped pack.** `labpbr_s=0/n=0`; the
+   LabPBR pipeline has only synthetic/absent-pack validation.
+6. **Showcase framing/artifacts.** Foundry hero is a dark aerial; Cavern glass
+   reads as dense blue sheets; Vista wing-waterfall shot needs close inspection
+   for a grey/opaque sheet; beige first-person shape in every baseline shot
+   needs attribution.
+7. **Evaluation cannot yet fail a visual/perf regression per shot.** Two-client
+   quality pass was never executed before this campaign; first attempt exposed
+   three harness bugs (validation, environment, instance targeting).
+
+## 4. Immediate work packages (disjoint owner scopes)
+
+| Package | Owner scope | Deliverable / acceptance |
+|---|---|---|
+| **W0 quality suite unblock** (lead, in progress) | `scripts/bench.ps1`, `eval/lib/{suites,runner}.py`, `eval/evalctl.py`, `eval/suites/showcase-quality.json`, `eval/suites/nightly.json`, eval tests | Suite validates; `-WinWidth/-WinHeight` honored in parallel capture; PSModulePath sanitised for Windows PowerShell children; factory instance targeted; selftest green; actual two-client pass completes. |
+| **W1 exposure/emission root-cause + fix candidate** | `Dx12PathTracePass.java` emission/guided composite + Java tests; read-only logs/PNG analysis | Mechanism showing whether additive primary emission or carrier/HDR drives Atrium washout; env-gated/default-safe candidate or documented rejection; Atrium geometry-settled A/B before any default change. |
+| **W2 full-primary history validity + look-dev** | `Dx12PathTracePass.java` full-primary shader templates + Java tests (coordinate with W1; if both touch same file, give one owner the file or merge sequentially) | Env-gated per-pixel history validity tag (coverage/guide), stable clamp/weight sweep constants, auto-exposure trace; CPU tests; runtime evidence when GPU window opens. Defaults unchanged. |
+| **W3 showcase regression gates + command center** | `eval/showcase_gate.py` (new), `eval/tests/test_showcase_gate.py` (new), `eval/suites/showcase-regression.json` (new), optionally `eval/web/**` only if no overlap | Deterministic gate over captured JSONL/PNG: row count 29, warnings empty, capture ok, mask floor with documented Horde exception, fps floor vs baseline, luma/exposure envelopes, missing-file/dim check. Tests green and usable from CLI/command center. |
+| **W4 Foundry hero framing** | `eval/scenarios/showcase/04_redstone_foundry*` (generator/JSON/notes), `docs/BENCHMARK-SHOWCASE-2026-12-21.md` only if lead delegates | Deterministic `--check`-passing camera update that makes the 570-lamp matrix legible in hero while preserving original baseline as v1; no renderer/default changes. |
+| **W5 rigid mesh branch hardening** | branch `phase2-swarm2` / worktree `rigid-mesh-perf` only; no ABI pin merge | Re-verify CPU tests on current branch, document GPU validation gap, maybe add object atlas/cutout plan; no merge. |
+| **W6 NRC deadband / performance evidence protocol** | `docs/` analysis + bench scenario/suite files only (no default flips) | Long-warm-up A/B protocol with convergence gates, threshold arms, capture diff bounds; flags stay opt-in exact-zero defaults. |
+
+All code workers use a worktree under `.agents/worktrees/<name>`, disjoint
+write scopes, and `scripts/worker-isolation.ps1` for Java/Gradle builds. Only
+the lead owns the client/GPU window. ABI pins and visual defaults remain
+owner gates.

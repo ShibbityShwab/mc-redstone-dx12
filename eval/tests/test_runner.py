@@ -32,6 +32,7 @@ from eval.lib.runner import (
     RUNNING,
     JobConflictError,
     Runner,
+    child_environment,
 )
 from eval.lib import probes as probes_mod
 
@@ -194,6 +195,7 @@ class SuiteValidationTests(unittest.TestCase):
         self.assertIn("mode", bad(lambda d: d["jobs"].__setitem__(0, {"id": "b", "kind": "quality", "type": "bench", "mode": "parallelx", "scenarios": "s.json"})))
         self.assertIn("instances", bad(lambda d: d["jobs"].__setitem__(0, {"id": "b", "kind": "quality", "type": "bench", "mode": "parallel", "instances": 1, "scenarios": "s.json"})))
         self.assertIn("instances", bad(lambda d: d["jobs"].__setitem__(0, {"id": "b", "kind": "quality", "type": "bench", "mode": "parallel", "instances": 9, "scenarios": "s.json"})))
+        self.assertIn("pidScoped", bad(lambda d: d["jobs"].__setitem__(0, {"id": "b", "kind": "quality", "type": "bench", "mode": "parallel", "instances": 2, "pidScoped": True, "scenarios": "s.json"})))
         self.assertIn("overrides", bad(lambda d: d["jobs"].__setitem__(0, {"id": "b", "kind": "quality", "type": "bench", "scenarios": "s.json", "overrides": "nonsense"})))
         self.assertIn("overrides", bad(lambda d: d["jobs"].__setitem__(0, {"id": "b", "kind": "quality", "type": "bench", "scenarios": "s.json", "overrides": "not_a_key=1"})))
         bench_base = {"id": "b", "kind": "quality", "type": "bench", "scenarios": "s.json"}
@@ -203,6 +205,26 @@ class SuiteValidationTests(unittest.TestCase):
         self.assertIn("tags", bad(lambda d: d["jobs"][0].update(tags="tag")))
         self.assertIn("dryRun", bad(lambda d: d["jobs"][0].update(dryRun="yes")))
         self.assertIn("clientStateFile", bad(lambda d: d["jobs"].__setitem__(0, {"id": "b", "kind": "quality", "type": "bench", "scenarios": "s.json", "clientStateFile": "../escape.json"})))
+
+    def test_windows_powershell_children_get_a_clean_module_path(self) -> None:
+        base = {
+            "PSModulePath": r"C:\Program Files\PowerShell\7\Modules;C:\Windows\System32\WindowsPowerShell\v1.0\Modules",
+            "SystemRoot": r"C:\Windows",
+            "ProgramFiles": r"C:\Program Files",
+            "USERPROFILE": r"C:\Users\tester",
+            "KEEP_ME": "1",
+        }
+        if os.name != "nt":
+            self.skipTest("Windows-only module path sanitising")
+        env = child_environment(["powershell.exe", "-NoProfile", "-File", "scripts/bench.ps1"], base)
+        parts = env["PSModulePath"].split(os.pathsep)
+        self.assertTrue(parts[0].endswith(r"WindowsPowerShell\Modules"))
+        self.assertTrue(any(p.lower().endswith(r"system32\windowspowershell\v1.0\modules") for p in parts))
+        self.assertFalse(any("PowerShell\\7" in p for p in parts))
+        self.assertEqual(env["KEEP_ME"], "1")
+        self.assertEqual(base["PSModulePath"].split(os.pathsep)[0], r"C:\Program Files\PowerShell\7\Modules")
+        py_env = child_environment(["python", "-c", "print(1)"], base)
+        self.assertEqual(py_env["PSModulePath"], base["PSModulePath"])
 
     def test_bench_argv_exact_full_spec(self) -> None:
         raw = {

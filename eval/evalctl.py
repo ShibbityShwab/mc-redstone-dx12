@@ -37,7 +37,7 @@ from eval.lib.common import (  # noqa: E402
     short_now_stamp,
 )
 from eval.lib.probes import Probes  # noqa: E402
-from eval.lib.runner import Runner  # noqa: E402
+from eval.lib.runner import Runner, child_environment  # noqa: E402
 
 
 def _print_json(payload: Any) -> None:
@@ -195,7 +195,9 @@ def cmd_launch(args: argparse.Namespace) -> int:
     started = time.monotonic()
     exit_code: int | None
     try:
-        proc = subprocess.run(plan["argv"], cwd=str(REPO_ROOT), check=False)
+        proc = subprocess.run(
+            plan["argv"], cwd=str(REPO_ROOT), env=child_environment(plan["argv"]), check=False
+        )
         exit_code = int(proc.returncode)
     except OSError as exc:
         print(f"failed to start launch: {exc}", file=sys.stderr, flush=True)
