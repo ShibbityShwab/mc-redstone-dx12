@@ -68,6 +68,10 @@ Only the factory instance's benchmark save was replaced; the user's save was not
     colored. No fully stable no-pack reset pass exists yet; baseline promotion stays blocked
     until banner texture/order state is fixed and a fresh pass is verified with colored
     banners in every shot.
+  - **Round 30 mechanism:** black banners color correctly with `rt_shadows=0` or
+    `DX12_PT_PROXIES=0` (the latter keeps `rt_shadows=1`, all5 warnings[]). Strong evidence
+    of path-trace block-entity proxy boxes self-shadowing banners; dedicated proxy/shadow
+    fix needed, then clean baseline recapture.
 - Do not base a baseline on a pack-enabled run: full RedstonePBR 1.1.0 still shows residual
   extra slabs/horizon geometry and a Horde settle warning on the clean world; minimal
   relocated+calibrated pack is the clean non-vanilla test vector (see

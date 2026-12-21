@@ -526,6 +526,12 @@
       "max": 27.041,
       "note": "moving shots pose/timing variability"
     },
-    "baseline_implication": "No fully stable no-pack reset pass yet: machine-valid cleanctrl candidate contains black-banner Foundry/Vista frames; clean2 improves Vista but still black Foundry be-pan. Do not promote baseline until banner state fixed and fresh clean no-pack pass has all banners colored/stable."
+    "baseline_implication": "No fully stable no-pack reset pass yet: machine-valid cleanctrl candidate contains black-banner Foundry/Vista frames; clean2 improves Vista but still black Foundry be-pan. Do not promote baseline until banner state fixed and fresh clean no-pack pass has all banners colored/stable.",
+    "proxy_shadow_tests": {
+      "shadows0_no_pack_foundry": "rt_shadows=0 with default proxies: banners rendered colored; warnings per row settle timeout (TLAS never stopped growing) + no mask texture available for sampling (rt_shadows off?) -> diagnostic only, not a clean gate setting.",
+      "noproxy_no_pack_foundry": "DX12_PT_PROXIES=0 with rt_shadows=1: all5 captures OK/warnings[], banners colored; luma[139.8,111.1,122.5,144.5,83.0].",
+      "conclusion": "Strong evidence black banners come from path-trace block-entity proxy boxes self-shadowing banners in RT sun shadows (proxy AABB coincides with banner render cell). Disabling shadows OR path-trace proxies colors them. Why some default runs are colored remains state-dependent (proxy capture/TLAS timing). Fix direction: exclude banner/block-entity proxy instances from shadow visibility or bias rays to avoid self-hit; keep default proxies unchanged until fixed.",
+      "note": "Default ctrlfoundry1 run colored while clean2/cleanctrl black; proxy capture state dependence not fully isolated."
+    }
   }
 }

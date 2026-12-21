@@ -239,3 +239,24 @@ Evidence additions: `bannerstability-clean2-foundry-bepan-black.png`,
 `bannerstability-cleanctrl-vista-pan-black.png`,
 `bannerstability-clean2-vista-pan-colored.png`, corresponding clean2/ctrlfoundry JSONLs,
 updated summary.
+
+### 10. Black-banner proxy/shadow mechanism test (round 30)
+
+- **No-pack Foundry with `rt_shadows=0` (default proxies):** standing banners render
+  **colored**; rows report diagnostic warnings (`settle timeout (TLAS never stopped
+  growing)`, `no mask texture available for sampling (rt_shadows off?)`), so this is
+  diagnostic only, not a clean gate setting.
+- **No-pack Foundry with `rt_shadows=1` and `DX12_PT_PROXIES=0`:** all5 captures OK,
+  **warnings[]**, banners **colored**; luma `[139.8,111.1,122.5,144.5,83.0]`.
+- Strong evidence the black banners come from **path-trace block-entity proxy boxes
+  self-shadowing banners** in the RT sun shadow pass: a banner's kind-3 proxy AABB
+  coincides with its render cell, so shadow rays can hit the banner's own proxy. Disabling
+  RT shadows OR path-trace proxy boxes colors them. Why `ctrlfoundry1` colored with
+  defaults while `clean2`/`cleanctrl` were black is still state-dependent (proxy
+  capture/TLAS timing); not fully isolated.
+- Fix direction: exclude banners/block-entity proxies from shadow visibility, or bias
+  shadow rays to avoid self-hits inside the inflated proxy AABB; keep default proxies and
+  all shipped defaults unchanged until a measured fix lands. Evidence additions:
+  `bannerstability-shadows0-foundry.jsonl`, `bannerstability-shadows0-bepan-colored.png`,
+  `bannerstability-noproxy-foundry.jsonl`, `bannerstability-noproxy-bepan-colored.png`,
+  updated summary.

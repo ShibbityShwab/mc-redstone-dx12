@@ -807,3 +807,28 @@ exit; the file has been re-aligned after this launch.
   **54.8 fps**, masks **1.0000/0.9920**, capture yes; steady FG at t≈31.7 s:
   rendered1291/presented2293, uplift **1.78×**, prepareOk1291/1291, guard released, HUD
   failures0; vanilla startup atlas sprites1332 flags0 size2048.
+
+## Round 30 addendum — black-banner mechanism narrowed to proxy self-shadowing
+
+- **Proxy/shadow mechanism tests (no pack, Foundry5):** `rt_shadows=0` with default proxies
+  rendered banners **colored**, but rows report diagnostic warnings (`settle timeout (TLAS
+  never stopped growing)`, `no mask texture available for sampling (rt_shadows off?)`), so
+  not a clean gate setting. **`rt_shadows=1` + `DX12_PT_PROXIES=0`:** all5 captures OK,
+  **warnings[]**, banners colored, luma `[139.8,111.1,122.5,144.5,83.0]`.
+- Strong evidence black banners are **path-trace block-entity proxy boxes self-shadowing
+  banners** in the RT sun-shadow pass: the kind-3 proxy AABB coincides with the banner's
+  render cell, so shadow rays can hit the banner's own proxy. Disabling RT shadows OR
+  proxies colors them. Why default `ctrlfoundry1` colored while `clean2`/`cleanctrl` were
+  black is still state-dependent in proxy capture/TLAS timing, not fully isolated.
+- Fix direction: exclude banners/block-entity proxies from shadow visibility or bias shadow
+  rays to avoid self-hits inside inflated proxy AABB, then recapture clean no-pack baseline
+  and verify every banner colored. Defaults/proxy capture unchanged this round; docs/
+  parity/baseline caution/evidence updated (`bannerstability-shadows0-*`,
+  `bannerstability-noproxy-*`, summary). No code/default change; GPU runs/docs only.
+- **Round-30 live hand-back:** world reset from template (hash OK), `resourcePacks:[]`, clouds
+  true/128, configs aligned. Tracked live client **PID 3916** (owned48) is in-world at
+  live-forest max-quality all-on on DLL `02877688…`: launch row **58.3 fps**, masks
+  raw/resolved **0.8540/0.8450** (lower after sustained GPU test load; no gate failure),
+  capture yes; steady FG at t≈31.3 s: rendered1257/presented2227, uplift **1.77×**,
+  prepareOk1257/1257, guard released, HUD failures0; vanilla startup atlas sprites1332
+  flags0 size2048.
