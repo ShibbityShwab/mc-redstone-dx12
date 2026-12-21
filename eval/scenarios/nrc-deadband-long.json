@@ -1,0 +1,45 @@
+{
+  "_comment": "NRC closed-gate deadband long-warm-up A/B protocol scenario (docs/NRC-DEADBAND-AB-PROTOCOL-2026-12-21.md). One fresh serial exclusive launch per arm; the arm is selected only by process environment (DX12_NRC_CLOSED_GATE_INFERENCE_CADENCE / DX12_NRC_CLOSED_GATE_INFERENCE_MAX_GATE / DX12_NRC_FIXED_GATE), reset by scripts/nrc-deadband-ab.ps1. All-on forest pose, path trace + NRC, FG off so rendered fps is unambiguous, LOD off as in the playable all-on profile, stable settle. warmup 4000 frames: 1800 frames are the coprime full-coverage training ramp; 4000 leaves ~2200 post-ramp frames and >40 hold-out epochs (epoch=96) for training-only convergence and gate crossing. Run with -StableSettle -GpuTiming -NoBuild -FpsFrames 900; bench_phase_timeout_sec=300 is required because 4000 frames exceed the default 45 s phase timeout. Do not edit this scenario between arms.",
+  "pose": [130.65, 66.0, -484.32, -104.10, 38.70],
+  "profile": {
+    "render_scale": 100,
+    "hud_native": 1,
+    "upscale_mode": 0,
+    "upscale_sharpness": 100,
+    "amd_fg": 0,
+    "fg_interp_gate_px": 32,
+    "rt_shadows": 1,
+    "rt_samples": 8,
+    "rt_sun_angle": 0.267,
+    "rt_shadow_strength": 100,
+    "rt_denoise": 1,
+    "rt_hand_denoise": 1,
+    "rt_hand_denoise_strength": 100,
+    "rt_nrc": 1,
+    "nrc_res_div": 1,
+    "nrc_gain": 100,
+    "rt_lighting": 0,
+    "rtx_lights": 1,
+    "rtx_sky": 1,
+    "rtx_reflections": 1,
+    "rt_path_trace": 1,
+    "hdr": 1,
+    "lod_enabled": 0,
+    "lod_distance": 256,
+    "lod_quality": 1
+  },
+  "scenarios": [
+    {
+      "id": "nrc-deadband-long-forest",
+      "time": 9000,
+      "samples": 5,
+      "warmup": 4000,
+      "settle": "stable",
+      "settleK": 5,
+      "settleEpsilon": 0,
+      "settleTimeoutFrames": 900,
+      "settleWallSec": 30,
+      "capture": true
+    }
+  ]
+}
