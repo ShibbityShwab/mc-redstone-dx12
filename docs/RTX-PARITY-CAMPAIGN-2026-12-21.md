@@ -227,3 +227,9 @@ exit; the file has been re-aligned after this launch.
   Foundry pattern; evidence `docs/CARRIER-EXPOSURE08-PINNED-20261221.md`. 0.8 recommended
   candidate; shipped default remains 1.0 pending owner approval. Earlier clouds-on review is
   marked superseded for visual acceptance.
+- **Round-7 live hand-back (docs commit `3da78d5`):** tracked client **PID 9092** (owned 48)
+  is live in-world at live-forest max-quality all-on on DLL `02877688…`: launch row **60.3 fps**,
+  masks raw/resolved **1.0000/1.0000**, capture yes; FG 1134 rendered / 2000 presented,
+  uplift 1.76×, prepareOk 1134/1134, guard released, HUD failures 0; clouds retained
+  true/128, `resourcePacks:[]`, configs aligned. Code unchanged since round-5 factory
+  unit/smoke PASS runs; round 7 added exposure evidence/docs and GPU runs only.
