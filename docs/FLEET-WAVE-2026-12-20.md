@@ -2382,6 +2382,11 @@ Follow-up swarm on DLL `6d2c6c84…` branch phase2-swarm2:
 
 - Commit **`b6d32a6`** pushed to main. Factory unit run **RUN-20261221-185548-a30854** completed **PASS**, duration45.08s, **gateFailures[]**, all23 checks pass except advisory context-budget warning. Evidence copied to `docs/evidence/factory-unit-pass-phase2-20261221.json`. Note: the tick wrapper returned exit5 `PermissionError` on run.json while the run was still finishing; the completed report verdict is pass and gates[] — wrapper read-race only, not a test failure. Earlier failed attempts RUN-20261221-185315-f22e41 and RUN-20261221-185446-3b66e1 superseded by b6d32a6+pass.
 
+### Phase 2 round 8 — factory smoke tier green on current main (`86a386d`)
+
+- Factory smoke first attempts **RUN-20261221-185809-b6dcae** and **RUN-20261221-190321-ece1b8** failed only at `smoke.check` build+package java: worktree-agent concurrent builds had corrupted the project-local Loom remapped minecraft artifact (`minecraft-client-11758013b2-26.4.jar` actual sha92a463… vs verified expected2957f8…), and the repo-local Gradle Loom cache was rebuilt; fps/masks/guards in those attempts passed. Restored the verified hash artifact from clean worktree `dsh-95668fda-c3de`, reverted machine-local GRADLE_USER_HOME to repo cache, smoke-style JRE Gradle build then succeeded. Not a product defect; evidence retained.
+- **Final smoke RUN-20261221-190859-c6bf7d: PASS**, duration **142.99s**, **gateFailures[]**. check.ps1: smoke fps median **214.1** (baseline213.0, **+0.5%**), launches ~211–215, masks raw **0.310 (+0.8%)**, resolved **0.304 (+0.5%)**, hand skipped intentional (RR G-buffer); no-regression logs dx12 backend up/RT first dispatch/hand denoise/sun cone/FSR4 blit/HUD/TLAS ok. watcher28 samples max stall0s, no device loss; DRED armed3 creations0 removals; save tree unchanged59 files51480937 bytes sha8cf76fb2…. Evidence `docs/evidence/factory-smoke-pass-phase2-20261221.json` plus unit pass `factory-unit-pass-phase2-20261221.json`. World template reset/config shipped profile restored by factory; live relaunched below.
+
 ## Goal round 17 — R-002 root cause fixed with dedicated RR-independent primary guide
 
 `guide-channel-fix` diagnosed round 16's sparse material guide:

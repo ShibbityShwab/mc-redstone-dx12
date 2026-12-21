@@ -1,0 +1,231 @@
+{
+  "artifacts": [
+    "factory/runs/RUN-20261221-190859-c6bf7d/client-state.stopped.json",
+    "factory/runs/RUN-20261221-190859-c6bf7d/logs/smoke_check-a1.stderr.log",
+    "factory/runs/RUN-20261221-190859-c6bf7d/logs/smoke_check-a1.stdout.log",
+    "factory/runs/RUN-20261221-190859-c6bf7d/pid",
+    "factory/runs/RUN-20261221-190859-c6bf7d/run.json",
+    "factory/runs/RUN-20261221-190859-c6bf7d/runner.log",
+    "factory/runs/RUN-20261221-190859-c6bf7d/runtime-channels-start.json",
+    "factory/runs/RUN-20261221-190859-c6bf7d/save-guard.json",
+    "factory/runs/RUN-20261221-190859-c6bf7d/watch/sample-20261221-190932.png",
+    "factory/runs/RUN-20261221-190859-c6bf7d/watch/sample-20261221-191007.png",
+    "factory/runs/RUN-20261221-190859-c6bf7d/watch/sample-20261221-191048.png",
+    "factory/runs/RUN-20261221-190859-c6bf7d/watch/sample-20261221-191118.png",
+    "factory/runs/RUN-20261221-190859-c6bf7d/watch/stop.flag",
+    "factory/runs/RUN-20261221-190859-c6bf7d/watch/watch.json",
+    "factory/runs/RUN-20261221-190859-c6bf7d/watch/watch.jsonl",
+    "factory/runs/RUN-20261221-190859-c6bf7d/watch/watcher.stderr.log",
+    "factory/runs/RUN-20261221-190859-c6bf7d/watch/watcher.stdout.log",
+    "factory/runs/RUN-20261221-190859-c6bf7d/watch.pid"
+  ],
+  "caseId": null,
+  "checks": [
+    {
+      "data": {
+        "at": "2026-12-21T12:09:00.675304Z",
+        "dllDiag": {
+          "offset": 182521982,
+          "path": "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12\\dll-diag.log"
+        },
+        "latestLog": {
+          "path": "C:\\Users\\ShibbityShwab\\AppData\\Roaming\\PrismLauncher\\instances\\DX12-26.4-factory\\.minecraft\\logs\\latest.log",
+          "size": 89533
+        },
+        "tier": "smoke"
+      },
+      "detail": "dll-diag offset 182521982 bytes",
+      "durationSec": 0.02,
+      "id": "runtime.channels_start",
+      "name": "channel offsets recorded",
+      "reportOnly": false,
+      "status": "pass"
+    },
+    {
+      "data": {
+        "bytes": 9484368,
+        "files": 36,
+        "installed": true,
+        "saveDir": "C:\\Users\\ShibbityShwab\\AppData\\Roaming\\PrismLauncher\\instances\\DX12-26.4-factory\\.minecraft\\saves\\FrozenAB2",
+        "treeSha256": "eafb3de89ac86778ed85ce01d63ea318cf35146dfb082eccf2868808f58a43a9",
+        "world": "FrozenAB2"
+      },
+      "detail": "world reset from template (36 files, 9484368 bytes, sha eafb3de89ac8)",
+      "durationSec": 0.64,
+      "id": "guard.world_install",
+      "name": "benchmark world template installed",
+      "reportOnly": false,
+      "status": "pass"
+    },
+    {
+      "data": {
+        "outDir": "factory/runs/RUN-20261221-190859-c6bf7d/watch",
+        "pid": 18876
+      },
+      "detail": "watcher pid 18876 started",
+      "durationSec": 0.0,
+      "id": "guard.client_watch_start",
+      "name": "client watchdog",
+      "reportOnly": false,
+      "status": "pass"
+    },
+    {
+      "data": {
+        "snapshot": "factory/runs/RUN-20261221-190859-c6bf7d/save-guard.json",
+        "tree": {
+          "bytes": 51480937,
+          "exists": true,
+          "files": 59,
+          "root": "C:\\Users\\ShibbityShwab\\AppData\\Roaming\\PrismLauncher\\instances\\DX12-26.4\\.minecraft\\saves\\New World",
+          "sha256": "8cf76fb2107f567c62a472b788b6b0f2203664328268ad8ca83ad1fe0067d91f"
+        }
+      },
+      "detail": "59 file(s), 51480937 bytes, treeSha256=8cf76fb2107f567c",
+      "durationSec": 0.06,
+      "id": "guard.save_before",
+      "name": "user save fingerprint captured",
+      "reportOnly": false,
+      "status": "pass"
+    },
+    {
+      "detail": "CHECK RESULT: PASS",
+      "durationSec": 139.27,
+      "exitCode": 0,
+      "id": "smoke.check",
+      "name": "smoke.check",
+      "reportOnly": false,
+      "status": "pass",
+      "stderrPath": "factory/runs/RUN-20261221-190859-c6bf7d/logs/smoke_check-a1.stderr.log",
+      "stderrTail": "",
+      "stdoutPath": "factory/runs/RUN-20261221-190859-c6bf7d/logs/smoke_check-a1.stdout.log",
+      "stdoutTail": "[tail: last 16000 bytes]\n                 3023161 B  sha256=cae10be06ab6c998\n  stage: dx12mod\\dx12_mc.dll                                       3864576 B  sha256=8522e5373d84ccbe\n  [dx12] dx12mod: keeping installed amd_fidelityfx_dx12.dll\n  [dx12] dx12mod: keeping installed amd_fidelityfx_upscaler_dx12.dll\n  [dx12] dx12mod: keeping installed amd_fidelityfx_denoiser_dx12.dll\n  [dx12] dx12mod: keeping installed amd_fidelityfx_framegeneration_dx12.dll\n  [dx12] dx12mod: keeping installed amd_fidelityfx_radiancecache_dx12.dll\n  stage: dx12mod\\AMD-FIDELITYFX-NOTICE.txt                            2480 B  sha256=b370bbad0fe3c643\n  stage: dx12mod\\LICENSE-FidelityFX-SDK.md                           66761 B  sha256=b8933184884f58f1\n  stage: dx12mod\\FIDELITYFX-MANIFEST.json                             3397 B  sha256=022dfdf17927e983\n  stage: dx12mod\\SHA256SUMS.txt                                        576 B  sha256=910a9a140b82b482\n  dx12mod: AMD notice, licence, manifest and SHA256SUMS staged (5/5 pinned DLLs)\n  [dx12] fabric-api: already installed: C:\\Users\\ShibbityShwab\\AppData\\Roaming\\PrismLauncher\\instances\\DX12-26.4-factory\\.minecraft\\mods\\fabric-api-0.169.2+26.4.jar\n  [dx12] fabric-api: C:\\Users\\ShibbityShwab\\AppData\\Roaming\\PrismLauncher\\instances\\DX12-26.4-factory\\.minecraft\\mods\\fabric-api-0.169.2+26.4.jar\n  [dx12] install: committing 6 file(s) (6 replace, 0 remove) from C:\\Users\\ShibbityShwab\\AppData\\Roaming\\PrismLauncher\\instances\\DX12-26.4-factory\\.minecraft\\.dx12-install\\staging\n  installed: mods\\redstonerender-1.6-ourDLL.jar (3023161 bytes, sha256=cae10be06ab6c998)\n  installed: dx12mod\\dx12_mc.dll (3864576 bytes, sha256=8522e5373d84ccbe)\n  installed: dx12mod\\AMD-FIDELITYFX-NOTICE.txt (2480 bytes, sha256=b370bbad0fe3c643)\n  installed: dx12mod\\LICENSE-FidelityFX-SDK.md (66761 bytes, sha256=b8933184884f58f1)\n  installed: dx12mod\\FIDELITYFX-MANIFEST.json (3397 bytes, sha256=022dfdf17927e983)\n  installed: dx12mod\\SHA256SUMS.txt (576 bytes, sha256=910a9a140b82b482)\n  install: verified 6 file(s) against the staged payload; 6 replaced, 0 removed\n  [dx12] packaged and installed; -NoLaunch given\n\n== bench matrix 1/3 ==\n  adapter   : AMD Radeon RX 9070 XT\n  vram      : dedicated=15.81 GiB  live budget=15.06 GiB  in use=0.00 GiB  available=15.06 GiB\n  vram plan : 1 instance(s) x 1800 MB = 1.76 GiB ; 7 instance(s) would fit at 90% of available\n  === bench mode=matrix profile=shipped tag=factory-smoke-RUN-20261221-190859-c6bf7d-r1 scenarios=smoke-fps.json 2026-12-21T19:09:10 ===\n  profile   : render_scale=67 hud_native=1 rt_shadows=1 rt_samples=4 rt_sun_angle=0.267 rt_denoise=1 rt_hand_denoise=1 amd_fg=1 fg_interp_gate_px=0 upscale_mode=0 upscale_sharpness=60 rt_nrc=1 nrc_res_div=2 nrc_gain=100 rt_hand_denoise_strength=60 rt_shadow_strength=55 rt_sun_cone_live=0 hdr=1 hdr_paper_white_nits=203 lod_enabled=0 lod_distance=256 lod_quality=1 rt_lighting=0 rtx_lights=0 rtx_sky=0 rtx_reflections=0 rt_path_trace=0\n  settle    : built-count (legacy; pass -StableSettle to wait for RT scene quiescence)\n  gpu timing: off (DX12_GPU_TIMING cleared from the bench client environment)\n  configured DX12-26.4-factory: tag=factory-smoke-RUN-20261221-190859-c6bf7d-r1 cfg=C:\\Users\\ShibbityShwab\\AppData\\Roaming\\PrismLauncher\\instances\\DX12-26.4-factory\\.minecraft\\config\\redstonerender.properties\n  DX12-26.4-factory: rows=1/1 ok=True jsonl=C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12\\bench\\matrix-factory-smoke-RUN-20261221-190859-c6bf7d-r1.jsonl\n  --- report matrix-factory-smoke-RUN-20261221-190859-c6bf7d-r1.jsonl ---\n  ### bench report - `C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12\\bench\\matrix-factory-smoke-RUN-20261221-190859-c6bf7d-r1.jsonl` (matrix mode)\n  \n  - adapter: `AMD Radeon RX 9070 XT`\n  - renderer DLL sha256: `8522e5373d84ccbe`\n  - mod jar: `a8c03c38061a216f4121f2ccee8d01a958ba28fd2bc54a777e7394e4364403dc` / `a8c03c38061a216f`\n  - effective config of row 0: render_scale=67, hud_native=1, rt_shadows=1, rt_samples=4, rt_sun_angle=0.267, rt_denoise=1, rt_hand_denoise=1, rt_shadow_strength=55, amd_fg=1, rt_nrc=1, rt_sun_cone_live=0\n  \n  > **BASELINE INVALIDATED - every verdict below is CHECK, not PASS.**\n  > - renderer DLL hash: current=8522e5373d84ccbe baseline=57c15dcdabcc276f\n  > - mod jar hash: current=a8c03c38061a216f baseline=3a7ec822e6d7ec14\n  \n  | scenario | idx | wall s | fps | img mean | mask raw | mask hand | mask res | capture | verdict |\n  |---|---|---|---|---|---|---|---|---|---|\n  | `smoke` | 0 | 17.90 | 211.4 (-) | - | 0.3100 | - | 0.3042 | no | CHECK (baseline) |\n  \n  per-scenario wall time: mean 17.90 s, min 17.90 s, max 17.90 s, total 17.9 s (1 scenarios)\n  \n  #### determinism (same scenario id, mask statistics)\n  \n  Tolerance: max absolute sample delta <= 2e-03 on raw / hand / resolved. Deltas are per sample position across rows, so frame counters may differ.\n  \n  | scenario | repeats | where | max d raw | max d hand | max d res | verdict |\n  |---|---|---|---|---|---|---|\n  \n  Cross-launch determinism is not evaluated: the baseline was produced by a different build/config, so agreement is not expected.\n  \n  **Verdict: CHECK - baseline invalidated** (renderer DLL hash: current=8522e5373d84ccbe baseline=57c15dcdabcc276f; mod jar hash: current=a8c03c38061a216f baseline=3a7ec822e6d7ec14)\n  \n  FACTORY-CLIENT: {\"schema\":\"factory/client/1\",\"action\":\"stop\",\"instance\":\"DX12-26.4-factory\",\"instanceDir\":\"C:\\\\Users\\\\ShibbityShwab\\\\AppData\\\\Roaming\\\\PrismLauncher\\\\instances\\\\DX12-26.4-factory\",\"stateFile\":\"C:\\\\Users\\\\ShibbityShwab\\\\Documents\\\\deepseek-harness\\\\default-workspace\\\\mc-redstone-dx12\\\\factory\\\\runs\\\\RUN-20261221-190859-c6bf7d\\\\client-state.json\",\"dryRun\":false,\"ok\":true,\"refused\":false,\"stopped\":[27268],\"stoppedFile\":\"C:\\\\Users\\\\ShibbityShwab\\\\Documents\\\\deepseek-harness\\\\default-workspace\\\\mc-redstone-dx12\\\\factory\\\\runs\\\\RUN-20261221-190859-c6bf7d\\\\client-state.stopped.json\",\"reason\":\"\"}\n  clients stopped (use -KeepClient to leave one in-world)\n  BENCH RESULT: PASS (artifacts written under C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12\\bench)\n\n== bench matrix 2/3 ==\n  adapter   : AMD Radeon RX 9070 XT\n  vram      : dedicated=15.81 GiB  live budget=15.06 GiB  in use=0.00 GiB  available=15.06 GiB\n  vram plan : 1 instance(s) x 1800 MB = 1.76 GiB ; 7 instance(s) would fit at 90% of available\n  === bench mode=matrix profile=shipped tag=factory-smoke-RUN-20261221-190859-c6bf7d-r2 scenarios=smoke-fps.json 2026-12-21T19:09:55 ===\n  profile   : render_scale=67 hud_native=1 rt_shadows=1 rt_samples=4 rt_sun_angle=0.267 rt_denoise=1 rt_hand_denoise=1 amd_fg=1 fg_interp_gate_px=0 upscale_mode=0 upscale_sharpness=60 rt_nrc=1 nrc_res_div=2 nrc_gain=100 rt_hand_denoise_strength=60 rt_shadow_strength=55 rt_sun_cone_live=0 hdr=1 hdr_paper_white_nits=203 lod_enabled=0 lod_distance=256 lod_quality=1 rt_lighting=0 rtx_lights=0 rtx_sky=0 rtx_reflections=0 rt_path_trace=0\n  settle    : built-count (legacy; pass -StableSettle to wait for RT scene quiescence)\n  gpu timing: off (DX12_GPU_TIMING cleared from the bench client environment)\n  configured DX12-26.4-factory: tag=factory-smoke-RUN-20261221-190859-c6bf7d-r2 cfg=C:\\Users\\ShibbityShwab\\AppData\\Roaming\\PrismLauncher\\instances\\DX12-26.4-factory\\.minecraft\\config\\redstonerender.properties\n  DX12-26.4-factory: rows=1/1 ok=True jsonl=C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12\\bench\\matrix-factory-smoke-RUN-20261221-190859-c6bf7d-r2.jsonl\n  --- report matrix-factory-smoke-RUN-20261221-190859-c6bf7d-r2.jsonl ---\n  ### bench report - `C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12\\bench\\matrix-factory-smoke-RUN-20261221-190859-c6bf7d-r2.jsonl` (matrix mode)\n  \n  - adapter: `AMD Radeon RX 9070 XT`\n  - renderer DLL sha256: `8522e5373d84ccbe`\n  - mod jar: `e09c291fb742c5ec8492fcf04919cdf3143d46cbd75cf1214180ee13cefaa0c4` / `e09c291fb742c5ec`\n  - effective config of row 0: render_scale=67, hud_native=1, rt_shadows=1, rt_samples=4, rt_sun_angle=0.267, rt_denoise=1, rt_hand_denoise=1, rt_shadow_strength=55, amd_fg=1, rt_nrc=1, rt_sun_cone_live=0\n  \n  > **BASELINE INVALIDATED - every verdict below is CHECK, not PASS.**\n  > - renderer DLL hash: current=8522e5373d84ccbe baseline=57c15dcdabcc276f\n  > - mod jar hash: current=e09c291fb742c5ec baseline=3a7ec822e6d7ec14\n  \n  | scenario | idx | wall s | fps | img mean | mask raw | mask hand | mask res | capture | verdict |\n  |---|---|---|---|---|---|---|---|---|---|\n  | `smoke` | 0 | 10.60 | 215.2 (-) | - | 0.3040 | - | 0.3010 | no | CHECK (baseline) |\n  \n  per-scenario wall time: mean 10.60 s, min 10.60 s, max 10.60 s, total 10.6 s (1 scenarios)\n  \n  #### determinism (same scenario id, mask statistics)\n  \n  Tolerance: max absolute sample delta <= 2e-03 on raw / hand / resolved. Deltas are per sample position across rows, so frame counters may differ.\n  \n  | scenario | repeats | where | max d raw | max d hand | max d res | verdict |\n  |---|---|---|---|---|---|---|\n  \n  Cross-launch determinism is not evaluated: the baseline was produced by a different build/config, so agreement is not expected.\n  \n  **Verdict: CHECK - baseline invalidated** (renderer DLL hash: current=8522e5373d84ccbe baseline=57c15dcdabcc276f; mod jar hash: current=e09c291fb742c5ec baseline=3a7ec822e6d7ec14)\n  \n  FACTORY-CLIENT: {\"schema\":\"factory/client/1\",\"action\":\"stop\",\"instance\":\"DX12-26.4-factory\",\"instanceDir\":\"C:\\\\Users\\\\ShibbityShwab\\\\AppData\\\\Roaming\\\\PrismLauncher\\\\instances\\\\DX12-26.4-factory\",\"stateFile\":\"C:\\\\Users\\\\ShibbityShwab\\\\Documents\\\\deepseek-harness\\\\default-workspace\\\\mc-redstone-dx12\\\\factory\\\\runs\\\\RUN-20261221-190859-c6bf7d\\\\client-state.json\",\"dryRun\":false,\"ok\":true,\"refused\":false,\"stopped\":[28312],\"stoppedFile\":\"C:\\\\Users\\\\ShibbityShwab\\\\Documents\\\\deepseek-harness\\\\default-workspace\\\\mc-redstone-dx12\\\\factory\\\\runs\\\\RUN-20261221-190859-c6bf7d\\\\client-state.stopped.json\",\"reason\":\"\"}\n  clients stopped (use -KeepClient to leave one in-world)\n  BENCH RESULT: PASS (artifacts written under C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12\\bench)\n\n== bench matrix 3/3 ==\n  adapter   : AMD Radeon RX 9070 XT\n  vram      : dedicated=15.81 GiB  live budget=15.06 GiB  in use=0.00 GiB  available=15.06 GiB\n  vram plan : 1 instance(s) x 1800 MB = 1.76 GiB ; 7 instance(s) would fit at 90% of available\n  === bench mode=matrix profile=shipped tag=factory-smoke-RUN-20261221-190859-c6bf7d-r3 scenarios=smoke-fps.json 2026-12-21T19:10:35 ===\n  profile   : render_scale=67 hud_native=1 rt_shadows=1 rt_samples=4 rt_sun_angle=0.267 rt_denoise=1 rt_hand_denoise=1 amd_fg=1 fg_interp_gate_px=0 upscale_mode=0 upscale_sharpness=60 rt_nrc=1 nrc_res_div=2 nrc_gain=100 rt_hand_denoise_strength=60 rt_shadow_strength=55 rt_sun_cone_live=0 hdr=1 hdr_paper_white_nits=203 lod_enabled=0 lod_distance=256 lod_quality=1 rt_lighting=0 rtx_lights=0 rtx_sky=0 rtx_reflections=0 rt_path_trace=0\n  settle    : built-count (legacy; pass -StableSettle to wait for RT scene quiescence)\n  gpu timing: off (DX12_GPU_TIMING cleared from the bench client environment)\n  configured DX12-26.4-factory: tag=factory-smoke-RUN-20261221-190859-c6bf7d-r3 cfg=C:\\Users\\ShibbityShwab\\AppData\\Roaming\\PrismLauncher\\instances\\DX12-26.4-factory\\.minecraft\\config\\redstonerender.properties\n  DX12-26.4-factory: rows=1/1 ok=True jsonl=C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12\\bench\\matrix-factory-smoke-RUN-20261221-190859-c6bf7d-r3.jsonl\n  --- report matrix-factory-smoke-RUN-20261221-190859-c6bf7d-r3.jsonl ---\n  ### bench report - `C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12\\bench\\matrix-factory-smoke-RUN-20261221-190859-c6bf7d-r3.jsonl` (matrix mode)\n  \n  - adapter: `AMD Radeon RX 9070 XT`\n  - renderer DLL sha256: `8522e5373d84ccbe`\n  - mod jar: `6b65de815086be64ddf55f30375c927b78fc73e89c8afd51cd160cbbee7172ef` / `6b65de815086be64`\n  - effective config of row 0: render_scale=67, hud_native=1, rt_shadows=1, rt_samples=4, rt_sun_angle=0.267, rt_denoise=1, rt_hand_denoise=1, rt_shadow_strength=55, amd_fg=1, rt_nrc=1, rt_sun_cone_live=0\n  \n  > **BASELINE INVALIDATED - every verdict below is CHECK, not PASS.**\n  > - renderer DLL hash: current=8522e5373d84ccbe baseline=57c15dcdabcc276f\n  > - mod jar hash: current=6b65de815086be64 baseline=3a7ec822e6d7ec14\n  \n  | scenario | idx | wall s | fps | img mean | mask raw | mask hand | mask res | capture | verdict |\n  |---|---|---|---|---|---|---|---|---|---|\n  | `smoke` | 0 | 13.09 | 214.1 (-) | - | 0.3100 | - | 0.3036 | no | CHECK (baseline) |\n  \n  per-scenario wall time: mean 13.09 s, min 13.09 s, max 13.09 s, total 13.1 s (1 scenarios)\n  \n  #### determinism (same scenario id, mask statistics)\n  \n  Tolerance: max absolute sample delta <= 2e-03 on raw / hand / resolved. Deltas are per sample position across rows, so frame counters may differ.\n  \n  | scenario | repeats | where | max d raw | max d hand | max d res | verdict |\n  |---|---|---|---|---|---|---|\n  \n  Cross-launch determinism is not evaluated: the baseline was produced by a different build/config, so agreement is not expected.\n  \n  **Verdict: CHECK - baseline invalidated** (renderer DLL hash: current=8522e5373d84ccbe baseline=57c15dcdabcc276f; mod jar hash: current=6b65de815086be64 baseline=3a7ec822e6d7ec14)\n  \n  FACTORY-CLIENT: {\"schema\":\"factory/client/1\",\"action\":\"stop\",\"instance\":\"DX12-26.4-factory\",\"instanceDir\":\"C:\\\\Users\\\\ShibbityShwab\\\\AppData\\\\Roaming\\\\PrismLauncher\\\\instances\\\\DX12-26.4-factory\",\"stateFile\":\"C:\\\\Users\\\\ShibbityShwab\\\\Documents\\\\deepseek-harness\\\\default-workspace\\\\mc-redstone-dx12\\\\factory\\\\runs\\\\RUN-20261221-190859-c6bf7d\\\\client-state.json\",\"dryRun\":false,\"ok\":true,\"refused\":false,\"stopped\":[26780],\"stoppedFile\":\"C:\\\\Users\\\\ShibbityShwab\\\\Documents\\\\deepseek-harness\\\\default-workspace\\\\mc-redstone-dx12\\\\factory\\\\runs\\\\RUN-20261221-190859-c6bf7d\\\\client-state.stopped.json\",\"reason\":\"\"}\n  clients stopped (use -KeepClient to leave one in-world)\n  BENCH RESULT: PASS (artifacts written under C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12\\bench)\n\n== smoke fps measurement (3 launch(es), same build/profile) ==\nconfigured: warmup=600f window=600f minWindow=2s maxFps=240 baseline=213.0 tolerance=15.0%\n  launch 1/3 tag=factory-smoke-RUN-20261221-190859-c6bf7d-r1 fps=211.4 p50=4.24ms seconds=2.85 frames=602 warmup=600 focus=False/allFrames=False maxFps=240\n  launch 2/3 tag=factory-smoke-RUN-20261221-190859-c6bf7d-r2 fps=215.2 p50=4.32ms seconds=2.80 frames=603 warmup=600 focus=False/allFrames=False maxFps=240\n  launch 3/3 tag=factory-smoke-RUN-20261221-190859-c6bf7d-r3 fps=214.1 p50=4.26ms seconds=2.85 frames=610 warmup=600 focus=False/allFrames=False maxFps=240\n  SMOKE FPS MEDIAN 214.1 fps | min=211.4 max=215.2 range=3.7 spread=1.7% (range/median) | p50 median=4.26 ms | delta=+0.5%\nsmoke fps summary: C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12\\bench\\matrix-factory-smoke-RUN-20261221-190859-c6bf7d.fps-summary.json\n\n== numeric gate: 1 current row(s), 9 baseline row(s) ==\n  [0] smoke  fps 214.1 (+0.5%)  maskRaw 0.310 (+0.8%)  maskHand skipped(RR uses G-buffer)  maskResolved 0.304 (+0.5%)\n\nmask coverage: 2 series compared, 0 current-missing, 0 both-missing, 0 current-only, 0 not applicable, 0 baseline-zero, 1 hand-skipped(intentional)\nok:   mask coverage: 2 series compared within 10%\nok:   1 row(s) compared against the baseline\n\n== no-regression log lines ==\nok:   latest.log: dx12 backend up\nok:   latest.log: RT first dispatch\nok:   latest.log: hand denoise deferred for G-buffer RR\nok:   latest.log: sun cone ratio=1.00\nok:   dll-diag: FSR4 blit-path dispatch\nok:   dll-diag: HUD composite\nok:   dll-diag: TLAS built, tlasFail=0\nnote: water mask RESOLVED line absent (this pose shows no water surface); S1 sweep re-checks it\n\nCHECK RESULT: PASS\n",
+      "timedOut": false
+    },
+    {
+      "data": {
+        "clientSeen": true,
+        "deviceLost": false,
+        "frozen": false,
+        "maxStallSec": 0,
+        "maxWorkingSetMb": 4041,
+        "reason": "stopped",
+        "runaway": false,
+        "samples": 28,
+        "screenshots": [
+          "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12\\factory\\runs\\RUN-20261221-190859-c6bf7d\\watch\\sample-20261221-190932.png",
+          "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12\\factory\\runs\\RUN-20261221-190859-c6bf7d\\watch\\sample-20261221-191007.png",
+          "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12\\factory\\runs\\RUN-20261221-190859-c6bf7d\\watch\\sample-20261221-191048.png",
+          "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12\\factory\\runs\\RUN-20261221-190859-c6bf7d\\watch\\sample-20261221-191118.png"
+        ]
+      },
+      "detail": "client watcher: 28 samples, max stall 0s, 4 screenshot(s), no freeze/device-lost/runaway",
+      "durationSec": 2.91,
+      "id": "guard.client_watch",
+      "name": "client watchdog (freeze/crash/runaway)",
+      "reportOnly": false,
+      "status": "pass"
+    },
+    {
+      "data": {
+        "findings": []
+      },
+      "detail": "no device-removal lines in this run's channels",
+      "durationSec": 0.02,
+      "id": "guard.device_hung",
+      "name": "no post-sampling device removal in this run (report-only)",
+      "reportOnly": true,
+      "status": "pass"
+    },
+    {
+      "data": {
+        "channels": [
+          {
+            "channel": "dll-diag",
+            "lines": 2011,
+            "offset": 182521982,
+            "removals": 0
+          },
+          {
+            "channel": "latest.log",
+            "lines": 608,
+            "offset": 0,
+            "removals": 0
+          }
+        ],
+        "findings": []
+      },
+      "detail": "no device-removal lines in this run's channels",
+      "durationSec": 0.0,
+      "id": "runtime.device_removed",
+      "name": "zero device removals across core gate + soak",
+      "reportOnly": false,
+      "status": "pass"
+    },
+    {
+      "data": {
+        "armed": [
+          "[t=      3.0ms] [dx12-dred] DRED enabled for this device via D3D12GetDebugInterface (DX12_DEBUG_LAYER=1 or DX12_DRED=1)",
+          "[t=      3.0ms] [dx12-dred] DRED enabled for this device via D3D12GetDebugInterface (DX12_DEBUG_LAYER=1 or DX12_DRED=1)",
+          "[t=      3.0ms] [dx12-dred] DRED enabled for this device via D3D12GetDebugInterface (DX12_DEBUG_LAYER=1 or DX12_DRED=1)"
+        ],
+        "removals": [],
+        "unbreadcrumbed": []
+      },
+      "detail": "DRED armed at 3 device creation(s); 0 removal(s), all with breadcrumbs",
+      "durationSec": 0.01,
+      "id": "runtime.dred.breadcrumbs",
+      "name": "DRED armed; removals carry reason + last-op chain",
+      "reportOnly": false,
+      "status": "pass"
+    },
+    {
+      "data": {
+        "after": {
+          "bytes": 51480937,
+          "exists": true,
+          "files": 59,
+          "root": "C:\\Users\\ShibbityShwab\\AppData\\Roaming\\PrismLauncher\\instances\\DX12-26.4\\.minecraft\\saves\\New World",
+          "sha256": "8cf76fb2107f567c62a472b788b6b0f2203664328268ad8ca83ad1fe0067d91f"
+        },
+        "before": {
+          "bytes": 51480937,
+          "exists": true,
+          "files": 59,
+          "root": "C:\\Users\\ShibbityShwab\\AppData\\Roaming\\PrismLauncher\\instances\\DX12-26.4\\.minecraft\\saves\\New World",
+          "sha256": "8cf76fb2107f567c62a472b788b6b0f2203664328268ad8ca83ad1fe0067d91f"
+        }
+      },
+      "detail": "user save tree unchanged (59 file(s), 51480937 bytes)",
+      "durationSec": 0.06,
+      "id": "guard.save_after",
+      "name": "user save unchanged by the client run",
+      "reportOnly": false,
+      "status": "pass"
+    }
+  ],
+  "durationSec": 142.99,
+  "factoryVersion": "0.1.0",
+  "finishedAt": "2026-12-21T12:11:23.701895Z",
+  "gateFailures": [],
+  "logPath": "factory/runs/RUN-20261221-190859-c6bf7d/runner.log",
+  "provenance": {
+    "git": {
+      "branch": "main",
+      "dirty": 1,
+      "dirtySample": [
+        "?? factory/cases/CASE-0019.json"
+      ],
+      "head": "86a386d4a1e36efeba9eeeeb29018754b8b96571"
+    },
+    "host": "WIN-LVCBPNO0RMB",
+    "platform": "Windows-11-10.0.26300-SP0",
+    "python": "3.12.10"
+  },
+  "reportOnlyFailures": [],
+  "reportPath": "factory/runs/RUN-20261221-190859-c6bf7d/report.json",
+  "runId": "RUN-20261221-190859-c6bf7d",
+  "schema": "factory/eval/1",
+  "startedAt": "2026-12-21T12:08:59.677242Z",
+  "tier": "smoke",
+  "verdict": "pass"
+}
