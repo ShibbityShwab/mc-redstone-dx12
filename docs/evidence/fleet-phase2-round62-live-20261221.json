@@ -1,0 +1,27 @@
+{
+  "liveTag": "fleet-round62-live-phase2",
+  "dll": "1b980a35b6a13be13992598812eee8736cfb02c97f8c5a6260ffbbb6e62c3a6a",
+  "jar": "main8adc3e6 ABI208/11",
+  "windows": [
+    {
+      "tStartMs": 31799.9,
+      "tEndMs": 36808.9,
+      "renderedDelta": 303,
+      "generatedDelta": 303,
+      "presentedDelta": 606,
+      "renderedFps": 60.5,
+      "presentedFps": 121.0,
+      "guard": "released",
+      "uplift": 1.79
+    }
+  ],
+  "lodLog": "\u7f13\u5b58[\u5df2\u5efa9179 \u7f3a4954 \u6392\u961f0 \u5b8c\u62109181 \u91cd\u8bd50] \u4f53\u7d20[\u91cd\u5efa0 \u9009\u62e9\u8df3\u8fc70]",
+  "launchRow": {
+    "fps": 50.8,
+    "masks": [
+      "1.0000",
+      "1.0000"
+    ]
+  },
+  "config": "garden max all-on incl LOD1024/q2 on, rt_path_trace1/NRC-only auto/FG guard/full-grid NRC/HDR/100%, NRC deadband env trial cadence16 maxGate0.02"
+}
