@@ -1,0 +1,85 @@
+{
+  "scenario": "bench/scenarios/live-forest-profile.json (user forest pose 130.65,66,-484.32 yaw-104.1 pitch38.7)",
+  "config": "max-quality all-on incl rt_path_trace1 rt_denoise1 rt_nrc1 amd_fg1 hdr lod100% -GpuTiming",
+  "before": {
+    "dll": "f979103f58e1d4cdcb116c0755d9b9eddaa7b2598a6fca6f6f541220e0ed299a",
+    "result": {
+      "fps": 36.63781,
+      "frameTimesMs": {
+        "p50": 25.4017,
+        "p95": 41.006,
+        "p99": 47.4218,
+        "max": 47.4218,
+        "count": 75
+      },
+      "gpuFrameMs": {
+        "count": 75,
+        "mean": 25.119975,
+        "p50": 24.60844,
+        "p95": 29.65504,
+        "max": 34.50744
+      },
+      "passesMs": {
+        "path_trace": 7.483626,
+        "path_trace_rr": 7.271375,
+        "path_trace_rr_copy": 0.2269,
+        "fsr_upscale": 0.722265,
+        "gbuffer": 0.200717,
+        "nrc_update": 8.123809,
+        "present_blit": 0.019204,
+        "fg_prepare": 0.102787,
+        "rt_build": 0.102589,
+        "world_raster": 0.285188,
+        "world_sky": 0.032907
+      },
+      "gpuTiming": {
+        "windowFrames": 75,
+        "anomalies": 0,
+        "droppedNoSlot": 0,
+        "droppedOverflow": 0,
+        "droppedAbandoned": 0,
+        "droppedEmpty": 0
+      }
+    }
+  },
+  "after_rr_skip": {
+    "dll": "ea778169001ecc623ee0fe5848b5ec9112c70df5771e0c82144ce8628f77c0fd",
+    "result": {
+      "fps": 41.840579,
+      "frameTimesMs": {
+        "p50": 23.4481,
+        "p95": 36.5876,
+        "p99": 42.3969,
+        "max": 42.3969,
+        "count": 75
+      },
+      "gpuFrameMs": {
+        "count": 75,
+        "mean": 18.556862,
+        "p50": 17.91376,
+        "p95": 25.47744,
+        "max": 27.14272
+      },
+      "passesMs": {
+        "path_trace": 8.04521,
+        "fsr_upscale": 0.735995,
+        "gbuffer": 0.194938,
+        "nrc_update": 8.480176,
+        "present_blit": 0.018018,
+        "fg_prepare": 0.10433,
+        "rt_build": 0.106964,
+        "world_raster": 0.300758,
+        "world_sky": 0.036131
+      },
+      "gpuTiming": {
+        "windowFrames": 75,
+        "anomalies": 0,
+        "droppedNoSlot": 0,
+        "droppedOverflow": 0,
+        "droppedAbandoned": 0,
+        "droppedEmpty": 0
+      }
+    }
+  },
+  "conclusion": "Default guided passthrough displayed no consumer of the 4-signal RR-denoised buckets; skipping that dispatch removes path_trace_rr 7.27ms + copy0.227ms. fps 36.64->41.84 (+14.2%), gpuFrame mean25.12->18.56ms (-26.1%). Remaining cost path_trace8.05 + nrc_update8.48 = 89% of frame. world_sky label observed mean0.036ms; other six new subpass labels absent at this pose, not zero-filled."
+}

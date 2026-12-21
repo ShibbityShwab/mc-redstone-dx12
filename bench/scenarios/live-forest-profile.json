@@ -1,0 +1,14 @@
+{
+  "_comment": "Profile-only scenario at the user's saved forest pose (Pos 130.65,66,-484.32; yaw -104.1 pitch 38.7) to attribute the 15-19 fps rendered rate under max-quality all-on. Captures current frame costs; not a baseline row.",
+  "pose": [130.65, 66.0, -484.32, -104.10, 38.70],
+  "scenarios": [
+    {
+      "id": "live-forest-allon",
+      "time": 9000,
+      "samples": 1,
+      "warmup": 240,
+      "settle": "built",
+      "capture": true
+    }
+  ]
+}

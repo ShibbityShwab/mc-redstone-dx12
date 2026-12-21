@@ -2522,12 +2522,14 @@ fn preview_env_flag(value: Option<&str>) -> bool {
 /// a gain/tint derived from the four path buckets. The flatbox A/B showed that this is clean on
 /// the raw path signals (RR off, same G-buffer/Stage-C) but ghosts when the RR-denoised buckets
 /// feed it: RR's spatially structured output is re-applied as a carrier modulation
-/// (`docs/RR-PATH-GHOST-AUDIT-2026-12-21.md`). So the guided-modulation opt-in runs on the RAW
-/// path signals: the four-signal RR dispatch is skipped while guided modulation is requested and
-/// the full-primary preview is not. `DX12_PT_RR_ALLOW=1` opts back into RR-denoised guided
-/// modulation for experiments; `DX12_PT_RR_BYPASS=1` forces the raw-signal route for any preview
-/// mode as a diagnostic. With guided modulation off (the default) this never triggers, and the
-/// full-primary preview / NRC bridge keep the RR-denoised signals unchanged.
+/// (`docs/RR-PATH-GHOST-AUDIT-2026-12-21.md`). The default guided composite is a passthrough
+/// (`DX12_PT_GUIDED_MODULATION` unset): it displays neither the RR-denoised buckets nor any
+/// modulation of them, so running the 4-signal RR dispatch costs ~7.3 ms/frame on the GPU
+/// profile (`docs/evidence/fleet-forest-perf-profile-20261221.json`) with no visual consumer.
+/// The dispatch is therefore skipped by default as well as for the raw guided-modulation opt-in.
+/// `DX12_PT_FULL_PRIMARY=1` (which does display the denoised buckets) and the explicit experiment
+/// switch `DX12_PT_RR_ALLOW=1` still run RR. NRC's raw `path_trace_indirect` handoff and the
+/// emission add do not depend on the RR outputs. `DX12_PT_RR_BYPASS=1` forces raw for any mode.
 pub fn path_trace_rr_bypass_decision(
     guided_modulation: bool,
     full_primary: bool,
@@ -2539,14 +2541,22 @@ pub fn path_trace_rr_bypass_decision(
             "DX12_PT_RR_BYPASS is set: explicit raw-signal diagnostic (path-trace RR skipped)",
         );
     }
-    if guided_modulation && !full_primary && !rr_allow {
+    // Full-primary displays the RR-denoised buckets; DX12_PT_RR_ALLOW explicitly asks for them.
+    if full_primary || rr_allow {
+        return None;
+    }
+    if guided_modulation {
         return Some(
             "DX12_PT_GUIDED_MODULATION runs the guided preview on the raw path signals \
              (RR-denoised buckets ghosted the raster carrier in the flatbox A/B); set \
              DX12_PT_RR_ALLOW=1 to include RR in the guided preview again",
         );
     }
-    None
+    Some(
+        "guided modulation is off (default passthrough): the 4-signal RR-denoised buckets have \
+         no displayed consumer; skipping the path-trace RR dispatch. Set DX12_PT_RR_ALLOW=1 to \
+         force RR-denoised signals, or DX12_PT_FULL_PRIMARY=1 for the full-primary preview",
+    )
 }
 
 /// Process-cached [`path_trace_rr_bypass_decision`] evaluated from the environment. Read once:
@@ -5538,10 +5548,15 @@ mod tests {
     }
 
     #[test]
-    fn path_trace_rr_bypass_is_guided_modulation_opt_in_only() {
-        // Default: guided modulation off, full-primary off, no env flags -> RR runs unchanged.
+    fn path_trace_rr_bypass_defaults_on_and_honours_full_primary_and_allow() {
+        // Default: guided passthrough does not consume the RR-denoised buckets -> skip RR cost.
+        let default_reason = path_trace_rr_bypass_decision(false, false, false, false)
+            .expect("default guided passthrough must skip the unused 4-signal RR dispatch");
+        assert!(default_reason.contains("default passthrough"));
+        assert!(default_reason.contains("DX12_PT_RR_ALLOW=1"));
+        // DX12_PT_RR_ALLOW=1 with modulation off explicitly requests the RR-denoised buckets.
         assert_eq!(
-            path_trace_rr_bypass_decision(false, false, false, false),
+            path_trace_rr_bypass_decision(false, false, true, false),
             None
         );
         // Full-primary keeps the RR-denoised buckets (it is the physics preview, not modulation).
