@@ -115,13 +115,26 @@ rigid meshes and keep proxy cubes. Do not merge the branch as-is.
   streaming warnings, flicker) remain; default NRC unchanged.
 - Full-primary history validity: validate knob changes frames but dark coverage holes/HDR
   clipping remain (MAE60.7–69.1 vs guided); opt-in non-candidate.
-- Parallel two-client quality lane is fixed and passed one clean hardened full58-row run
-  (`q-settle6`); it remains quality-only (no fps claims), serial matrix trusted.
+- Parallel two-client capture defects (present-dump blur/icon garbage, stale wrong
+  palettes) are fixed; one hardened full58-row run was clean (`q-settle6`) but a second
+  `q-settle7` was not (5 Horde TLAS settle warnings; Cavern i2 darker reflection/tunnel).
+  Lane remains diagnostic/quality-only, serial matrix trusted.
 
-## Current stable handoff (end round39)
+## Current stable handoff (end round49)
 
-- Main `8b56e6d` (pushed); final deployed jar `58698790…`, Java198 tests, unit/smoke PASS
-  (smoke219.2 fps +2.9%, masks .309/.304).
+- Main **`d54a094`** (pushed). Canonical known-good artifacts: jar **`58698790…`** (Java198
+  tests), DLL **`02877688…`**; restored to factory, default DX12-26.4 instance and both
+  deploy pick paths (`renderer/out/dx12_mc.dll`, `renderer/target/release/redstone_native.dll`).
+- Latest gates on fixed bench (round47; bench fix `78e1c3b`): unit
+  `RUN-20261222-053507-8dc617` PASS23; smoke retry `RUN-20261222-053840-7d192f` PASS10 —
+  217.9 fps (+2.3%), maskRaw.303 (−1.5%), maskResolved.300 (−0.8%), packaged jar metadata
+  hash `2de6fab2…` embedding the same canonical DLL; `CHECK RESULT: PASS`.
+- Clean5 baseline candidate under real `cloudStatus` pin: `clean5` fresh-reset no-pack
+  full29 **29/29 captures OK, 29/29 warnings[]**, envelope14,694B, gate self-check PASS
+  29/29, 245 checks/0 failures. Canonical `noenv-v3` pack full29 `pr110final`: 29/29 OK,
+  all warnings[], MAE mean5.17, static heroes0.69–1.19.
 - Factory world reset from FrozenAB2 template hash OK, no test pack, `resourcePacks:[]`,
-  clouds true/128, playable profile aligned, client left in-world. See campaign doc for
-  latest PID/metrics.
+  clouds true/128, no residual cloudStatus, playable profile aligned. Tracked live client
+  **PID11172** (owned48) in-world live-forest all-on with canonical jar/DLL: launch row
+  56.7 fps, masks1.0000/0.9990, capture yes; FG rendered1278/presented2279 uplift1.78×,
+  prepareOk1278/1278, guard released, HUD failures0; vanilla atlas sprites1332 flags0.

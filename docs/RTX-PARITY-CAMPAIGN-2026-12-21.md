@@ -1254,3 +1254,19 @@ exit; the file has been re-aligned after this launch.
   capture yes; steady FG t≈31.6 s: rendered1278/presented2279, uplift **1.78×**,
   prepareOk1278/1278, guard released, HUD failures0; vanilla startup atlas sprites1332
   flags0 size2048.
+
+## Round 49 addendum — handoff audit refreshed; goal remains active
+
+- Re-read active goal (`goal-d08a7b90…`, phase active, roundsStarted48 at start): objective
+  not complete; parity gaps remain. Refreshed owner brief bottom "Current stable handoff"
+  from outdated round39/main8b56e6d to current **main d54a094**, canonical jar58698790/DLL
+  02877688, fixed cloudStatus pin (`78e1c3b`), clean5 candidate + pr110final pack evidence,
+  round47 gates and live PID11172 metrics. Corrected parallel status in brief: capture
+  corruption fixed, q-settle6 clean but q-settle7 not clean -> diagnostic-only.
+- Repo clean/pushed; no code or GPU work this round. Live playable client PID11172
+  (owned48) still running in-world with canonical artifacts, factory world reset hash OK,
+  no test pack, resourcePacks[], clouds true/128, no cloudStatus residue, profile aligned.
+- Remaining work is either owner-gated (clean5 baseline promotion, canonical pack channel,
+  exposure0.8 look, rigid-mesh ABI) or open engineering gaps (full-payload settle budget,
+  parallel residual, material AO/SSS/height shading, native banner proxy restore, NRC
+  deadband blockers, full-primary coverage/HDR). Goal kept active; not marked complete.
