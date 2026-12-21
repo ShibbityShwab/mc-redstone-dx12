@@ -2301,7 +2301,8 @@ closed as complete and a new Phase 2 goal created (max256 rounds). Three workers
 - New DLL `66a7c7db86e46eb03a5cdaa5f6a125195805971b604f3b622756007b300dc6e8` includes NRC slice;
   jar rebuilt from phase2-swarm after revert. Live restored after validation as
   `fleet-round59-live-phase2`: garden pose all-on incl rt_path_trace1/NRC-only auto/FG guard/
-  full-grid NRC/HDR/100%, LOD off playable profile. Main merge/push and launch row after relaunch.
+  full-grid NRC/HDR/100%, LOD off playable profile. Main merged/pushed (`70748e7`, `origin/main`);
+  launch row **41.3 fps**, masks raw/resolved1.0000/1.0000, capture ok, config aligned.
 
 ## Goal round 17 — R-002 root cause fixed with dedicated RR-independent primary guide
 
