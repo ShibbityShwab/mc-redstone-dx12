@@ -40,6 +40,14 @@ Cancellation is process-tree scoped on Windows; jobs owned by another runner pro
 
 ## Deterministic evaluation
 
+**Flagship REDSTONE SHOWCASE:** six authored taxing environments / 27 fixed shots — Lumen Atrium,
+Soul Forge, Crimson Horde (212 mobs + 10 armor stands), Redstone Foundry (570 lamps, dense block
+entities), Crystalline Cavern (glass/water/ice) and Vista Skyloop (floating-arch flythrough) — live in
+`eval/scenarios/showcase/` with `showcase-performance.json` and `showcase-quality.json` suites.
+See `docs/BENCHMARK-SHOWCASE-2026-12-21.md` for the catalog, target bug surfaces, determinism contract
+and first-run cautions. They are statically validated against the MC 26.4 jar; first in-world capture
+and baseline recording are pending a quiet GPU window.
+
 `eval/world-benchmark.json` pins:
 
 - world `FrozenAB2`, tree SHA-256 `eafb3de89ac86778ed85ce01d63ea318cf35146dfb082eccf2868808f58a43a9`, 36 files / 9,484,368 bytes (fresh factory copy excludes players/logs);
