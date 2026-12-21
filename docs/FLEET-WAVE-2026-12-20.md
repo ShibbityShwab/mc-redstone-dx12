@@ -1448,6 +1448,65 @@ pipelines (no Rust/HLSL/ABI change; default guided path untouched):
 - Goal active. Next: measure full-primary auto/denoise cost and tune noise further; confirm NRC
   tail reset; owner baseline refresh; in-world block-entity/held-item proxies; realistic LabPBR.
 
+## Round 34 — full-primary tuning/cost measurements + reusable LabPBR test-pack tool
+
+### Full-primary variants and GPU cost (same DLL `6b5251fd…` + full-primary jar)
+
+- **Auto-key 0.05** (`fleet-full-primary-auto-k05`): 31.3 fps, masks 1.0, capture ok. mean RGB
+  **72.25**, median luma **32.96**, p90 202.61, dark<8 **7.0%**, clip ≥250 **0%** — darker and less
+  bright than key 0.10, but still much improved over old R19 (mean 52.13, median 15.19, dark 22.1%).
+  Evidence [evidence/fleet-full-primary-auto-k05-20261221.png](evidence/fleet-full-primary-auto-k05-20261221.png).
+- **Auto key 0.10 + Reinhard** (`fleet-full-primary-reinhard`, env `DX12_PT_FULL_PRIMARY_TONEMAP=reinhard`):
+  31.8 fps, masks 1.0, capture ok. mean RGB **86.55**, median luma **59.84** (higher midtone than
+  ACES 57.18), p90 **185.88**, p99 **219.52**, dark<8 **2.33%** (best), clip ≥250 **0%** — less
+  blown sky/highlights, all pixels below clip, slightly lower mean than ACES 94.83. This is a
+  better-balanced optional look; default remains ACES key 0.10. Evidence
+  [evidence/fleet-full-primary-auto-reinhard-20261221.png](evidence/fleet-full-primary-auto-reinhard-20261221.png).
+- **Cost isolation** (`-GpuTiming`, same max-quality pose/scene; `gpuFrameMs` mean / `path_trace`
+  mean / fps as recorded under timing):
+
+| Full-primary config | fps | gpuFrame mean | p95 | path_trace | path_trace_rr | nrc_update |
+|---|---:|---:|---:|---:|---:|---:|
+| old: auto off, exposure 1.0, denoise off | 31.87 | **28.357** | 30.938 | 12.324 | 6.608 | 7.598 |
+| auto exposure on, denoise off | 30.69 | **29.175** (+0.818) | 35.723 | 12.854 (+0.530) | 6.629 | 7.674 |
+| auto exposure on + guide denoise 1.0 (new default) | 25.65 | **33.102** (+4.745 vs old) | 38.960 | 16.660 (+4.336) | 6.751 | 7.659 |
+
+  Auto exposure (8×8 loads/logs per pixel) costs ~**0.8 ms** GPU frame (~2.9%). Default 3×3
+  guide-aware denoise costs a further ~**3.9 ms** (~12% frame), measured within `path_trace`/total
+  timing; both are default-on only for opt-in full-primary and have env opt-outs
+  (`AUTO_EXPOSURE=0`, `DENOISE=0`). Default guided preview unaffected. Evidence JSONL:
+  [old](evidence/fleet-full-primary-timing-old-20261221.jsonl),
+  [auto-nodenoise](evidence/fleet-full-primary-timing-autonodenoise-20261221.jsonl),
+  [auto+denoise](evidence/fleet-full-primary-timing-auto-20261221.jsonl).
+
+### Reusable LabPBR test-pack tool (`labpbr-pack-tool`)
+
+- New committed `scripts/labpbr_test_pack.py` (stdlib + Pillow) with `build/install/uninstall/status`
+  and modes `mild` (`_s=(120,128,0,0)`, `_n` ±24), `metallic` (`(230,245,0,0)`, ±72), `emissive`
+  (`(120,128,0,100)`, ±24), `realistic` (117 selected block sprites, non-metal/non-emissive,
+  category smoothness: grass 64, leaves 50, planks 150, log 100, water 240, stone 90, dirt 80;
+  `_n` ±12). All real-jar builds succeeded: mild/metallic/emissive 1322 sprites/2644 sidecars/3967
+  entries; realistic 117 sprites/234 sidecars/352 entries; valid zip and metadata 104/[104,0].
+- `install` validates zip metadata, backups `options.txt` once to `options.txt.pre-labpbr-test`,
+  sets resourcePacks `["vanilla","file/LabPBRTest.zip"]` preserving others; `uninstall` restores
+  backup or removes only entry, deletes zip+backup; refuses differing backup without `--force`;
+  `status` read-only. Unit tests **17 tests OK** on temp dirs plus a disposable-instance
+  install/status/uninstall roundtrip restoring original options SHA-256. Docs
+  `docs/LABPBR-TEST-PACK-TOOL.md`; P-020c-LABPBR §12. **Not yet run against the real live instance
+  this round** (agent forbidden; lead has not installed these modes yet); `realistic` is still a
+  hand-picked synthetic subset, not photometric ground truth. Generated temp zips not committed.
+
+### Final state round 34
+
+- Lead relaunched live after user accidentally exited the client; stale background bench job was
+  killed, no owned client remained, then fresh launch succeeded. **Live `fleet-round34-live`**:
+  default guided, vanilla factory instance, max-quality all-on, timing off, **30.4 fps**, clean live
+  [evidence/fleet-round34-live-20261221.webp](evidence/fleet-round34-live-20261221.webp). That row's
+  mask telemetry again read 0.0/missing; screenshot clean and previous runs with same build/jar
+  read 1.0000. Config aligned; pack/options untouched (`resourcePacks:[]`). DLL `6b5251fd…` + jar
+  with Java 156 tests. Goal active; next: try `realistic` pack in-world through the new tool,
+  consider Reinhard as full-primary default, continue material/geometry/timing backlog.
+
 ## Goal round 17 — R-002 root cause fixed with dedicated RR-independent primary guide
 
 `guide-channel-fix` diagnosed round 16's sparse material guide:

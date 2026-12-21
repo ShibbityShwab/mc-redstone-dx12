@@ -387,6 +387,17 @@ capture ok. Auto vs old R19: mean52.13→94.83, median luma15.19→57.18, p90 16
 path-only but still noisy/ragged/no raster carrier → experimental opt-in, cost unmeasured. Final
 live fleet-round33-live default guided 33.5fps masks1.0 clean, config aligned, DLL6b5251fd; goal
 active. Next: full-primary cost/noise, NRC tail reset, owner baseline refresh, in-world proxies.
+**Round 34 — full-primary tuning/cost + LabPBR pack tool:** key0.05 auto: mean72.25, median32.96,
+p90202.61, dark<8 7.0%, clip0; key0.10 Reinhard: mean86.55, median59.84, p90185.88, p99219.52,
+dark2.33%, clip0% vs ACES mean94.83/median57.18/dark3.96%/clip0.24% → Reinhard balanced optional,
+default stays ACES0.10. -GpuTiming same build: old manual gpuFrame28.357ms/path_trace12.324ms/fps
+31.87; auto exp+denoise0 29.175(+0.818)/12.854/fps30.69; auto+denoise1.0 33.102(+4.745)/
+16.660(+4.336)/fps25.65 → auto ~0.8ms, denoise ~3.9ms (~12% frame), both opt-out env, full-primary
+only. New scripts/labpbr_test_pack.py (mild/metallic/emissive/realistic; build/install/uninstall/
+status; 17 unit tests OK, real-jar builds valid, temp-instance roundtrip OK), docs
+LABPBR-TEST-PACK-TOOL.md + P-020c §12; not yet installed on live instance. User accidently exited
+client; stale bench job killed, live relaunched fleet-round34-live default guided 30.4fps
+mask telemetry0/missing but clean screenshot, config aligned, DLL6b5251fd+jar156 tests; goal active.
 Default-hybrid no-regression: after pinning LOD off in the bench shipped-profile, a focused
 direct smoke measured 103.9 fps (p50 9.44 ms, p99 12.64 ms, windowFocused=true, masks within ~1.5%).
 Automated factory smoke rows were marked `windowFocused=false` by the new telemetry and were

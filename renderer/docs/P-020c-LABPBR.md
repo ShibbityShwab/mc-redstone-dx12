@@ -530,3 +530,98 @@ test or assertion was removed or skipped.
   extra ring pass over both atlases (up to ~2x the painted content texel count for 16 px
   padding). This is a resource-reload cost only, not per frame; runtime `buildNanos` should be
   watched in the summary line.
+
+## 12. Round note — reproducible synthetic LabPBR test packs (rounds 15–25)
+
+Rounds 15–25 generated their synthetic LabPBR sidecar packs ad hoc; those zips were never
+committed. `scripts/labpbr_test_pack.py` now reproduces them from the vanilla 26.4 client jar.
+Full usage, safety rules, mode tables and the test inventory are in
+`docs/LABPBR-TEST-PACK-TOOL.md`. This note records the tool and its CPU-level evidence only: no
+Java, Rust, shader, ABI, descriptor, config, bench or instance file was changed, no live instance
+was installed into, and no client was launched/stopped/deployed or GPU-tested by this unit.
+
+### Mechanism (CPU-only standalone Python tool)
+
+* `build --mode {mild,metallic,emissive,realistic} [--jar PATH] [--gradle-user-home DIR] [--output-dir DIR]`
+  reads every top-level `assets/minecraft/textures/block/<name>.png` from the Fabric client jar
+  (default discovery: newest `*.jar` under `$GRADLE_USER_HOME`, else `~/.gradle`, then
+  `caches/fabric-loom/minecraftMaven/net/minecraft/minecraft-client-deobf/26.4/`; `--jar`
+  overrides). The 26.4 jar has 1322 such PNGs. Base bytes are copied verbatim; every base gets
+  same-sized `_s`/`_n` RGBA PNGs with the LabPBR channel meaning from round 25 (R smoothness,
+  G dielectric-F0/metal code, B porosity, A emission; `_n` B/AO and A/height both 255).
+* `pack.mcmeta` carries `pack_format:104` and `min_format`/`max_format:[104,0]`, the 26.4 metadata
+  round 15 found necessary; entries are ordered and timestamp-fixed so rebuilds are
+  byte-identical. Default output is `temp/test-packs/LabPBRTest.zip` (local scratch).
+* Presets (all values uniform per texture except `realistic` smoothness):
+
+  | mode | base textures | `_s` RGBA | `_n` R/G sine amplitude | rounds |
+  |---|---|---|---|---|
+  | `mild` | all 1322 | `(120,128,0,0)` | ±24 around 128 | A=0 non-emissive control (rounds 22–25 style) |
+  | `metallic` | all 1322 | `(230,245,0,0)` | ±72 around 128 | round-15 smooth-metal + strong-bump style |
+  | `emissive` | all 1322 | `(120,128,0,100)` | ±24 around 128 | round-22/25 A=100 emissive style |
+  | `realistic` | selected 117 of 1322 | `(R_category,128,0,0)`, non-metal, non-emissive | ±12 around 128 | new look-dev subset; still synthetic |
+
+  `_n` is a tileable sine normal with neutral origin `(128,128,255,255)`, no baked AO, no height
+  and alpha 255. `_s` alpha is 0 in `mild`/`metallic`/`realistic` and 100 in `emissive`.
+  `realistic` selects only grass-like (9, R=64), leaves (16, R=50), planks (13, R=150),
+  log/wood/stem (54, R=100), water (2, R=240), stone-like (13, R=90) and dirt-like (10, R=80)
+  names from the 26.4 jar (117 selected, 1205 skipped). Those roughness codes are hand-picked
+  guesses, metal and emission are deliberately absent, and the preset must not be described as
+  measured material data or a production PBR pack.
+* `install (--instance-dir DIR | --minecraft-dir DIR) [--zip PATH] [--force]` validates the zip
+  metadata first, creates `options.txt.pre-labpbr-test` once from the original bytes, copies the
+  zip to `<game dir>/resourcepacks/LabPBRTest.zip`, and rewrites only the `options.txt`
+  `resourcePacks:` line to include `"vanilla"` and `"file/LabPBRTest.zip"` (existing other packs
+  are preserved and the entry is appended last; the normal `["vanilla"]` or `[]` input yields
+  exactly `["vanilla","file/LabPBRTest.zip"]`). A pre-existing differing backup with our entry
+  absent is refused (exit 2) unless `--force`, which replaces the backup with the current
+  options. Reinstalling when the entry is listed is a no-op that never rewrites the backup.
+* `uninstall` restores the backup if it exists, otherwise removes only the `file/LabPBRTest.zip`
+  entry, then deletes the installed zip and backup. `status` is read-only and prints the current
+  `resourcePacks` list plus backup and installed-zip presence. `--instance-dir` resolves
+  `minecraft/options.txt`, `.minecraft/options.txt`, or `options.txt` under the instance;
+  `--minecraft-dir` names the game directory directly. Only those three files are touched; no save
+  directory is read or written. The tool never launches, stops or reloads the client.
+
+### Tests and evidence run by this unit (CPU only)
+
+```
+python -m unittest discover -s scripts/tests -p "test_labpbr_test_pack.py" -v
+  -> Ran 17 tests in 0.293s; OK (exit 0)
+```
+
+The 17 unittest cases cover metadata (104 / [104,0]), exact pack layout, verbatim base bytes,
+deterministic rebuild, per-mode `_s` alpha/values (`0/0/100`), `_n` alpha/B=255 and sine amplitude,
+the realistic subset and slight bump, jar discovery/`--jar` override/`GRADLE_USER_HOME`, both
+target-directory layouts, `options.txt` edge cases (CRLF/BOM/missing/malformed/non-ASCII),
+install→status→uninstall byte-exact roundtrip, empty and extra `resourcePacks` entries, backup
+refusal/`--force`/preservation, uninstall without backup, and rejection of missing or wrong-format
+zips before any options/backup write. No existing test or assertion was removed or skipped.
+
+Real-jar builds (all to a scratch directory outside the repo, default jar discovery):
+
+| mode | included / 1322 | sidecar images | zip entries | zip bytes |
+|---|---|---|---|---|
+| `mild` | 1322 | 2644 | 3967 | 1,368,870 |
+| `metallic` | 1322 | 2644 | 3967 | 1,376,676 |
+| `emissive` | 1322 | 2644 | 3967 | 1,374,147 |
+| `realistic` | 117 | 234 | 352 | 115,760 |
+
+All four zips passed `ZipFile.testzip()`, carried `pack_format=104` and
+`min_format`/`max_format=[104,0]`, and the all-block modes contained 1322 base + 1322 `_s` + 1322
+`_n` PNGs. A real `emissive` zip was installed, inspected with `status`, and uninstalled in a
+disposable temp instance via the CLI: install exit 0 (backup created), status exit 0 with
+`resourcePacks: ["vanilla","file/LabPBRTest.zip"]` and backup present, uninstall exit 0 with the
+original `options.txt` SHA-256 restored and both backup and installed zip removed.
+
+### Residual risk
+
+* No live-instance verification by this unit: the lead must rebuild/reload or restart the client
+  to exercise these packs; a running client can overwrite `options.txt` when it saves/exits.
+  `realistic` has not been run in-world at all and is still a synthetic name-and-constant subset.
+* Zip bytes/sizes depend on the Pillow/zlib build; the material RGBA values are pinned by tests,
+  and rebuilds within one environment are byte-identical. `temp/test-packs/` is not gitignored.
+* The backup guard deliberately refuses an existing differing backup when our entry is absent;
+  the operator must resolve it with `--force` (after confirming the backup is not wanted) or
+  `uninstall`. A client that rewrites `options.txt` while installed can leave a state where the
+  entry is absent but the original backup remains, which triggers that refusal by design.
