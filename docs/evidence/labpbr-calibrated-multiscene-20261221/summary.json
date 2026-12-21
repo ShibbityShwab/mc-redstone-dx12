@@ -1,0 +1,39 @@
+{
+  "schema": "redstone.labpbr-calibrated-multiscene/1",
+  "pack": "RedstonePBR-1.0.0-em1_32.zip fb20e6c4...",
+  "control": "pinned-20261221 cloud-pinned no-pack",
+  "pack_arm": "pinnedpack-20261221 default emission1.0",
+  "shots": 29,
+  "warnings_both": 0,
+  "captures_ok_both": true,
+  "aggregate": {
+    "mae_mean": 8.55,
+    "mae_min": 0.785,
+    "mae_max": 25.444,
+    "luma_control": 109.69,
+    "luma_pack": 109.87,
+    "p99_control": 220.48,
+    "p99_pack": 221.2,
+    "ge220_control": 2.627,
+    "ge220_pack": 2.782,
+    "all_ge245_control": 0.0111,
+    "all_ge245_pack": 0.0075,
+    "all_ge245_pack_max": 0.1012,
+    "dark_control": 0.423,
+    "dark_pack": 0.107,
+    "dark_pack_max": 1.4006
+  },
+  "packzero_diagnostic": {
+    "scenes": [
+      "forge",
+      "cavern",
+      "vista"
+    ],
+    "env": "DX12_PT_PRIMARY_EMISSION_SCALE=0",
+    "captures_ok": true,
+    "warnings": 0,
+    "geometry_control_vs_packzero_visual_artifacts_persist": true,
+    "examples": "Cavern dark_prismarine floor appears as bright cyan prismarine-bricks tile and prismarine-bricks/other surfaces show purple glyph-like amethyst pattern; Vista dark center path appears white",
+    "conclusion": "artifacts are not additive emission; inspect native resource-pack terrain atlas texture-to-block mapping"
+  }
+}

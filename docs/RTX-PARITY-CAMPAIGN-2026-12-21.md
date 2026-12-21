@@ -341,3 +341,25 @@ exit; the file has been re-aligned after this launch.
   uplift **1.76×**, prepareOk 1208/1208, guard released, HUD failures 0. Calibrated test pack
   removed from instance, `resourcePacks:[]`, clouds true/128, configs aligned; startup log
   vanilla atlas `sprites=1332 labpbr_s=0 labpbr_n=0 flags=0 size=2048x2048`.
+
+## Round 12 addendum (goal round 11 continuation)
+
+- **Full 29-shot calibrated-pack showcase executed → NOT promotable.** Calibrated pack
+  `fb20e6c4…` installed alone, serial cloud-pinned all-on 2560×1440, default emission1.0;
+  both pack and no-pack control 29/29 capture OK, warnings empty. Aggregate looked benign
+  (MAE mean8.55, luma109.69→109.87, p99220.48→221.20, all≥245 .0111→.0075%, dark<8 .423→.107%).
+  **Visual review of all six paired sheets found severe content mismatches:** Cavern
+  dark_prismarine floor renders as bright cyan prismarine-bricks tile and purple glyph-like
+  (amethyst-like) patterns cover surfaces; Vista dark center path renders white; Forge cyan
+  speckled conduit/window strips; Foundry palette/pattern changes; even Atrium has new cyan
+  tile patterns on glass/windows. Horde closest to control.
+- **Diagnostic emission-zero rerun on Forge/Cavern/Vista** (same calibrated pack,
+  `DX12_PT_PRIMARY_EMISSION_SCALE=0`, captures OK/warnings[]): Cavern/Vista artifacts persist
+  unchanged in kind; they are **not additive emission**. Zip base textures inspect as
+  plausible vanilla-style files (dark_prismarine dark green, prismarine_bricks cyan, etc),
+  so likely a native renderer resource-pack terrain atlas block→sprite/UV mapping defect
+  (or pack assets not matching declared names). Next isolation: tiny single-texture override
+  or sidecar-only pack, compare atlas layout/UV sampling. Pack removed from factory instance,
+  options restored `resourcePacks:[]`; calibrated zip remains archived as evidence only.
+  Doc `docs/LABPBR-CALIBRATED-MULTISCENE-REVIEW-20261221.md` + evidence
+  `docs/evidence/labpbr-calibrated-multiscene-20261221/`.
