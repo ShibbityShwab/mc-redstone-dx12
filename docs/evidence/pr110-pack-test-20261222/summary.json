@@ -796,5 +796,87 @@
     "spec_b_sss_pixel_count": 96661,
     "decode_failures": 0,
     "implication": "If material AO were applied to diffuse albedo, average attenuation modest (~4% mean AO drop; 34% texels <0.99, 6.4% <0.8) but 76/1323 block sidecars mean<0.9; sga_n particle is darkest0.141 and must not be mapped onto terrain. SSS>64 covers17.5% specular texels and is currently dropped entirely; porosity<=64 covers82.5%."
+  },
+  "labpbr_ao_shading_experiment_round46": {
+    "experiment": "rt_path_trace.hlsl ApplyLabPbrTextures multiplies diffuse albedo by saturate(texel.ao) after normal apply/metal F0/emission (AO was decoded but unused).",
+    "build": "isolated build-rust success experimental DLL sha2ab8acb63e08dcd1 (3871744B)",
+    "scope": "canonical noenv-v3 pack, focused serial Atrium5+Foundry5; old=pr110final canonical known-good jar58698790/dll02877688; experimental=shader change only on same source base",
+    "decisions": "NOT merged/reverted: luma differences within run noise and no ground-truth or clear measurable win; default look change would require owner approval and broader A/B.",
+    "rows": {
+      "atrium": [
+        {
+          "id": "atrium-hero-colonnade",
+          "old_luma": 123.04,
+          "new_luma": 123.2,
+          "mae": 1.04,
+          "warnings": []
+        },
+        {
+          "id": "atrium-reflection-closeup",
+          "old_luma": 117.71,
+          "new_luma": 117.6,
+          "mae": 0.57,
+          "warnings": []
+        },
+        {
+          "id": "atrium-pan-flythrough",
+          "old_luma": 113.59,
+          "new_luma": 113.81,
+          "mae": 6.07,
+          "warnings": []
+        },
+        {
+          "id": "atrium-glass-vault",
+          "old_luma": 107.55,
+          "new_luma": 107.67,
+          "mae": 1.16,
+          "warnings": []
+        },
+        {
+          "id": "atrium-ember-apse",
+          "old_luma": 137.01,
+          "new_luma": 137.51,
+          "mae": 2.63,
+          "warnings": []
+        }
+      ],
+      "foundry": [
+        {
+          "id": "foundry-hero",
+          "old_luma": 140.49,
+          "new_luma": 140.44,
+          "mae": 1.22,
+          "warnings": []
+        },
+        {
+          "id": "foundry-lamp-flyover",
+          "old_luma": 111.95,
+          "new_luma": 111.75,
+          "mae": 17.34,
+          "warnings": []
+        },
+        {
+          "id": "foundry-be-pan",
+          "old_luma": 122.64,
+          "new_luma": 121.69,
+          "mae": 8.75,
+          "warnings": []
+        },
+        {
+          "id": "foundry-coolant-pan",
+          "old_luma": 144.44,
+          "new_luma": 144.62,
+          "mae": 10.45,
+          "warnings": []
+        },
+        {
+          "id": "foundry-night-glow",
+          "old_luma": 83.48,
+          "new_luma": 83.5,
+          "mae": 4.93,
+          "warnings": []
+        }
+      ]
+    }
   }
 }

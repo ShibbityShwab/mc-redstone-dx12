@@ -1166,3 +1166,28 @@ exit; the file has been re-aligned after this launch.
 - Offline analysis only; no code/default/GPU change. Live playable client PID6672 remains
   running, world/profile unchanged, round41 gates remain valid. Goal active; material
   shading gaps remain open.
+
+## Round 46 addendum — LabPBR material-AO shading experiment reverted
+
+- Tested consuming decoded `_n.B` AO as diffuse albedo multiplier in
+  `ApplyLabPbrTextures` (`albedo *= saturate(texel.ao)` after normal apply, metal F0 and
+  emission construction). Isolated `build-rust` succeeded (~19 s), experimental DLL 3,871,744 B
+  sha`2ab8acb6…`, jar3,032,353 B sha`9e2e475b…`.
+- Focused canonical pack A/B Atrium5+Foundry5: all10 new rows passed warnings[]; old/new
+  luma mostly within run noise (Atrium hero123.04→123.20, Foundry hero140.49→140.44,
+  be-pan122.64→121.69); static MAE0.57–2.63, moving timing higher. No ground truth or clear
+  measurable win; changing default all-on look not justified. **Reverted, not merged.**
+- Rebuilding reverted source produced a different native hash (`8aa49890…` vs canonical
+  `02877688…`), so the rebuild was not kept. Restored known-good canonical jar
+  `58698790…` + DLL `02877688…` to factory, default instance and `renderer/out`; live
+  logs verified. Evidence `aoexperiment-{atrium,foundry}.jsonl`, summary key
+  `labpbr_ao_shading_experiment_round46`, doc
+  `docs/LABPBR-AO-SHADING-EXPERIMENT-20261222.md`, parity row. Material gaps (AO
+  terrain-only mapping/validation, SSS>64 real term, height) remain open.
+- **Round-46 live hand-back:** canonical pack removed/options restored; world reset from
+  template hash OK, resourcePacks[], clouds true/128, configs aligned. Tracked live client
+  **PID 23800** (owned48) in-world live-forest all-on with restored jar58698790/DLL02877688:
+  launch row**56.6 fps**, masks**1.0000/1.0000**, capture yes; steady FG t≈31.4 s:
+  rendered1193/presented2099, uplift**1.76×**, prepareOk1193/1193, guard released, HUD
+  failures0; vanilla startup atlas sprites1332 flags0 size2048. No main code change; round41
+  gates remain valid for canonical restored artifact.
