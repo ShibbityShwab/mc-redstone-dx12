@@ -6608,6 +6608,231 @@ mod tests {
         assert!(!fixed_gate_should_arm(true, true, false, false));
     }
 
+    /// Tail closure for the 2026-12-21 fixed-gate paired capture.
+    ///
+    /// `record_frame` decides the raw reset first, passes it through the fixed-gate lock, and
+    /// only then writes the forced gate. This model drives the real `decide_reset` plus the
+    /// same fixed-gate helpers in that order over an entry -> locked frames with every reset
+    /// class -> route exit -> re-entry session. It asserts that a reset condition inside a
+    /// locked bridge session never reaches the provider, never clears `train_steps` or
+    /// increments `resets`, and that the forced gate stays exact across that state.
+    #[test]
+    fn fixed_gate_session_simulation_stays_pinned_across_reset_conditions_and_reentry() {
+        const GRID: u32 = 230_400; // 1280x720 at res_div=2: the fixed-gate scenario grid
+
+        struct Sim {
+            config: NrcConfig,
+            state: NrcFrameState,
+            bridge_active: bool,
+            frame: u64,
+            fixed_gate: Option<f32>,
+        }
+
+        impl Sim {
+            fn step(
+                &mut self,
+                bridge: bool,
+                bbox_shift: f32,
+                camera_delta: f32,
+                sun_deg: f32,
+                motion_reset: bool,
+            ) -> (Option<ResetOutcome>, Option<ResetOutcome>, Option<f32>) {
+                self.frame += 1;
+                let entered = bridge && !self.bridge_active;
+                if bridge != self.bridge_active {
+                    self.bridge_active = bridge;
+                    self.state.reset_next = true;
+                }
+                if !bridge {
+                    self.state.fixed_gate_locked = false;
+                }
+                // Same order as `record_frame`: raw frozen decision -> fixed-gate lock ->
+                // apply/suppress -> arm -> forced gate value.
+                let raw = decide_reset(
+                    &self.state,
+                    &self.config,
+                    bbox_shift,
+                    camera_delta,
+                    sun_deg,
+                    motion_reset,
+                    self.frame,
+                );
+                let lock_active = fixed_gate_lock_active(
+                    bridge,
+                    self.fixed_gate.is_some(),
+                    self.state.fixed_gate_locked,
+                );
+                let (effective, lock_suppressed) = fixed_gate_lock_outcome(raw, lock_active);
+                if let Some(ResetOutcome::Reset { reason, .. }) = effective {
+                    self.state.reset_next = false;
+                    self.state.train_steps = 0;
+                    self.state.last_reset_frame = self.frame as i64;
+                    self.state.resets += 1;
+                    assert_eq!(
+                        reason, "init",
+                        "only the entry/exit init reset may be applied in this session"
+                    );
+                }
+                if lock_suppressed.is_some() {
+                    self.state.reset_next = false;
+                }
+                if fixed_gate_should_arm(
+                    bridge,
+                    entered,
+                    self.fixed_gate.is_some(),
+                    self.state.fixed_gate_locked,
+                ) {
+                    self.state.fixed_gate_locked = true;
+                }
+                let gate = bridge.then(|| {
+                    bridge_gate_value(
+                        self.state.train_steps,
+                        GRID,
+                        self.config.train_samples,
+                        0.0, // even without any confidence readback
+                        self.fixed_gate,
+                    )
+                });
+                // This scenario trains every frame, as `train_every=1` does.
+                self.state.train_steps += 1;
+                (raw, effective, gate)
+            }
+        }
+
+        for fixed in [0.0f32, 1.0f32] {
+            let mut sim = Sim {
+                config: NrcConfig::default(),
+                state: NrcFrameState::default(),
+                bridge_active: false,
+                frame: 0,
+                fixed_gate: Some(fixed),
+            };
+
+            // Bridge entry: the one init reset is applied, then the lock arms.
+            let (raw, effective, gate) = sim.step(true, 0.0, 0.0, 0.0, false);
+            assert!(matches!(
+                raw,
+                Some(ResetOutcome::Reset { reason: "init", .. })
+            ));
+            assert_eq!(effective, raw);
+            assert_eq!(gate, Some(fixed));
+            assert_eq!(sim.state.resets, 1);
+            assert!(sim.state.fixed_gate_locked);
+
+            // Every frozen reset trigger inside the locked bridge session: the raw decision
+            // still exists, the lock turns it into `None`, and the forced gate stays exact.
+            let triggers = [
+                (0.5f32, 0.0f32, 0.0f32, false, "scene-box"),
+                (0.0, 20.0, 0.0, false, "camera-jump"),
+                (0.0, 0.0, 30.0, false, "sun-jump"),
+                (0.0, 8.0, 0.0, true, "teleport(motion)"),
+            ];
+            for (bbox, cam, sun, motion, expected_reason) in triggers {
+                let before = sim.state.train_steps;
+                let (raw, effective, gate) = sim.step(true, bbox, cam, sun, motion);
+                let reason = match raw {
+                    Some(ResetOutcome::Reset { reason, .. })
+                    | Some(ResetOutcome::Suppressed { reason, .. }) => reason,
+                    None => panic!("{expected_reason} must produce a raw reset decision"),
+                };
+                assert_eq!(reason, expected_reason);
+                assert_eq!(effective, None, "lock must drop {expected_reason}");
+                assert_eq!(gate, Some(fixed), "gate pinned after {expected_reason}");
+                assert_eq!(sim.state.resets, 1, "{expected_reason} must not reset");
+                assert_eq!(
+                    sim.state.train_steps,
+                    before + 1,
+                    "{expected_reason} must not restart the train clock"
+                );
+                assert!(sim.state.fixed_gate_locked);
+            }
+
+            // Outlast the cooldown, then fire a raw (not cooldown-suppressed) camera jump.
+            // The lock must still drop it: the condition is a real reset request by then.
+            for _ in 0..26 {
+                let (_, effective, gate) = sim.step(true, 0.0, 0.0, 0.0, false);
+                assert_eq!(effective, None);
+                assert_eq!(gate, Some(fixed));
+            }
+            let before = sim.state.train_steps;
+            let (raw, effective, gate) = sim.step(true, 0.0, 20.0, 0.0, false);
+            assert!(matches!(
+                raw,
+                Some(ResetOutcome::Reset {
+                    reason: "camera-jump",
+                    ..
+                })
+            ));
+            assert_eq!(effective, None);
+            assert_eq!(gate, Some(fixed));
+            assert_eq!(sim.state.resets, 1);
+            assert_eq!(sim.state.train_steps, before + 1);
+
+            // An explicit reset request inside the locked session (the learning-rate config
+            // change path sets `reset_next = true`) is also dropped and cleared.
+            sim.state.reset_next = true;
+            let (raw, effective, gate) = sim.step(true, 0.0, 0.0, 0.0, false);
+            assert!(matches!(
+                raw,
+                Some(ResetOutcome::Reset { reason: "init", .. })
+            ));
+            assert_eq!(effective, None);
+            assert_eq!(gate, Some(fixed));
+            assert_eq!(sim.state.resets, 1);
+            assert!(!sim.state.reset_next);
+            assert!(sim.state.fixed_gate_locked);
+
+            // Route exit (the observed RESET #4 at frame 4174/4180): the bridge has ended, so
+            // the lock is off and the route-change init reset is applied to the hybrid route.
+            let (raw, effective, gate) = sim.step(false, 0.0, 0.0, 0.0, false);
+            assert!(matches!(
+                raw,
+                Some(ResetOutcome::Reset { reason: "init", .. })
+            ));
+            assert_eq!(effective, raw);
+            assert_eq!(gate, None, "hybrid frames do not consume the bridge gate");
+            assert_eq!(sim.state.resets, 2);
+            assert!(!sim.state.fixed_gate_locked);
+
+            // Re-entry: one clean init reset, then the lock re-arms and suppresses again.
+            let (raw, effective, gate) = sim.step(true, 0.0, 0.0, 0.0, false);
+            assert!(matches!(
+                raw,
+                Some(ResetOutcome::Reset { reason: "init", .. })
+            ));
+            assert_eq!(effective, raw);
+            assert_eq!(gate, Some(fixed));
+            assert_eq!(sim.state.resets, 3);
+            assert!(sim.state.fixed_gate_locked);
+            let (raw, effective, gate) = sim.step(true, 0.0, 20.0, 0.0, false);
+            assert!(raw.is_some());
+            assert_eq!(effective, None);
+            assert_eq!(gate, Some(fixed));
+            assert_eq!(sim.state.resets, 3);
+        }
+
+        // The forced gate is a pure function of the control value: reset-driven training
+        // progress (0 after a reset vs. many completed training frames) and confidence cannot
+        // move it. This is the second, independent reason a reset cannot unpin Misc5.z.
+        let config = NrcConfig::default();
+        for value in [0.0f32, 0.25, 1.0] {
+            for train_steps in [0i64, 1, 1_800, 100_000] {
+                for confidence in [0.0f32, 1.0] {
+                    assert_eq!(
+                        bridge_gate_value(
+                            train_steps,
+                            GRID,
+                            config.train_samples,
+                            confidence,
+                            Some(value)
+                        ),
+                        value
+                    );
+                }
+            }
+        }
+    }
+
     /// The pure helpers above are only useful if `record_frame` actually calls them. Pin the
     /// wiring and the untouched production fallback without needing a live GPU frame:
     /// env read -> gate value -> Misc5.z, the bridge-entry/arm/reset-lock call sites, and the
