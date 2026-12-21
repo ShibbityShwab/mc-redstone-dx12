@@ -1247,4 +1247,10 @@ exit; the file has been re-aligned after this launch.
   Doc `docs/SHOWCASE-BASELINE-CLEAN5-CANDIDATE-20261222.md`, owner brief section1 updated.
 - No code change this round; round47 gates remain valid for fixed bench (unit PASS23,
   smoke retry PASS10 217.9fps +2.3%, masks.303/.300). World/profile restored and live client
-  relaunched after the showcase; see next round report for current PID/metrics.
+  relaunched after the showcase. **Round-48 live hand-back:** world reset from template
+  (hash OK), resourcePacks[], clouds true/128, no cloudStatus residue, configs aligned;
+  tracked live client **PID 11172** (owned48) in-world live-forest all-on with canonical
+  jar58698790/DLL02877688: launch row **56.7 fps**, masks raw/resolved **1.0000/0.9990**,
+  capture yes; steady FG t≈31.6 s: rendered1278/presented2279, uplift **1.78×**,
+  prepareOk1278/1278, guard released, HUD failures0; vanilla startup atlas sprites1332
+  flags0 size2048.
