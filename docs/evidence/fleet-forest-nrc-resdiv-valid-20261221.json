@@ -1,0 +1,49 @@
+{
+  "scenario": "bench/scenarios/live-forest-profile.json at user forest pose; three separate launches with launch-overrides nrc_res_div=1/2/4 (per-row overrides did not reach native NRC grid; invalid row test discarded)",
+  "dll": "ea778169001ecc623ee0fe5848b5ec9112c70df5771e0c82144ce8628f77c0fd",
+  "rows": [
+    {
+      "nrc_res_div": 1,
+      "fps": 40.614517,
+      "gpuFrameMeanMs": 19.894964,
+      "nrcUpdateMeanMs": 9.099293,
+      "pathTraceMeanMs": 8.668903,
+      "masks": [
+        "715=1.000",
+        "715=1.000"
+      ],
+      "effective_div": "1",
+      "anomalies": 0,
+      "droppedOverflow": 0
+    },
+    {
+      "nrc_res_div": 2,
+      "fps": 39.927913,
+      "gpuFrameMeanMs": 18.130523,
+      "nrcUpdateMeanMs": 3.788402,
+      "pathTraceMeanMs": 11.841944,
+      "masks": [
+        "715=1.000",
+        "715=1.000"
+      ],
+      "effective_div": "2",
+      "anomalies": 0,
+      "droppedOverflow": 0
+    },
+    {
+      "nrc_res_div": 4,
+      "fps": 40.017797,
+      "gpuFrameMeanMs": 17.17118,
+      "nrcUpdateMeanMs": 2.184412,
+      "pathTraceMeanMs": 12.361146,
+      "masks": [
+        "709=1.000",
+        "709=1.000"
+      ],
+      "effective_div": "4",
+      "anomalies": 0,
+      "droppedOverflow": 0
+    }
+  ],
+  "conclusion": "Lower NRC grid cuts nrc_update 9.10->3.79->2.18ms and GPU frame 19.89->18.13->17.17ms, but rendered fps stayed ~40 in all three separate launches (40.61/39.93/40.02); no fps win demonstrated, so max-quality default nrc_res_div=1 kept and no live quality tradeoff adopted. Path_trace varied 8.67/11.84/12.36ms between launches (GPU clock/load noise)."
+}

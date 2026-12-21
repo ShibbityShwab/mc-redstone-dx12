@@ -2184,6 +2184,27 @@ NRC-only path-signal fast mode; not claimed. Evidence
 `docs/evidence/fleet-forest-nrc-cadence-20261221.json`. Live relaunched on optimized main build
 (DLL `ea778169…`) after this A/B.
 
+### Round 103 — NRC grid resolution A/B (valid separate launches; no gain adopted)
+
+A first per-row `nrc_res_div` scenario was discarded because native diag showed every row ran
+grid1280x720 (half from the launch default); row-level config changes did not reach NRC live. Reran
+as **three separate launches** at the forest pose, max-quality all-on, DLL `ea778169…`, `-GpuTiming`,
+with `nrc_res_div` in launch `-Overrides`:
+
+| nrc_res_div | fps | GPU frame mean | nrc_update mean | path_trace mean | masks | effective div |
+|---:|---:|---:|---:|---:|---|---:|
+| 1 | 40.61 | 19.89 ms | 9.10 ms | 8.67 ms | 1.0/1.0 | 1 |
+| 2 | 39.93 | 18.13 ms | 3.79 ms | 11.84 ms | 1.0/1.0 | 2 |
+| 4 | 40.02 | 17.17 ms | 2.18 ms | 12.36 ms | 1.0/1.0 | 4 |
+
+Lower NRC grid does cut `nrc_update` by 5–7 ms and GPU-frame mean by ~14%, but **rendered fps
+stayed ~40 in all three launches** (40.61/39.93/40.02); no fps win was demonstrated, and
+`path_trace` varied 8.67→12.36 ms between launches (clock/load noise). Therefore the max-quality
+default `nrc_res_div=1` is kept; no quality tradeoff adopted. Evidence
+`docs/evidence/fleet-forest-nrc-resdiv-valid-20261221.json`. Live restored on optimized build
+after the A/B. Remaining performance work needs the NRC-only path-signal fast mode or engine-level
+scheduling/FG contention analysis, not a resolution downgrade.
+
 ## Goal round 17 — R-002 root cause fixed with dedicated RR-independent primary guide
 
 `guide-channel-fix` diagnosed round 16's sparse material guide:
