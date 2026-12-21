@@ -2304,6 +2304,11 @@ closed as complete and a new Phase 2 goal created (max256 rounds). Three workers
   full-grid NRC/HDR/100%, LOD off playable profile. Main merged/pushed (`70748e7`, `origin/main`);
   launch row **41.3 fps**, masks raw/resolved1.0000/1.0000, capture ok, config aligned.
 
+### Phase 2 round 1 — long-warm-up LOD-on validation; live LOD returned on fixed build
+
+- `fleet-lodfix-longrun`: forest pose max-quality all-on incl rt_path_trace1/NRC-only auto/FG guard/full-grid NRC/HDR/100%, **LOD enabled1024 quality2**, new DLL `66a7c7db…`, `-WarmupFrames 900` (max allowed): **fps54.4**, masks1.0000/1.0000, warnings[]; prior LOD-on same pose before fix41.84, after short-warmup fix47.18. Logs: initial voxel queue still loading (7293–7296, 完成149380, 缺0, **重试0**), voxel 重建0–3, 选择跳过0, heightfield rebuilt3–6.
+- Live relaunched **LOD back ON** as `fleet-round60-live-lodfix`: DLL `66a7c7db…` + jar, max-quality all-on incl LOD1024/q2, NRC-only auto, FG guard, full-grid NRC, HDR,100%; garden launch row **40.6 fps**, masks1.0000/1.0000, config aligned. Long-live gameplay validation pending; evidence `docs/evidence/fleet-lodfix-longrun-20261221.json`.
+
 ## Goal round 17 — R-002 root cause fixed with dedicated RR-independent primary guide
 
 `guide-channel-fix` diagnosed round 16's sparse material guide:

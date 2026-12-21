@@ -1,0 +1,26 @@
+{
+  "dll": "66a7c7db86e46eb03a5cdaa5f6a125195805971b604f3b622756007b300dc6e8",
+  "scenario": "bench/scenarios/live-forest-profile.json forest pose max-quality all-on incl rt_path_trace1/NRC-only auto/FG guard/LOD enabled1024 quality2; -WarmupFrames 900 (max allowed)",
+  "fps": 54.402055,
+  "wallSec": 10.122831,
+  "masks": [
+    "735=1.000",
+    "735=1.000"
+  ],
+  "warnings": [],
+  "prior_lod_on_same_pose": {
+    "before_lod_fix_fps": 41.84,
+    "after_lod_fix_short_warmup_fps": 47.18
+  },
+  "logTail": "voxel queue still filling (\u6392\u961f7293-7296, \u5b8c\u6210149380, \u7f3a0, \u91cd\u8bd50); voxel \u91cd\u5efa0-3, \u9009\u62e9\u8df3\u8fc70; heightfield rebuilt3-6; renderer fps54.4 masks1.0 warnings[]",
+  "liveTrial": {
+    "tag": "fleet-round60-live-lodfix",
+    "launchFps": 40.6,
+    "masks": [
+      "1.0000",
+      "1.0000"
+    ],
+    "config": "LOD enabled1024/q2, max-quality all-on incl rt_path_trace1/NRC-only auto/FG guard/full-grid NRC/HDR/100%"
+  },
+  "conclusion": "LOD rebuild fix restores LOD-on forest bench from41.84 to54.4fps (+30%) with retries0 during initial fill; live long-run LOD-on trial launched to confirm gameplay fps stays high."
+}
