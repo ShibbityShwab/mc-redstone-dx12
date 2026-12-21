@@ -2313,6 +2313,51 @@ closed as complete and a new Phase 2 goal created (max256 rounds). Three workers
 
 `fleet-round60-live-lodfix` first live windows with LOD enabled1024/q2 on DLL `66a7c7db…`: rendered frames **211/5.008s=42.1fps** then **212/5.020s=42.2fps**, FG generated matching, presented **84.1/84.7fps** at uplift1.80–1.83, guard released; masks launch1.0/1.0. Old LOD-on long live session was ~18 rendered fps. LOD logs at uptime46s: `已建=0 缺=0 排队=7294 完成=329876 重试=0`, `体素[重建=0 选择跳过=0]`, heightfield rebuilt5: no retry/upload storm; initial fill of ~7.3k voxel keys still in progress. Promising: with fix LOD-on live gives ~42 rendered/~84 presented during fill vs ~18 before; LOD-off gives ~55–57/~108–114. Settlement/fps after initial fill still to monitor. Evidence `docs/evidence/fleet-lodfix-live-stats-20261221.json`.
 
+### Phase 2 rounds 2–3 — LOD anchor root cause + fix, NRC deadband trial, opt-in rigid block-entity meshes
+
+Follow-up swarm on DLL `6d2c6c84…` branch phase2-swarm2:
+
+1. **LOD anchor bug (`ad399e2`)** — `LodVoxelCache.ensureAnchor` snapped to the lower16384 grid line;
+   at forest z=-484 the old anchor-16384 was15900 away ≥slack8192, so it re-selected and cleared
+   ready/missing/generation every rendered frame. Live counters explained:排队7294 unique keys
+   re-submitted every frame,完成 rose~8k/s from cache clears/successes,已建 sampled0–6 after clear,
+   store hits421k→722k for same7294 keys,缺/重试 always0. New `LodAnchorGrid.nearest/isStable`
+   (nearest grid line, inclusive slack) stabilizes forest anchor0,0; re-anchor only on real
+   half-cell crossing. 4 new JUnit tests; LOD targeted tests9 pass. **Runtime `fleet-lodanchor-longrun`
+   forest LOD-on FG1 max all-on -WarmupFrames900:** **fps53.64**, masks1.0000/1.0000, warnings[];
+   logs queue **7296→0 in10s**,已建0→5866→10021,完成10023 plateaus,缺1430→3114,重试0, heightfield
+   rebuilt0→4. Confirms both LOD retry/upload fix and anchor fix: LOD-on is usable at ~54fps.
+2. **NRC gate deadband (`04744bb`)** — added opt-in `DX12_NRC_CLOSED_GATE_INFERENCE_MAX_GATE`
+   default0 (exact-zero unchanged), values0..0.1; gate≤threshold treated closed in shader
+   (effective gate0) so cadence-skipped frames can skip inference/emit/metric; raw gate>max restores
+   full path; training every frame/ramp/LR unchanged; omitted correction bounded≤0.04×maxGate
+   (0.0008 display-linear at0.02). ffx **169 tests pass**. **Runtime forest FG0 LOD-off
+   `fleet-nrc-cycle16-gate02`** with `CADENCE=16 MAX_GATE=0.02`: **fps107.02**, GPU frame **8.38ms**,
+   path5.21, **nrc_update1.28ms** (was8–10), masks1.0000/1.0000, anomalies0. Counters: frame600
+   raw0.0004 provider=train-only infer62 train600 skip538; frame660 raw0.0009 infer66/660 skip594;
+   frame720 raw0.0046 infer70 provider=infer+train cadence boundary; frame780 raw0.0000 infer73
+   train780 skip707. Training-only is learning: held relL1 **0.7246→0.4958→0.3636**, train relL1
+   2.835→0.981→1.493, n~2044; resets6→7 near end. Short900-frame run cannot confirm convergence or
+   raw-gate crossing>0.02; **opt-in experiment only, default0/exact-zero unchanged**, long convergent
+   live A/B needed. Evidence `docs/evidence/fleet-phase2-followups-20261221.json`.
+3. **P-021d rigid block-entity meshes (`0b042bc`, opt-in branch only)** — new Java capture
+   PathTraceRigidMeshCapture/MeshGeometry + mixins tessellate allowlisted block entities
+   (chest/trapped chest/bell/enchanting table) after vanilla posing, world-space triangles 24 floats;
+   32 owners/512 tris each/4096 total; merged dynamic opaque BLAS + identity TLAS instance; MESH
+   hit tag0x4853454D + barycentric/flat proxy shading; accepted owners suppress their box, dropped
+   overflow fallback box. Default off behind `DX12_PT_RIGID_MESHES=1` (rt_path_trace1,
+   DX12_PT_PROXIES master). New ABI export `dx12RtPathTraceSetRigidMeshes([FI)V`, ABI counts java209/
+   exports199/manifest211/implemented152/stubs59/additions12. rt lib **232 pass**, native88,
+   Java191, ABI check OK. **Runtime rigid-mesh lab** (saved quartz room floating chest/enchanting
+   table/bell): off env → blockEntities3 boxes3 rigidMeshes0, 80.4fps masks.978/.977; env1 →
+   boxes0 **rigidMeshes3 rigidTriangles144** dropped0 rejected0, capture shows real posed chest,
+   golden bell, enchanting table; 54.0fps masks1.0000/1.0000 (opt-in preview has measurable
+   capture/BLAS cost). **Not merged to main** pending owner approval of factory ABI pins (12
+   additions/209 natives) and further performance/runtime validation; fix bugs if any.
+- LOD anchor + NRC deadband commits are merged to main; rigid commit remains on branch
+  `phase2-swarm2`. Live relaunched as `fleet-round61-live-lod-anchor`: LOD-on anchor-fixed build
+  DLL6d2c6c84 + jar, max all-on. Launch row recorded after relaunch.
+
 ## Goal round 17 — R-002 root cause fixed with dedicated RR-independent primary guide
 
 `guide-channel-fix` diagnosed round 16's sparse material guide:

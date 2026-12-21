@@ -1,0 +1,74 @@
+{
+  "dll": "6d2c6c84d0df3f19f786ca3f95f2c18aaa1354bc7453b85722f27679d7ae0364",
+  "branch": "phase2-swarm2 commits ad399e2/04744bb/0b042bc",
+  "lod_anchor_fix": {
+    "row": {
+      "fps": 53.641162,
+      "wallSec": 10.175206,
+      "gpuFrameMeanMs": null,
+      "pathTraceMeanMs": null,
+      "nrcUpdateMeanMs": null,
+      "masks": [
+        "733=1.000",
+        "733=1.000"
+      ],
+      "warnings": [],
+      "anomalies": 0
+    },
+    "scenario": "forest pose LOD enabled1024/q2 max all-on -WarmupFrames900 new DLL6d2c6c84",
+    "logs": "18:29:27 \u4f53\u7d20 \u5df2\u5efa0 \u7f3a0 \u6392\u961f7296 \u5b8c\u62102; 18:29:37 \u5df2\u5efa5866 \u7f3a1430 \u6392\u961f0 \u5b8c\u62105868 \u91cd\u8bd50; 18:29:42 same; 18:29:47 \u5df2\u5efa10021 \u7f3a3114 \u6392\u961f0 \u5b8c\u621010023 \u91cd\u8bd50; 18:29:52 same; \u9ad8\u5ea6\u573a rebuilt0\u21924. Queue drops to0 in10s, cache fills, completion plateaus. vs old anchor bug queue7294 forever, built0-6."
+  },
+  "nrc_deadband": {
+    "row": {
+      "fps": 107.022953,
+      "wallSec": 6.659506,
+      "gpuFrameMeanMs": 8.384205,
+      "pathTraceMeanMs": 5.214935,
+      "nrcUpdateMeanMs": 1.281265,
+      "masks": [
+        "750=1.000",
+        "750=1.000"
+      ],
+      "warnings": [],
+      "anomalies": 0
+    },
+    "scenario": "forest pose FG0 LOD-off max all-on -WarmupFrames900 -GpuTiming; env DX12_NRC_CLOSED_GATE_INFERENCE_CADENCE=16 DX12_NRC_CLOSED_GATE_INFERENCE_MAX_GATE=0.02",
+    "counters": "frame600: bridgeGate=0 maxGate0.0200 gateRaw0.0004 inferPass62 trainPass600 skippedInfer538; frame660: raw0.0009 infer66/660 skip594; frame720: raw0.0046 infer70 skip650 provider=infer+train at cadence boundary; frame780: raw0.0000 infer73 train780 skip707. inference\u22480 on 707/780 frames; training every frame.",
+    "convergence": "heldout relL1 0.7246\u21920.4958\u21920.3636 (n256\u2192253\u2192256), train relL1 2.835\u21920.981\u21921.493 (n~2044), resets6\u21927 near run end. Training-only dispatch is learning and held-out error declines; short900-frame warmup not enough to confirm long-run convergence or crossing raw gate>0.02; opt-in experiment only.",
+    "previous_phase1_reference": "cadence1 fps44.65 gpu18.72 nrc10.25; cadence16 exact-zero fps55.89 gpu14.65 nrc8.22 (mostly run noise, only123/780 skipped). Deadband avoids tiny stale prediction use by zeroing shader gate; omitted correction bounded \u22640.04*maxGate=0.0008 display-linear."
+  },
+  "rigid_meshes": {
+    "off": {
+      "fps": 80.429383,
+      "wallSec": 13.269286,
+      "gpuFrameMeanMs": null,
+      "pathTraceMeanMs": null,
+      "nrcUpdateMeanMs": null,
+      "masks": [
+        "951=0.978",
+        "951=0.977"
+      ],
+      "warnings": [],
+      "anomalies": 0
+    },
+    "on": {
+      "fps": 53.984738,
+      "wallSec": 11.575053,
+      "gpuFrameMeanMs": null,
+      "pathTraceMeanMs": null,
+      "nrcUpdateMeanMs": null,
+      "masks": [
+        "815=1.000",
+        "815=1.000"
+      ],
+      "warnings": [],
+      "anomalies": 0
+    },
+    "log_off": "blockEntities=3 boxes=3 rigidMeshes=0",
+    "log_on": "blockEntities=0 boxes=0 rigidMeshes=3 rigidTriangles=144 rigidDropped=0 rigidRejectedTriangles=0 rigidFallbackBoxes=0",
+    "scenario": "bench/scenarios/rigid-mesh-lab.json saved quartz room floating chest/enchanting table/bell, FG0 LOD-off new DLL6d2c6c84",
+    "visual": "on capture shows real posed chest, golden bell frame/bell and enchanting table cuboids; off capture plain proxy boxes",
+    "performance": "off80.4fps masks.978/.977; on54.0fps masks1.0/1.0 (opt-in quality preview has measurable capture/BLAS cost; default off unchanged; more validation before enabling)",
+    "abi": "new dx12RtPathTraceSetRigidMeshes([FI)V; java209 descriptors exports199 manifest211 implemented152 stubs59 additions12; factory pins still 208/11 so rigid commit NOT merged to main pending owner approval."
+  }
+}

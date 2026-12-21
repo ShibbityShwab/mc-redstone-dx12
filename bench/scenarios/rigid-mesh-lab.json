@@ -1,0 +1,23 @@
+{
+  "_comment": "Opt-in P-021d rigid block-entity mesh runtime probe in the saved quartz room at x=2400. Places a floating chest, enchanting table and bell directly ahead of the camera (same server-thread row-command path as flatbox-lab) and captures with DX12_PT_RIGID_MESHES unset (box proxy fallback) or set to 1 (real posed cuboid mesh). Not a baseline row.",
+  "pose": [2400.5, 100.62, 2399.0, 0.0, 0.0],
+  "scenarios": [
+    {
+      "id": "rigid-mesh-lab",
+      "time": 6000,
+      "samples": 1,
+      "warmup": 300,
+      "settle": "built",
+      "capture": true,
+      "commands": [
+        "gamerule doDaylightCycle false",
+        "weather clear",
+        "forceload add 2394 2394 2406 2406",
+        "setblock 2400 100 2402 minecraft:chest",
+        "setblock 2398 100 2402 minecraft:enchanting_table",
+        "setblock 2402 100 2402 minecraft:bell",
+        "time set 6000"
+      ]
+    }
+  ]
+}
