@@ -577,6 +577,30 @@ exit; the file has been re-aligned after this launch.
   prepareOk1138/1138, guard released, HUD failures0; vanilla startup atlas sprites1332 flags0
   size2048.
 
+## Round 23 addendum (goal round 22 continuation)
+
+- **Black-banner elimination trials on full PR1.1.0 pack.** Single `foundry-be-pan` shot was
+  sufficient (~42 s/job) to reproduce. Full-minus-bundled-shaders (93 files removed) and
+  full-minus-entity-textures (762 entries removed) both still render banners **black**
+  (luma121.8 /121.7, capture OK/warnings[]); custom atlas removal was already
+  shown negative round21. Hash comparison against vanilla client jar: `models/block`2,953,
+  `blockstates`1,313, `models/item`1,314, `items`1,686, GUI textures627, item textures836,
+  environment14, shaders93, banner textures — **all byte-identical to vanilla**. Only block
+  sidecars (relocated/calibrated), PR atlas/meta and the old helper's particle/sga_s
+  calibration differed. Trigger is therefore the **presence of the redundant full vanilla
+  asset tree through our loader path**, not a content mismatch; atlas/filter, shaders and
+  entity textures are individually ruled out, exact code path not yet located. Minimal
+  block+labpbr payload avoids it and remains canonical. Evidence added:
+  `docs/evidence/pr110-pack-test-20261222/noshader-foundry-bepan*.jsonl/png`,
+  `noentity-foundry-bepan*.jsonl/png`, updated summary/doc/parity row. No code/default change
+  this round; GPU runs/docs only.
+- **Round-23 live hand-back:** all trial packs removed (`resourcepacks/` empty),
+  `resourcePacks:[]`, clouds true/128, configs aligned. Tracked live client **PID 13472**
+  (owned48) is in-world at live-forest max-quality all-on on DLL `02877688…`: launch row
+  **55.0 fps**, masks **1.0000/1.0000**, capture yes; steady FG at t≈37.8 s:
+  rendered1281/presented2282, uplift **1.78×**, prepareOk1281/1281, guard released, HUD
+  failures0; vanilla startup atlas sprites1332 flags0 size2048.
+
 ## Round 22 addendum (goal round 21 continuation)
 
 - **Pack calibration helper fixed and made canonical-pack reproducible (code `7fc85e4`).**

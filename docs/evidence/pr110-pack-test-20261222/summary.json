@@ -173,7 +173,13 @@
       144.56,
       83.14
     ],
-    "minimal_foundry_hero_mae_vs_control": 0.73
+    "minimal_foundry_hero_mae_vs_control": 0.73,
+    "elimination_trials": {
+      "full_minus_shaders": "skipped93 shader files (all byte-identical to vanilla jar); single Foundry be-pan still black banners, luma121.8, capture OK/warnings[]",
+      "full_minus_entity_textures": "skipped762 entity texture entries (including banners, byte-identical to vanilla jar); single Foundry be-pan still black banners, luma121.7, capture OK/warnings[]",
+      "asset_identity": "models/block2953, blockstates1313, models/item1314, items1686, gui textures627, item textures836, environment14, shaders93 all byte-identical to vanilla client jar; only block sidecars differ plus PR atlas/meta and calibration of particle/sga_s (now fixed)",
+      "remaining": "presence of the redundant full vanilla asset tree triggers black banners even when content is identical; custom atlas/filter, shaders and entity textures individually ruled out. Minimal block+labpbr payload works and avoids the loader path."
+    }
   },
   "world_state_note": "Same-session no-pack control r20ctrl-20261222 is authoritative for pack comparison. Old pinned-20261221 vs new control drift mean6.84 (max31.73) because current factory world has drifted (e.g., shared beige cloud/terrain shapes in Horde hero and horizon hills in Foundry hero appear in both pack and no-pack current runs). Baseline refresh candidate should be re-captured from clean world template before promotion.",
   "conclusion": "RedstonePBR 1.1.0 is the right canonical pack to test, but for current main use the minimal relocated+alpha1/32-calibrated copy; full bundled-assets pack needs atlas/banner regression investigation, and raw pack needs relocation+emission calibration."

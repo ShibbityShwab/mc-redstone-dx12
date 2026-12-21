@@ -61,6 +61,14 @@ matches control on block surfaces.
   `labpbr_s=1322`; Foundry luma `[140.0,112.0,121.6,144.5,83.5]`. So the custom atlas/filter
   is not the cause of the black banners (it only confused the sidecar count). Banner textures
   inside the pack are byte-identical to vanilla (`base.png` sha prefix `ee3c0b5e…`).
+- **Elimination trials:** a full-minus-shaders variant (93 bundled shader files removed) and
+  a full-minus-entity-textures variant (762 entity texture entries removed) both still render
+  banners **black** on the single `foundry-be-pan` shot (luma 121.8 / 121.7, capture OK,
+  warnings[]). `models/block` (2,953), `blockstates` (1,313), `models/item` (1,314), `items`
+  (1,686), GUI textures (627), item textures (836), environment (14), and shaders (93) in
+  the pack are all byte-identical to the vanilla client jar. The trigger is therefore the
+  presence of the redundant full vanilla asset tree through our loader path, not a content
+  mismatch; the exact code path is not yet located. Minimal payload avoids it.
 - **Minimal pack:** created from the calibrated relocated PR zip keeping only
   `assets/minecraft/textures/block/`, `textures/labpbr/`, `redstone_pbr/`, `pack.png`, and a
   pack.mcmeta without the atlas filter (4,075 entries). Foundry re-run: banners colored
