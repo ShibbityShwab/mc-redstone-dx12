@@ -1980,6 +1980,17 @@ re-enabled safely; full-primary remains experimental and unchanged.
   default off; guard log showed a user strafe `trans=0.367 blocks` at frame1033 engaging FG guard
   then release/settle; awaiting user's visual confirmation before closing motion-overlay.
 
+### Round 55 — live post-movement screenshot on fixed build
+
+Background computer-use capture of the running client (no input sent, client untouched) after the
+guard-logged strafe: the player is on the forest floor holding glow berries, with a clean textured
+grass/dirt/leaves view and no visible white ghost mask or coloured overlay in the captured frame.
+Saved [evidence/live-round50-clean-forest-20261221.webp](evidence/live-round50-clean-forest-20261221.webp).
+Live is `fleet-round50-live` (new jar, DLL `47cb41a3…`, all-on incl. `rt_path_trace=1`, FG guard,
+30.0 fps, masks1.0). A single still cannot prove absence of motion ghosting; scripted
+strafe/stop/loaded captures on the relocated quartz room and the user's visual confirmation are
+still the acceptance gate.
+
 ## Goal round 17 — R-002 root cause fixed with dedicated RR-independent primary guide
 
 `guide-channel-fix` diagnosed round 16's sparse material guide:
