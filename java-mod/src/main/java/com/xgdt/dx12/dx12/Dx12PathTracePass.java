@@ -114,6 +114,15 @@ final class Dx12PathTracePass {
      * ambient fill / specular composite.
      */
     static final String GUIDED_MODULATION_ENV = "DX12_PT_GUIDED_MODULATION";
+    /**
+     * Guided-modulation RR opt-in: by default {@code DX12_PT_GUIDED_MODULATION=1} runs the guided
+     * preview on the RAW path signals (the native path-trace four-signal RR dispatch is skipped;
+     * the flatbox A/B was clean with RR off and ghosted with RR-denoised buckets). Set
+     * {@code DX12_PT_RR_ALLOW=1} to include the RR-denoised buckets in the guided preview again.
+     */
+    static final String RR_ALLOW_ENV = "DX12_PT_RR_ALLOW";
+    /** Force the raw-signal path-trace RR bypass for any preview mode (native diagnostic). */
+    static final String RR_BYPASS_ENV = "DX12_PT_RR_BYPASS";
 
     static final float FULL_PRIMARY_AUTO_KEY_DEFAULT = 0.10f;
     static final float FULL_PRIMARY_DENOISE_DEFAULT = 1.0f;
@@ -163,6 +172,11 @@ final class Dx12PathTracePass {
     static final float GUIDED_SPECULAR_SCALE = guidedSpecularScale(
         System.getenv(GUIDED_SPECULAR_ENV));
     static final boolean GUIDED_MODULATION = flag(System.getenv(GUIDED_MODULATION_ENV));
+    static final boolean RR_ALLOW = flag(System.getenv(RR_ALLOW_ENV));
+    static final boolean RR_BYPASS_FORCED = flag(System.getenv(RR_BYPASS_ENV));
+    /** Mirrors native `path_trace_rr_bypass_decision`: whether RR is expected to be skipped. */
+    static final boolean GUIDED_RR_BYPASS = guidedRrBypass(GUIDED_MODULATION, FULL_PRIMARY,
+        RR_ALLOW, RR_BYPASS_FORCED);
 
     private static final String COMPOSITE_PS = """
         Texture2D<float4> SceneColor : register(t0);
@@ -968,6 +982,19 @@ final class Dx12PathTracePass {
     }
 
     /**
+     * Whether the native path-trace four-signal RR dispatch is expected to be bypassed for this
+     * process. Mirror of {@code redstone_ffx::rayregen::path_trace_rr_bypass_decision}: the
+     * guided-modulation opt-in runs on the raw path signals unless {@code DX12_PT_RR_ALLOW=1},
+     * the full-primary preview keeps RR, and {@code DX12_PT_RR_BYPASS=1} forces raw for any mode.
+     * Display aid only: the native `[rt-denoise] path-trace 4-signal RR bypassed` evidence line
+     * is authoritative for whether RR actually ran.
+     */
+    static boolean guidedRrBypass(boolean guidedModulation, boolean fullPrimary,
+                                  boolean rrAllow, boolean forceBypass) {
+        return forceBypass || (guidedModulation && !fullPrimary && !rrAllow);
+    }
+
+    /**
      * Parse {@code DX12_PT_MATERIAL_DEBUG}. Off: null/blank, 0, off, false, no. Mosaic: 1, on,
      * true, yes, mosaic, material, all. Single views: albedo/diffuse (2), f0/specular (3),
      * metal/metallic (4); emission (5) selects the dedicated raw emission debug view instead of
@@ -1332,6 +1359,7 @@ final class Dx12PathTracePass {
     private int historyPreviewMode = -1;
     private boolean historyLoggedFirstUse;
     private boolean previewModeLogged;
+    private boolean guidedRrNoticeLogged;
     private boolean dedicatedGuideLogged;
     private boolean legacyGuideFallbackLogged;
     private boolean primaryEmissionLogged;
@@ -1892,6 +1920,15 @@ final class Dx12PathTracePass {
                     + "; history=off");
                 System.err.flush();
             }
+        }
+        if (GUIDED_MODULATION && !guidedRrNoticeLogged) {
+            guidedRrNoticeLogged = true;
+            System.err.println("[rt-path-trace] guided modulation opt-in: path signals="
+                + (GUIDED_RR_BYPASS
+                    ? "raw (path-trace RR bypassed; " + RR_ALLOW_ENV + "=1 re-enables RR)"
+                    : "RR-denoised (DX12_PT_RR_ALLOW or DX12_PT_RR_BYPASS active)")
+                + " | native [rt-denoise] path-trace 4-signal RR bypassed line is authoritative");
+            System.err.flush();
         }
         int texfmt = GpuFormat.RGBA16_FLOAT.ordinal();
         long pipeline = compositePipeline(texfmt, wantHistory, dedicatedGuide, primaryEmission,

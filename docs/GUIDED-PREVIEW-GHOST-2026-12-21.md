@@ -116,3 +116,35 @@ next_pow2(2*nodes))`, published through the existing snapshot `section_hash_slot
 buffers and shader masks. Regression inserts 4100 sections and verifies lookup/removal. The user's
 session stop itself was internet loss, not this hang; the hazard is real but its trigger was not
 proven in that session.
+
+## Addendum — RR path audit and "raw signals for the guided opt-in" (2026-12-21)
+
+Full audit: [`RR-PATH-GHOST-AUDIT-2026-12-21.md`](RR-PATH-GHOST-AUDIT-2026-12-21.md).
+
+- **RR dispatch/guides audited against FSDK 1.2.1 `ffx_denoiser.h`, `denoising.md` and AMD's
+  Denoiser sample:** signal order/format, u7..u9 guide layouts (octa world-space normal, roughness,
+  normalised material type; sqrt albedo; sqrt RGB F0), shared depth/motion, camera/jitter/reset/
+  frame-index all match the contract. No double modulation (RR never applies albedo; the composite
+  applies the decoded guide once). No transposed/mis-sized guide.
+- **Measured cause of the visible layer:** on the same flatbox pose the guided gain field is
+  uniform with RR off (16 px block-mean gain std 0.011) and acquires block-face panels and rings
+  with RR on (0.061). The guided branch multiplies the raster carrier by a gain/tint derived from
+  the RR-denoised diffuse bucket, so RR's non-mean-preserving spatial structure becomes a visible
+  environment layer. RR is the amplifier; the modulation formula is the output stage.
+- **Two input-contract defects found in `rt_path_trace.hlsl` (not edited — outside this unit's
+  write scope; patch specified in the audit):** (1) indirect signal alpha writes hit distance
+  `0` for a continuation miss, where the FFX sample writes `FP16_MAX` (65504) — RR is told the
+  sky bounce hit at distance 0; (2) the bounce-0 diffuse continuation misses its `1/(1−pSpec)`
+  lobe-probability weight while the specular branch divides by `pSpec`, biasing the albedo-free
+  indirect diffuse low, view-dependently. Neither is GPU-verified as the ghost cause.
+- **Change (opt-in only, default untouched):** `DX12_PT_GUIDED_MODULATION=1` now runs the guided
+  preview on the **raw** path signals: native `rt_dispatch_path_trace` skips the four-signal RR
+  dispatch when guided modulation is requested (unless `DX12_PT_FULL_PRIMARY=1`), logging
+  `[rt-denoise] path-trace 4-signal RR bypassed: …` once; `DX12_PT_RR_ALLOW=1` restores the
+  RR-denoised guided preview; `DX12_PT_RR_BYPASS=1` forces raw for any preview mode (diagnostic).
+  Java mirrors the rule and logs one `[rt-path-trace] guided modulation opt-in: path signals=raw …`
+  line to `latest.log`. Default (modulation off), full-primary and the NRC bridge keep the
+  RR-denoised signals. No ABI/export/texture change.
+- Tests: `redstone-ffx` 159 passed (+2), `redstone-native` 88 passed/22 ignored, Java 167 tests
+  in 27 suites 0 failures (+1); `cargo fmt --check` clean. No client/GPU run here; the runtime A/B
+  rows to confirm the bypass are §7 of the audit.

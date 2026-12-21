@@ -824,6 +824,11 @@ static NEXT_ENCODER_TIMING_KEY: AtomicU64 = AtomicU64::new(1);
 /// One-shot evidence line for the opt-in LabPBR raw `_s` sample probe (`DX12_PT_LABPBR_DEBUG`).
 static LABPBR_DEBUG_PROBE_LOGGED: AtomicBool = AtomicBool::new(false);
 
+/// One-shot evidence line for the path-trace four-signal RR bypass (guided-modulation opt-in
+/// default and the explicit `DX12_PT_RR_BYPASS` diagnostic; see
+/// `redstone_ffx::rayregen::path_trace_rr_bypass_decision`).
+static PATH_TRACE_RR_BYPASS_LOGGED: AtomicBool = AtomicBool::new(false);
+
 /// Capability line returned before a device exists (the oracle printed the same zeros from an
 /// empty `gCtx`, `native/src/dx12_device.cpp:1448-1460`).
 pub(crate) const ZERO_CAPABILITIES: &str =
@@ -4542,7 +4547,23 @@ impl Bridge {
                 // four targets, so Java's preview (and any future RR-aware composite) reads the
                 // denoised signals without a new ABI surface. Raw signals remain intact if RR is
                 // unavailable or fails.
-                if let Some(camera) = *last_denoise_camera {
+                //
+                // Guided-modulation opt-in (`DX12_PT_GUIDED_MODULATION=1`): the preview modulates
+                // the raster carrier with the four path buckets, and RR's spatially structured
+                // denoised buckets ghosted that carrier in the flatbox A/B while the raw buckets
+                // were clean. Skip the RR dispatch so the preview reads the raw path signals;
+                // `DX12_PT_RR_ALLOW=1` opts back in, `DX12_PT_RR_BYPASS=1` forces raw for any
+                // preview mode (diagnostic). Default (modulation off) and full-primary/NRC are
+                // unchanged: they keep the RR-denoised signals.
+                if let Some(reason) = redstone_ffx::rayregen::path_trace_rr_bypass() {
+                    if !PATH_TRACE_RR_BYPASS_LOGGED.swap(true, Ordering::Relaxed) {
+                        evidence(format!(
+                            "[rt-denoise] path-trace 4-signal RR bypassed: {reason}; raw path \
+                             signals kept for this frame's preview (no RR dispatch, no denoised \
+                             writeback)"
+                        ));
+                    }
+                } else if let Some(camera) = *last_denoise_camera {
                     let guides = gbuffer
                         .ready()
                         .then(|| gbuffer.guide_slot())

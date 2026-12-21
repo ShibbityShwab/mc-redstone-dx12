@@ -2507,6 +2507,63 @@ fn path_rr_guides_disabled() -> bool {
     })
 }
 
+/// Env-switch vocabulary shared with the Java preview switches (`Dx12PathTracePass.flag`):
+/// trimmed, case-insensitive `1`, `on`, `true` or `yes` is on; unset or anything else is off.
+fn preview_env_flag(value: Option<&str>) -> bool {
+    matches!(
+        value.map(|v| v.trim().to_ascii_lowercase()).as_deref(),
+        Some("1" | "on" | "true" | "yes")
+    )
+}
+
+/// Why the path-trace four-signal RR dispatch is bypassed for this process, or `None` to run it.
+///
+/// The guided-preview modulation (`DX12_PT_GUIDED_MODULATION=1`) multiplies the raster carrier by
+/// a gain/tint derived from the four path buckets. The flatbox A/B showed that this is clean on
+/// the raw path signals (RR off, same G-buffer/Stage-C) but ghosts when the RR-denoised buckets
+/// feed it: RR's spatially structured output is re-applied as a carrier modulation
+/// (`docs/RR-PATH-GHOST-AUDIT-2026-12-21.md`). So the guided-modulation opt-in runs on the RAW
+/// path signals: the four-signal RR dispatch is skipped while guided modulation is requested and
+/// the full-primary preview is not. `DX12_PT_RR_ALLOW=1` opts back into RR-denoised guided
+/// modulation for experiments; `DX12_PT_RR_BYPASS=1` forces the raw-signal route for any preview
+/// mode as a diagnostic. With guided modulation off (the default) this never triggers, and the
+/// full-primary preview / NRC bridge keep the RR-denoised signals unchanged.
+pub fn path_trace_rr_bypass_decision(
+    guided_modulation: bool,
+    full_primary: bool,
+    rr_allow: bool,
+    force_bypass: bool,
+) -> Option<&'static str> {
+    if force_bypass {
+        return Some(
+            "DX12_PT_RR_BYPASS is set: explicit raw-signal diagnostic (path-trace RR skipped)",
+        );
+    }
+    if guided_modulation && !full_primary && !rr_allow {
+        return Some(
+            "DX12_PT_GUIDED_MODULATION runs the guided preview on the raw path signals \
+             (RR-denoised buckets ghosted the raster carrier in the flatbox A/B); set \
+             DX12_PT_RR_ALLOW=1 to include RR in the guided preview again",
+        );
+    }
+    None
+}
+
+/// Process-cached [`path_trace_rr_bypass_decision`] evaluated from the environment. Read once:
+/// the preview switches are fixed at class init on the Java side as well.
+pub fn path_trace_rr_bypass() -> Option<&'static str> {
+    static CACHED: std::sync::OnceLock<Option<&'static str>> = std::sync::OnceLock::new();
+    *CACHED.get_or_init(|| {
+        let flag = |name: &str| preview_env_flag(std::env::var(name).ok().as_deref());
+        path_trace_rr_bypass_decision(
+            flag("DX12_PT_GUIDED_MODULATION"),
+            flag("DX12_PT_FULL_PRIMARY"),
+            flag("DX12_PT_RR_ALLOW"),
+            flag("DX12_PT_RR_BYPASS"),
+        )
+    })
+}
+
 pub struct PathPrimaryGuides<'a> {
     pub normals: &'a Texture,
     pub diffuse_albedo: &'a Texture,
@@ -5332,12 +5389,14 @@ mod tests {
             "dDiffuse += (1.0 / RT_PATH_PI) * sunIrradiance * ndl;",
             "if (bounce > 0) weight *= FresnelSchlick(f0.x, vdoth);",
             "if (bounce > 0) throughput *= albedo / max(1.0 - pSpec, 1e-4);",
+            "else throughput *= 1.0 / max(1.0 - pSpec, 1e-4);",
             "EncodePrimaryGuide(primaryDiffuseAlbedo, primarySpecularF0, guideLow, guideHigh);",
             "OutDirectDiffuse[pix] = float4(directDiffuse, guideLow);",
             "OutIndirectDiffuse[pix] = float4(indirectDiffuse, firstContinuationDistance);",
             "OutDirectSpecular[pix] = float4(directSpecular, guideHigh);",
             "OutIndirectSpecular[pix] = float4(indirectSpecular, firstContinuationDistance);",
-            "firstContinuationDistance = (next.instance != 0u) ? next.t : 0.0;",
+            "firstContinuationDistance = (next.instance != 0u) ? next.t : RT_PATH_RR_HIT_DISTANCE_MISS;",
+            "OutIndirectDiffuse[pix] = float4(0.0, 0.0, 0.0, RT_PATH_RR_HIT_DISTANCE_MISS);",
             "OutDirectDiffuse[pix] = float4(sky, 0.0);",
         ] {
             assert!(
@@ -5476,5 +5535,108 @@ mod tests {
                 "native path-trace RR handoff missing token: {token}"
             );
         }
+    }
+
+    #[test]
+    fn path_trace_rr_bypass_is_guided_modulation_opt_in_only() {
+        // Default: guided modulation off, full-primary off, no env flags -> RR runs unchanged.
+        assert_eq!(
+            path_trace_rr_bypass_decision(false, false, false, false),
+            None
+        );
+        // Full-primary keeps the RR-denoised buckets (it is the physics preview, not modulation).
+        assert_eq!(
+            path_trace_rr_bypass_decision(false, true, false, false),
+            None
+        );
+        // Guided modulation on: raw path signals, RR skipped, unless explicitly allowed back in.
+        let reason = path_trace_rr_bypass_decision(true, false, false, false)
+            .expect("guided modulation must bypass RR by default");
+        assert!(reason.contains("DX12_PT_GUIDED_MODULATION"));
+        assert!(reason.contains("DX12_PT_RR_ALLOW=1"));
+        assert_eq!(
+            path_trace_rr_bypass_decision(true, false, true, false),
+            None,
+            "DX12_PT_RR_ALLOW=1 must restore RR-denoised guided modulation"
+        );
+        // A combined full-primary + guided-modulation env keeps the full-primary route intact.
+        assert_eq!(
+            path_trace_rr_bypass_decision(true, true, false, false),
+            None
+        );
+        // Explicit diagnostic bypass wins over everything, including full-primary.
+        let forced = path_trace_rr_bypass_decision(false, true, true, true)
+            .expect("DX12_PT_RR_BYPASS must force the raw-signal route");
+        assert!(forced.contains("DX12_PT_RR_BYPASS"));
+        // Same vocabulary as Dx12PathTracePass.flag: trimmed, case-insensitive 1/on/true/yes.
+        for on in ["1", "on", "ON", " true ", "Yes"] {
+            assert!(preview_env_flag(Some(on)), "{on:?} must parse as on");
+        }
+        for off in [
+            None,
+            Some(""),
+            Some("0"),
+            Some("off"),
+            Some("false"),
+            Some("no"),
+            Some("2"),
+        ] {
+            assert!(!preview_env_flag(off), "{off:?} must parse as off");
+        }
+    }
+
+    #[test]
+    fn path_trace_rr_bypass_is_wired_into_the_native_path_handoff() {
+        let source = include_str!("rayregen.rs");
+        for token in [
+            "pub fn path_trace_rr_bypass_decision(",
+            "pub fn path_trace_rr_bypass() -> Option<&'static str>",
+            "flag(\"DX12_PT_GUIDED_MODULATION\")",
+            "flag(\"DX12_PT_FULL_PRIMARY\")",
+            "flag(\"DX12_PT_RR_ALLOW\")",
+            "flag(\"DX12_PT_RR_BYPASS\")",
+            "DX12_PT_GUIDED_MODULATION runs the guided preview on the raw path signals",
+        ] {
+            assert!(
+                source.contains(token),
+                "rayregen missing bypass token: {token}"
+            );
+        }
+        let native = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../native/src/state.rs"
+        ))
+        .expect("read native state.rs");
+        for token in [
+            "static PATH_TRACE_RR_BYPASS_LOGGED: AtomicBool = AtomicBool::new(false);",
+            "if let Some(reason) = redstone_ffx::rayregen::path_trace_rr_bypass() {",
+            "} else if let Some(camera) = *last_denoise_camera {",
+            "path-trace 4-signal RR bypassed: {reason}; raw path",
+            "PATH_TRACE_RR_BYPASS_LOGGED.swap(true, Ordering::Relaxed)",
+        ] {
+            assert!(
+                native.contains(token),
+                "native path-trace RR bypass missing token: {token}"
+            );
+        }
+        // The bypass must sit INSIDE the successful path-dispatch arm and BEFORE the RR block,
+        // so the raw targets stay as the raygen wrote them and the tlas/indirect handoff still runs.
+        let bypass = native
+            .find("redstone_ffx::rayregen::path_trace_rr_bypass()")
+            .expect("bypass call");
+        let rr_block = native
+            .find("let (outputs, _, _) =")
+            .expect("RR outputs block");
+        assert!(
+            bypass < rr_block,
+            "bypass must precede the RR dispatch block"
+        );
+        let indirect = native
+            .find("*path_trace_indirect = Some(PathTraceIndirectSource {")
+            .expect("NRC indirect handoff");
+        assert!(
+            indirect > rr_block,
+            "NRC indirect handoff must stay after RR"
+        );
     }
 }

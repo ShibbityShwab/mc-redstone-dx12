@@ -359,4 +359,30 @@ final class PathTracePreviewModesTest {
         assertTrue(specularAdd >= 0 && specularAdd < endIf);
         assertTrue(emissionAdd > endIf, "emission add must stay outside the guided switch");
     }
+
+    @Test
+    void guidedModulationRunsOnRawSignalsAndRrAllowRestoresTheDenoisedBuckets() throws IOException {
+        // Native mirror (redstone_ffx::rayregen::path_trace_rr_bypass_decision): the default
+        // process state has modulation off and both RR switches off, so RR runs unchanged.
+        assertFalse(Dx12PathTracePass.RR_ALLOW);
+        assertFalse(Dx12PathTracePass.RR_BYPASS_FORCED);
+        assertFalse(Dx12PathTracePass.GUIDED_RR_BYPASS);
+        assertEquals("DX12_PT_RR_ALLOW", Dx12PathTracePass.RR_ALLOW_ENV);
+        assertEquals("DX12_PT_RR_BYPASS", Dx12PathTracePass.RR_BYPASS_ENV);
+        // Guided-modulation opt-in: raw path signals (RR skipped) unless RR_ALLOW is set.
+        assertTrue(Dx12PathTracePass.guidedRrBypass(true, false, false, false));
+        assertFalse(Dx12PathTracePass.guidedRrBypass(true, false, true, false));
+        // Full-primary is the radiance preview and keeps RR; the diagnostic bypass wins over all.
+        assertFalse(Dx12PathTracePass.guidedRrBypass(false, true, false, false));
+        assertFalse(Dx12PathTracePass.guidedRrBypass(true, true, false, false));
+        assertTrue(Dx12PathTracePass.guidedRrBypass(false, true, false, true));
+        assertTrue(Dx12PathTracePass.guidedRrBypass(true, false, true, true));
+        String src = source();
+        assertTrue(src.contains(
+            "guidedRrBypass(GUIDED_MODULATION, FULL_PRIMARY,\n        RR_ALLOW, RR_BYPASS_FORCED)"));
+        assertTrue(src.contains("[rt-path-trace] guided modulation opt-in: path signals="));
+        assertTrue(src.contains("path-trace RR bypassed; "));
+        // The modulation switch itself stays default-off; the bypass never enables it.
+        assertFalse(Dx12PathTracePass.GUIDED_MODULATION);
+    }
 }

@@ -191,6 +191,11 @@
 // normalised encoding; the shared G-buffer keeps its own default/opt-in behaviour.
 #define RT_PATH_RR_MATERIAL_OPAQUE 0.0
 #define RT_PATH_RR_MATERIAL_FOLIAGE (1.0 / 3.0)
+// RR indirect-signal alpha is the first-continuation hit distance. A miss is at infinity, not
+// at distance zero: AMD's FSR RR sample initialises/writes this channel to FP16 max (65504) on
+// a miss and only overwrites it with the ray length on a hit. Reporting zero made the denoiser
+// treat every sky continuation as a hit coincident with the primary surface.
+#define RT_PATH_RR_HIT_DISTANCE_MISS 65504.0
 #define RT_PATH_RR_MATERIAL_WATER (2.0 / 3.0)
 #define RT_PATH_RR_MATERIAL_FLAG_FOLIAGE 8u
 // Sky specular guide value matching rt_gbuffer.hlsl: 0.04 * (1 - 0.5 * roughness=1).
@@ -2230,9 +2235,9 @@ void PathTraceRayGen()
         const float3 sky = min(max(SkyRadiance(primary), 0.0), float3(firefly, firefly, firefly));
         const float4 zero = float4(0.0, 0.0, 0.0, 0.0);
         OutDirectDiffuse[pix] = float4(sky, 0.0);
-        OutIndirectDiffuse[pix] = zero;
+        OutIndirectDiffuse[pix] = float4(0.0, 0.0, 0.0, RT_PATH_RR_HIT_DISTANCE_MISS);
         OutDirectSpecular[pix] = zero;
-        OutIndirectSpecular[pix] = zero;
+        OutIndirectSpecular[pix] = float4(0.0, 0.0, 0.0, RT_PATH_RR_HIT_DISTANCE_MISS);
         OutGuideNormal[pix] = zero;
         OutGuideAlbedo[pix] = zero;
         OutPrimaryGuide[pix] = zero;
@@ -2266,8 +2271,9 @@ void PathTraceRayGen()
     float3 primaryDiffuseAlbedo = float3(0.0, 0.0, 0.0);
     float primarySpecularF0 = 0.0;
     float3 primarySpecularF0RGB = float3(0.0, 0.0, 0.0);
-    // First-continuation ray hit distance for the indirect signal alphas (0 = miss / no ray).
-    float firstContinuationDistance = 0.0;
+    // First-continuation ray hit distance for the indirect signal alphas. A miss / no
+    // continuation is FP16 max (65504), matching the RR sample; a hit writes next.t.
+    float firstContinuationDistance = RT_PATH_RR_HIT_DISTANCE_MISS;
     // World-space screen-pixel footprint at the current shading vertex. It is the AnyHit
     // origin footprint for the next ray from this vertex, and secondary-hit LODs grow it by
     // `hitDistance * pixelAngle` along the ray (primary AnyHit uses the ray-cone-only branch).
@@ -2481,8 +2487,8 @@ void PathTraceRayGen()
         WritePrimaryGuide(pix, primaryDiffuseAlbedo, primarySpecularF0);
         OutDirectDiffuse[pix] = float4(min(max(directDiffuse, 0.0), float3(64.0, 64.0, 64.0)), waterGuideLow);
         OutDirectSpecular[pix] = float4(min(max(directSpecular, 0.0), float3(64.0, 64.0, 64.0)), waterGuideHigh);
-        OutIndirectDiffuse[pix] = float4(0.0, 0.0, 0.0, 0.0);
-        OutIndirectSpecular[pix] = float4(0.0, 0.0, 0.0, 0.0);
+        OutIndirectDiffuse[pix] = float4(0.0, 0.0, 0.0, RT_PATH_RR_HIT_DISTANCE_MISS);
+        OutIndirectSpecular[pix] = float4(0.0, 0.0, 0.0, RT_PATH_RR_HIT_DISTANCE_MISS);
         // Dielectric primary guide: the interface normal; the diffuse-side (1-F) interface
         // reflectance and optical-class roughness stand in for the diffuse albedo/roughness the
         // NRC input expects (water's indirect signal is zero in this slice).
@@ -2622,8 +2628,11 @@ void PathTraceRayGen()
             const float du2 = Rand(rng);
             L = SampleCosineHemisphere(N, du1, du2);
             // Bounce 0 removes the first-bounce diffuse albedo (re-applied by the Java
-            // composite through the diffuse guide). Later bounces keep their own albedo.
+            // composite through the diffuse guide). Bounce 0 still needs the 1/(1-pSpec)
+            // lobe-probability weight so the albedo-free indirect diffuse is unbiased; later
+            // bounces additionally keep their own albedo.
             if (bounce > 0) throughput *= albedo / max(1.0 - pSpec, 1e-4);
+            else throughput *= 1.0 / max(1.0 - pSpec, 1e-4);
         }
         const float firefly = max(PathParams.z, 1.0);
         throughput = min(throughput, float3(firefly, firefly, firefly));
@@ -2642,7 +2651,7 @@ void PathTraceRayGen()
             nextRay.Origin, nextRay.Direction, nextRay.TMin, nextRay.TMax,
             surfaceFootprint, next, nextWater);
         if (bounce == 0)
-            firstContinuationDistance = (next.instance != 0u) ? next.t : 0.0;
+            firstContinuationDistance = (next.instance != 0u) ? next.t : RT_PATH_RR_HIT_DISTANCE_MISS;
         if (bounce == 0 && nextHitsWater)
             firstContinuationDistance = nextWater.t;
 
