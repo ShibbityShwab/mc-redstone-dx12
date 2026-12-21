@@ -287,3 +287,21 @@ exit; the file has been re-aligned after this launch.
   (rotation guard toggling) → interpolation not consistently released. Clouds retained
   true/128, `resourcePacks:[]`, configs aligned. Performance is lower after the sustained
   NRC/thermal load; watch on next hand-back rather than treating this row as a perf claim.
+
+## Round 10 addendum (goal round 9 continuation)
+
+- **LabPBR production pack emission calibration sweep completed** on Atrium hero-colonnade,
+  all-on 2560×1440, cloud-pinned; six arms with pack installed and
+  `DX12_PT_PRIMARY_EMISSION_SCALE` = 0.5, 0.25, 0.125, 0.0625, 0.03125, 0. All six captures
+  OK, `warnings=[]`, identical geometry `202/421/324,738 tris`; mechanism logs confirmed
+  pack `labpbr_s=1322/n=1322`, flags3, 4096² and the emission scale value. Results (p99 /
+  all≥245): 0.5 → 249.96 / 0.709%; 0.25 → 242.88 / 0.398%; 0.125 → 234.35 / 0.091%;
+  0.0625 → 234.28 / 0.0008%; **0.03125 → 234.14 / 0.0001%, luma 122.82** (no-pack control
+  122.60 / 234.14 / 0.016%); **0.0 → 234.14 / 0.0%, luma 122.56**, clean chandelier detail
+  and no smears (visual review of 0.25/0.0625/0.03125/0). Pack `_s.A` additive emission is
+  ~32× too hot on the lit guided carrier. Temporary workaround: env 0.03125 for subtle
+  glow or 0 for cleanest; preferred next slice is per-texel LabPBR emission calibration in
+  native shader without changing vanilla emission. Defaults unchanged/pack unpromoted;
+  pack removed, factory options restored `resourcePacks:[]`, clouds true/128.
+  Evidence `docs/LABPBR-EMISSION-CALIBRATION-20261221.md` +
+  `docs/evidence/labpbr-emission-calibration-20261221/`.
