@@ -722,3 +722,33 @@ exit; the file has been re-aligned after this launch.
   removed, `resourcePacks:[]`, clouds true/128, configs aligned; startup log vanilla atlas
   `sprites=1332 labpbr_s=0 labpbr_n=0 flags=0 size=2048x2048`. Code unchanged since round-11
   factory unit pass / round-9 smoke; round 12 added evidence/docs and GPU runs only.
+
+## Round 27 addendum — pack-cloud root cause + `--strip-environment`
+
+- **Residual full-pack slabs/hills root-caused to pack-provided clouds texture.** On a freshly
+  reset FrozenAB2 world, removing **only** `assets/minecraft/textures/environment/clouds.png`
+  from full `v2full` gives Horde hero single-shot luma142.9, `warnings=[]`, pure sky/no slabs
+  (same as clean control/minimal). Removing all14 environment textures also gives clean
+  Foundry hero luma140.7, `warnings=[]`, no horizon hills, MAE1.67 vs clean control. The
+  benchmark pins `renderClouds:false`, yet a pack-supplied clouds texture renders; renderer
+  cloud option handling with pack cloud texture is the open renderer fix.
+- **Helper code `f1f0c06`:** added `--strip-environment`, dropping all14
+  `assets/minecraft/textures/environment/` entries while keeping full payload; stats adds
+  `skippedEnvironmentEntries=14`. Output `RedstonePBR-1.1.0-em1_32-relocated-noenv-v3.zip`,
+  8,173,910 B, sha256 `c1d16df8534d0c4f5d7aca20687cd216d01791d9ab8fbd00440a87706616d4ac`,
+  entries14419, specularPngs1322, relocatedSidecars2644, nonSentinelAlphaChanged58118;
+  payload byte-identical to manual no-env variant. Recommended canonical full-pack command:
+  `--factor 0.03125 --relocate-sidecars --strip-environment --json`; minimal payload also
+  excludes environment and remains valid. Full unmodified v2full still renders pack clouds
+  and is not clean-validated/promotion-ready. New test
+  `test_strip_environment_removes_cloud_textures_but_keeps_full_payload`; helper **7 tests
+  PASS**; full eval suite **127 tests, 1 skipped, PASS**; factory unit
+  `RUN-20261222-023714-df324b` **PASS**, 23 steps on `f1f0c06`. Java/native unchanged since
+  round15 smoke PASS. Docs/parity/calibration/evidence summary updated; artifacts
+  `noenv-helper-foundry-hero*`, `noenv-manual-horde-hero*`, `noclouds-horde-hero*`.
+- **Round-27 live hand-back:** all trial packs removed, factory world reset from template
+  (hash OK), `resourcePacks:[]`, clouds true/128, configs aligned. Tracked live client
+  **PID 3648** (owned48) is in-world at live-forest max-quality all-on on DLL `02877688…`:
+  launch row **58.1 fps**, masks **1.0000/1.0000**, capture yes; steady FG at t≈31.6 s:
+  rendered1276/presented2271, uplift **1.78×**, prepareOk1276/1276, guard released, HUD
+  failures0; vanilla startup atlas sprites1332 flags0 size2048.
