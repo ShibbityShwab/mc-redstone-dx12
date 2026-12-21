@@ -503,6 +503,15 @@ longer settle/RT refresh, pure-raster; user still to confirm FG guard in real wo
 all-on FG guard fleet-round44-live DLL04c1483e 28.8fps masks.938/.920 capture, config aligned all-on.
 Coloured tent tint likely indirect bounce/reflection (dielectric F0 scalar); tuning/A-B open.
 Goal active.
+**Round 45 — flatbox ghost is plain raster/lab artifact, not temporal:** rt_path_trace=0 same ghost
+(fleet-flatbox-notrace 46.1/50.9/42.4/39.5/35.0fps masks.614/.538); amd_fg=0 same ghost
+(fleet-flatbox-nofg 44.7/49.1/41.1/45.2/33.2fps masks1.0); ALL RT/RR/FG/NRC/LOD/reflections off
+plain raster (fleet-flatbox-rasteronly 47.6/48.4/42.2/44.1/36.8fps masks1.0) → same large atlas-like
+overlay on freshly /fill-placed white concrete. Not FG/NRC/path/RR/LOD/temporal; artifact in plain
+raster rendering of runtime-built blocks at far arena (rebuilt chunk UV/atlas/mip or block-update
+bug), distinct from user's camera-motion overlay. Next: pre-built lab world loaded from disk.
+Live restored all-on FG guard fleet-round45-live DLL04c1483e garden 29.0fps masks.920/.905 capture,
+config aligned all-on. Awaiting user guard/tint feedback. Goal active.
 Default-hybrid no-regression: after pinning LOD off in the bench shipped-profile, a focused
 direct smoke measured 103.9 fps (p50 9.44 ms, p99 12.64 ms, windowFocused=true, masks within ~1.5%).
 Automated factory smoke rows were marked `windowFocused=false` by the new telemetry and were

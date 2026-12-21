@@ -1813,6 +1813,34 @@ server thread, and add timeout/exception warnings. Rebuilt jar. Lab now builds r
   leading explanation is coloured indirect bounce/reflection on neutral canvas (not RGB F0 for
   dielectrics); tonal tuning/AB with rtx_reflections=0 still open.
 
+### Round 45 — flatbox ghost isolated to plain raster rendering of freshly `/fill`-built blocks (not temporal layers)
+
+Extended flatbox A/B (same lab, new bench command path):
+
+- `rt_path_trace=0` (`fleet-flatbox-notrace`, hybrid raster carrier): same ghost overlay; 46.1/50.9/
+  42.4/39.5/35.0 fps, masks raw0.614/resolved0.538 (hybrid mask coverage lower). Capture
+  [evidence/flatbox-notrace-static-yaw0-20261221.png](evidence/flatbox-notrace-static-yaw0-20261221.png).
+- `amd_fg=0` (`fleet-flatbox-nofg`): same ghost; 44.7/49.1/41.1/45.2/33.2 fps, masks1.0000.
+  [evidence/flatbox-nofg-static-yaw0-20261221.png](evidence/flatbox-nofg-static-yaw0-20261221.png).
+- **All renderer RT/RR/FG/NRC/LOD features off — plain raster only**
+  (`rt_shadows=0 rt_denoise=0 rt_hand_denoise=0 rt_nrc=0 rt_path_trace=0 rtx_lights/sky/reflections=0
+  amd_fg=0 lod_enabled=0`, `fleet-flatbox-rasteronly`): **same ghost overlay persists**; 47.6/48.4/
+  42.2/44.1/36.8 fps, masks1.0000. Capture
+  [evidence/flatbox-rasteronly-static-yaw0-20261221.png](evidence/flatbox-rasteronly-static-yaw0-20261221.png).
+- Therefore the flatbox ghost is **NOT** FG, NRC, path trace, RR/RT denoise, reflections, LOD, or any
+  temporal layer: it is in the **plain raster drawing of the freshly `/fill`-placed white-concrete
+  room** (vanilla white_concrete texture is plain noise; raster panels show large atlas-like
+  silhouettes + moiré rings spanning multiple blocks). Likely a lab artifact of building blocks at
+  runtime in a far arena — rebuilt chunk vertex/UV/mip or atlas sampling corruption — or a real
+  raster block-update/chunk-rebuild bug, distinct from the user's camera-motion overlay. It does
+  **not** reproduce the user's temporal report and must not be claimed as it.
+- Next lab step: build the flat room **before the client loads** (offline world edit or a dedicated
+  lab save loaded directly) so generated chunks go through the normal disk/initial mesh path; then
+  flat walls can cleanly test rotations/motion with FG guard on/off, amd_fg0/1, reflections0/1.
+- Live restored: `fleet-round45-live`, garden pose, all-on with FG guard, DLL `04c1483e…`, 29.0 fps,
+  masks raw0.920/resolved0.905, capture ok; config aligned all-on; client running. User still to
+  report whether FG guard stopped the real-world motion overlay and how the coloured tent tint looks.
+
 ## Goal round 17 — R-002 root cause fixed with dedicated RR-independent primary guide
 
 `guide-channel-fix` diagnosed round 16's sparse material guide:
