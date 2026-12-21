@@ -2309,6 +2309,10 @@ closed as complete and a new Phase 2 goal created (max256 rounds). Three workers
 - `fleet-lodfix-longrun`: forest pose max-quality all-on incl rt_path_trace1/NRC-only auto/FG guard/full-grid NRC/HDR/100%, **LOD enabled1024 quality2**, new DLL `66a7c7db…`, `-WarmupFrames 900` (max allowed): **fps54.4**, masks1.0000/1.0000, warnings[]; prior LOD-on same pose before fix41.84, after short-warmup fix47.18. Logs: initial voxel queue still loading (7293–7296, 完成149380, 缺0, **重试0**), voxel 重建0–3, 选择跳过0, heightfield rebuilt3–6.
 - Live relaunched **LOD back ON** as `fleet-round60-live-lodfix`: DLL `66a7c7db…` + jar, max-quality all-on incl LOD1024/q2, NRC-only auto, FG guard, full-grid NRC, HDR,100%; garden launch row **40.6 fps**, masks1.0000/1.0000, config aligned. Long-live gameplay validation pending; evidence `docs/evidence/fleet-lodfix-longrun-20261221.json`.
 
+### Phase 2 round 2 — live LOD-on validation on fixed build
+
+`fleet-round60-live-lodfix` first live windows with LOD enabled1024/q2 on DLL `66a7c7db…`: rendered frames **211/5.008s=42.1fps** then **212/5.020s=42.2fps**, FG generated matching, presented **84.1/84.7fps** at uplift1.80–1.83, guard released; masks launch1.0/1.0. Old LOD-on long live session was ~18 rendered fps. LOD logs at uptime46s: `已建=0 缺=0 排队=7294 完成=329876 重试=0`, `体素[重建=0 选择跳过=0]`, heightfield rebuilt5: no retry/upload storm; initial fill of ~7.3k voxel keys still in progress. Promising: with fix LOD-on live gives ~42 rendered/~84 presented during fill vs ~18 before; LOD-off gives ~55–57/~108–114. Settlement/fps after initial fill still to monitor. Evidence `docs/evidence/fleet-lodfix-live-stats-20261221.json`.
+
 ## Goal round 17 — R-002 root cause fixed with dedicated RR-independent primary guide
 
 `guide-channel-fix` diagnosed round 16's sparse material guide:

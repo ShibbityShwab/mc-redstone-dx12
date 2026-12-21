@@ -1,0 +1,34 @@
+{
+  "liveTag": "fleet-round60-live-lodfix",
+  "dll": "66a7c7db86e46eb03a5cdaa5f6a125195805971b604f3b622756007b300dc6e8",
+  "config": "max-quality all-on incl rt_path_trace=1/NRC-only auto/FG guard/full-grid NRC/HDR/100%, LOD enabled 1024 quality2",
+  "windows": [
+    {
+      "tStartMs": 36561.1,
+      "tEndMs": 41568.6,
+      "renderedDelta": 211,
+      "generatedDelta": 211,
+      "presentedDelta": 422,
+      "renderedFps": 42.05,
+      "presentedFps": 84.1,
+      "guard": "released",
+      "uplift": 1.8
+    },
+    {
+      "tStartMs": 41568.6,
+      "tEndMs": 46589.0,
+      "renderedDelta": 212,
+      "generatedDelta": 212,
+      "presentedDelta": 424,
+      "renderedFps": 42.24,
+      "presentedFps": 84.7,
+      "guard": "released",
+      "uplift": 1.83
+    }
+  ],
+  "lodLogs": [
+    "18:15:29 \u4f53\u7d20: \u7f13\u5b58[\u5df2\u5efa=0 \u7f3a=20 \u6392\u961f=7276 \u5b8c\u6210=286511 \u91cd\u8bd5=0] \u4f53\u7d20[\u91cd\u5efa=0 \u9009\u62e9\u8df3\u8fc7=0] \u9ad8\u5ea6\u573a[\u91cd\u5efa=5 ...]",
+    "18:15:34 \u4f53\u7d20: \u7f13\u5b58[\u5df2\u5efa=0 \u7f3a=0 \u6392\u961f=7294 \u5b8c\u6210=329876 \u91cd\u8bd5=0] \u4f53\u7d20[\u91cd\u5efa=0 \u9009\u62e9\u8df3\u8fc7=0] \u9ad8\u5ea6\u573a[\u91cd\u5efa=5 ...]"
+  ],
+  "comparison": "Old LOD-on live long session rendered~18fps; fixed build live LOD-on ~42 rendered / ~84-85 presented fps during initial fill. LOD-off live earlier ~55-57 rendered/~108-114 presented. Initial voxel fill queue still ~7294 at46s uptime, retries0; settlement pending monitor."
+}
