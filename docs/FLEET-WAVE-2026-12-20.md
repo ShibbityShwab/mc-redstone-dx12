@@ -2216,6 +2216,54 @@ LOD cost is **outside the timed app GPU frame** — worker rebuild queue/CPU/mem
 
 **Live trial `fleet-round57-live-perf-nolod`:** max-quality all-on including rt_path_trace=1/FG guard/RR bypass/NRC full grid/HDR/100% render scale, but **LOD off**; garden row39.2 fps, masks raw/resolved1.0000/1.0000, config aligned to this trial. No default change committed; user to judge gameplay fps/visuals. Recommendation: keep LOD off for playable fps or tune LOD distance/cadence (worker rebuild overhead) before re-enabling max-quality.
 
+### Rounds 134–136 — resumed swarm: LOD rebuild fix, NRC-only path-signal mode, full-primary/timing audit
+
+User asked to continue and swarm more after the round-120 limit. Three disjoint workers ran:
+
+1. **LOD rebuild overhead (`9b90087`)** — root causes found in Java LOD:
+   `LodVoxelCache.retryMissing()` cleared the whole missing set every60s and on every64-block cell
+   crossing, endlessly re-queuing absent chunks (live `队列=181..1245`,完成400k–900k);
+   `completed` incremented for misses/stale/discarded/duplicate builds and triggered full
+   vertex-buffer re-upload; identical selections re-uploaded every32 frames; heightfield rebuilt
+   whenever background reads pending or `builtKnown==0`; `pending.clear()` on reset duplicated
+   queued work. Changes: new `LodRetryTracker` per-key exponential backoff (voxel60→600s, column
+   15→300s), bounded due-key batches (≤32/frame, only below256 queued), completed increments only
+   when new geometry enters ready, no pending.clear reset, stable selected-mesh identity skip,
+   diagnostics `重试=`/`选择跳过=`. 5 new JUnit tests; Java full suite **177 tests, 0 failures**.
+   Runtime bench at forest pose with LOD ON (`fleet-lodfix-on`, FG on, new DLL `0917e610…`):
+   **fps47.18 vs prior41.84 (+12.8%)**, GPU frame18.82ms, path7.23/nrc9.35, masks1.0,
+   warnings[]. During ~12s bench initial fill still active (排队7286–7292, 缺0, 重试0,
+   选择跳过0, 重建0–3): retry storm is stopped, but eventual long-live settling and bringing LOD
+   back as default still need a longer A/B. LOD-off remains the playable profile.
+2. **NRC-only path-signal mode (`7f9a273`)** — `DX12_PT_SIGNAL_MODE` (auto default → nrc-only when
+   guided modulation/full-primary/RR_ALLOW/debug views are all off). Uses unused b2.x bit16, no
+   ABI/descriptor/root-constant change. nrc-only keeps raw IndirectDiffuse u1 + alpha sentinel,
+   NRC guides u4/u5, dedicated guide u6/legacy direct-guide alphas, emission u10; skips primary
+   direct NEE/direct BRDF/local-light work (advancing the two primary PCG draws), skips
+   specular-first continuation that only feeds IndirectSpecular, skips primary water secondary
+   transport and writes to u3/u7..u9. Corrected Java's stale RR-bypass display mirror. Rust rt
+   **226 passed** (+3 new), shaders green, Java **177 tests** incl. new PathTraceSignalModeTest.
+   Runtime at forest pose FG0 LOD-off, new DLL `0917e610…`: auto nrc-only **path_trace9.10ms**
+   vs full-signal `DX12_PT_SIGNAL_MODE=full` **11.44ms (−20.5%)**; fps **33.53 vs31.08 (+7.9%)**;
+   GPU frame24.77 vs26.31ms; masks1.0; anomalies0. Native logs confirm mode nrc-only/full.
+   Captures visually near-identical forest view; numerical diff meanAbs2.40/255, p99 22,
+   32.5% pixels>2 — Monte-Carlo noise-pattern difference (not bit-identical; skipped local draws
+   alter the random stream). Evidence `docs/evidence/fleet-swarm-lod-nrconly-20261221.json`,
+   shows `fleet-nrconly-auto-forest-20261221.png`/`fleet-nrconly-full-forest-20261221.png`.
+3. **Full-primary/timing audit (`ccf03e3`)** — read-only report
+   `docs/FULL-PRIMARY-AND-TIMING-AUDIT-2026-12-21.md`: earlier +3.9ms denoise/+0.8ms exposure
+   attribution invalid (geometry mismatch: row also had +105.9% TLAS tris; +3.807ms of delta was
+   in path_trace span; preview passes unlabeled). Existing captures: auto exposure lifts mean
+   52→94, dark20%→4.6%; denoise cuts high-Laplacian noise35.5% with residual speckle; Reinhard
+   gives zero clip vs ACES0.24%. Proposes geometry-matched E0 A/B, exposure EMA, history
+   coverage validation, edge-aware denoise, look defaults. World timing: world_sky observed
+   0.033/0.036ms; world_clouds structurally unreachable on DX12 default (OIT forced off →
+   classic clouds inline in Main); other labels need OIT/glowing-entity/gizmo poses.
+- New DLL **`0917e610738197aa6113fff92fc4c06837f773795730876cafe0eb0b8ed3d91e`** + jar built with
+  all committed changes; live restored as `fleet-round58-live-swarm`: garden pose, max-quality
+  all-on incl rt_path_trace=1/nrc-only auto/FG guard/full-grid NRC/HDR/100%, LOD off playable
+  trial; launch row recorded below after relaunch. Main pushed after evidence.
+
 ## Goal round 17 — R-002 root cause fixed with dedicated RR-independent primary guide
 
 `guide-channel-fix` diagnosed round 16's sparse material guide:

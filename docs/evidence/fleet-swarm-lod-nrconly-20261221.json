@@ -1,0 +1,94 @@
+{
+  "dll": "0917e610738197aa6113fff92fc4c06837f773795730876cafe0eb0b8ed3d91e",
+  "jar": "redstonerender-1.6.jar built from 9b90087+7f9a273",
+  "scenario": "bench/scenarios/live-forest-profile.json user forest pose 130.65,66,-484.32 yaw-104.1 pitch38.7 max-quality all-on -GpuTiming",
+  "nrc_only_A_B": {
+    "auto_nrc_only_fg0_lod_off": {
+      "fps": 33.528929,
+      "gpuFrameMeanMs": 24.766387,
+      "gpuFrameP50Ms": 24.9276,
+      "pathTraceMeanMs": 9.097356,
+      "nrcUpdateMeanMs": 13.058269,
+      "pathTraceRrMeanMs": null,
+      "masks": [
+        "810=1.000",
+        "810=1.000"
+      ],
+      "effective": {
+        "amd_fg": "0",
+        "lod_enabled": "0",
+        "rt_path_trace": "1",
+        "rt_nrc": "1",
+        "rt_denoise": "1",
+        "nrc_res_div": "1"
+      },
+      "anomalies": 0,
+      "droppedOverflow": 0
+    },
+    "full_signals_fg0_lod_off": {
+      "fps": 31.081628,
+      "gpuFrameMeanMs": 26.312813,
+      "gpuFrameP50Ms": 26.48596,
+      "pathTraceMeanMs": 11.437335,
+      "nrcUpdateMeanMs": 11.637398,
+      "pathTraceRrMeanMs": null,
+      "masks": [
+        "712=1.000",
+        "712=1.000"
+      ],
+      "effective": {
+        "amd_fg": "0",
+        "lod_enabled": "0",
+        "rt_path_trace": "1",
+        "rt_nrc": "1",
+        "rt_denoise": "1",
+        "nrc_res_div": "1"
+      },
+      "anomalies": 0,
+      "droppedOverflow": 0
+    },
+    "pathTraceChangePct": -20.46,
+    "fpsChangePct": 7.87,
+    "imageDiff_auto_vs_full": {
+      "meanAbs": 2.3961,
+      "p95": 11.0,
+      "p99": 22.0,
+      "max": 102.0,
+      "pixels_gt2_pct": 32.529,
+      "note": "both captures visually near-identical forest view; difference is Monte Carlo pattern/noise (NRC-only skips primary direct/local work rather than reproducing all RNG draws); not bit-identical."
+    },
+    "nativeLog": "path signal mode=nrc-only env=DX12_PT_SIGNAL_MODE for auto; mode=full with DX12_PT_SIGNAL_MODE=full"
+  },
+  "lod_fix": {
+    "lod_on_fg1_after_fix": {
+      "fps": 47.180092,
+      "gpuFrameMeanMs": 18.82209,
+      "gpuFrameP50Ms": 16.8096,
+      "pathTraceMeanMs": 7.230435,
+      "nrcUpdateMeanMs": 9.349334,
+      "pathTraceRrMeanMs": null,
+      "masks": [
+        "925=1.000",
+        "925=1.000"
+      ],
+      "effective": {
+        "amd_fg": "1",
+        "lod_enabled": "1",
+        "rt_path_trace": "1",
+        "rt_nrc": "1",
+        "rt_denoise": "1",
+        "nrc_res_div": "1"
+      },
+      "anomalies": 0,
+      "droppedOverflow": 0
+    },
+    "lod_on_fg1_before_fix_after_rrskip": {
+      "fps": 41.84,
+      "gpuFrameMeanMs": 18.56,
+      "pathTraceMeanMs": 8.05,
+      "nrcUpdateMeanMs": 8.48
+    },
+    "fpsChangePct": 12.76,
+    "logObservation": "during ~12s bench: \u4f53\u7d20 \u6392\u961f=7286..7292 initial fill still in progress, \u7f3a=0, \u91cd\u8bd5=0, \u9009\u62e9\u8df3\u8fc7=0, \u91cd\u5efa=0..3; prior live LOD-on showed queues hundreds->1245 and 5.7GB; long live validation of eventual queue settling still required."
+  }
+}
