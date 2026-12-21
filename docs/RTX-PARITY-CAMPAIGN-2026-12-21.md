@@ -140,3 +140,23 @@ exit; the file has been re-aligned after this launch.
   **0.9500** (slightly below prior 1.0; no warning, watch at steady state), FG 1324 rendered /
   2363 presented, uplift 1.78×, prepareOk 1324/1324, guard released, HUD failures 0. Factory
   and user configs realigned all-on; `resourcePacks:[]` verified and test pack removed.
+
+## Round 4 addendum (goal round 3 continuation)
+
+- **Full 29-shot paired carrier-exposure review** on current build: control `carrier00-*` vs
+  `DX12_PT_GUIDED_CARRIER_EXPOSURE=0.8` `carrier08-*`, all-on serial 2560×1440. All 29
+  exposure captures/warnings clean (3 control Horde rows had settle-timeout warnings).
+  Exposure 0.8 lowered luma in **29/29 shots** (mean 114.79→104.26, ratios 0.893–0.921),
+  mean luma≥220 pixels **3.92%→1.15%**, all-channel≥245 **0.0254%→0.0027%**, dark<8 mean
+  0.325%→0.327%, worst shot dark<8 1.92% unchanged, mean fps 51.81→52.15 (no perf penalty).
+  Paired contact sheets reviewed for all six scenes; result: viable owner-review candidate,
+  default stays 1.0. Evidence `docs/CARRIER-EXPOSURE08-SHOWCASE-20261221.md`.
+- **Showcase reproducibility blocker found:** current-build control itself differs from the
+  committed v1 baseline in scene content on Atrium glass-vault (blue glass roof vs pale
+  ceiling), Cavern hero/tunnel and Vista rings (large pale translucent planes), independent
+  of exposure and still present with FG off. Geometry counts can match nearly exactly
+  (`21/47/45,726 tris` for Cavern shot0) with `warnings=[]`; cause (scene-build/world state,
+  streaming or renderer glass/cloud difference) not isolated. Historical v1 PNGs are not
+  currently safe as exact-content regression baselines; paired same-build controls were used
+  for the exposure decision. FG-off pass also exposed vanilla hotbar/crosshair in
+  `hud_native` captures, so not used for look evidence.
