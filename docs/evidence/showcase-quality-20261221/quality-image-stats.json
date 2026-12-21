@@ -1,0 +1,1568 @@
+[
+  {
+    "scene": "atrium",
+    "slot": 1,
+    "index": 0,
+    "png": "bench\\matrix-showcase-quality-20261221c-showcase-quality-atrium-i1-atrium-hero-colonnade.png",
+    "capture_ok": true,
+    "warnings": [],
+    "maskRaw": "620=1.000",
+    "maskResolved": "620=1.000",
+    "mode": "parallel",
+    "fpsValid": false,
+    "image": {
+      "size": [
+        640,
+        360
+      ],
+      "mean_rgb": [
+        136.29,
+        139.23,
+        134.27
+      ],
+      "luma_mean": 138.27,
+      "luma_p99": 233.55,
+      "dark_lt8_pct": 0.0,
+      "clip_ge250_any_pct": 0.59
+    }
+  },
+  {
+    "scene": "atrium",
+    "slot": 1,
+    "index": 1,
+    "png": "bench\\matrix-showcase-quality-20261221c-showcase-quality-atrium-i1-atrium-reflection-closeup.png",
+    "capture_ok": true,
+    "warnings": [],
+    "maskRaw": "827=1.000",
+    "maskResolved": "827=1.000",
+    "mode": "parallel",
+    "fpsValid": false,
+    "image": {
+      "size": [
+        640,
+        360
+      ],
+      "mean_rgb": [
+        123.49,
+        113.83,
+        92.51
+      ],
+      "luma_mean": 114.35,
+      "luma_p99": 234.28,
+      "dark_lt8_pct": 0.11,
+      "clip_ge250_any_pct": 6.97
+    }
+  },
+  {
+    "scene": "atrium",
+    "slot": 1,
+    "index": 2,
+    "png": "bench\\matrix-showcase-quality-20261221c-showcase-quality-atrium-i1-atrium-pan-flythrough.png",
+    "capture_ok": true,
+    "warnings": [],
+    "maskRaw": "1103=1.000",
+    "maskResolved": "1103=1.000",
+    "mode": "parallel",
+    "fpsValid": false,
+    "image": {
+      "size": [
+        640,
+        360
+      ],
+      "mean_rgb": [
+        125.03,
+        125.79,
+        115.19
+      ],
+      "luma_mean": 124.87,
+      "luma_p99": 231.35,
+      "dark_lt8_pct": 0.0,
+      "clip_ge250_any_pct": 1.39
+    }
+  },
+  {
+    "scene": "atrium",
+    "slot": 1,
+    "index": 3,
+    "png": "bench\\matrix-showcase-quality-20261221c-showcase-quality-atrium-i1-atrium-glass-vault.png",
+    "capture_ok": true,
+    "warnings": [],
+    "maskRaw": "1325=1.000",
+    "maskResolved": "1325=1.000",
+    "mode": "parallel",
+    "fpsValid": false,
+    "image": {
+      "size": [
+        640,
+        360
+      ],
+      "mean_rgb": [
+        143.32,
+        138.01,
+        129.7
+      ],
+      "luma_mean": 138.53,
+      "luma_p99": 194.08,
+      "dark_lt8_pct": 0.0,
+      "clip_ge250_any_pct": 0.0
+    }
+  },
+  {
+    "scene": "atrium",
+    "slot": 1,
+    "index": 4,
+    "png": "bench\\matrix-showcase-quality-20261221c-showcase-quality-atrium-i1-atrium-ember-apse.png",
+    "capture_ok": true,
+    "warnings": [],
+    "maskRaw": "1547=1.000",
+    "maskResolved": "1547=1.000",
+    "mode": "parallel",
+    "fpsValid": false,
+    "image": {
+      "size": [
+        640,
+        360
+      ],
+      "mean_rgb": [
+        147.01,
+        139.11,
+        127.23
+      ],
+      "luma_mean": 139.95,
+      "luma_p99": 234.42,
+      "dark_lt8_pct": 0.14,
+      "clip_ge250_any_pct": 0.69
+    }
+  },
+  {
+    "scene": "atrium",
+    "slot": 2,
+    "index": 0,
+    "png": "bench\\matrix-showcase-quality-20261221c-showcase-quality-atrium-i2-atrium-hero-colonnade.png",
+    "capture_ok": true,
+    "warnings": [],
+    "maskRaw": "617=1.000",
+    "maskResolved": "617=1.000",
+    "mode": "parallel",
+    "fpsValid": false,
+    "image": {
+      "size": [
+        640,
+        360
+      ],
+      "mean_rgb": [
+        136.16,
+        139.16,
+        134.19
+      ],
+      "luma_mean": 138.18,
+      "luma_p99": 233.42,
+      "dark_lt8_pct": 0.0,
+      "clip_ge250_any_pct": 0.57
+    }
+  },
+  {
+    "scene": "atrium",
+    "slot": 2,
+    "index": 1,
+    "png": "bench\\matrix-showcase-quality-20261221c-showcase-quality-atrium-i2-atrium-reflection-closeup.png",
+    "capture_ok": true,
+    "warnings": [],
+    "maskRaw": "843=1.000",
+    "maskResolved": "843=1.000",
+    "mode": "parallel",
+    "fpsValid": false,
+    "image": {
+      "size": [
+        640,
+        360
+      ],
+      "mean_rgb": [
+        123.06,
+        113.46,
+        92.1
+      ],
+      "luma_mean": 113.95,
+      "luma_p99": 233.77,
+      "dark_lt8_pct": 0.24,
+      "clip_ge250_any_pct": 7.17
+    }
+  },
+  {
+    "scene": "atrium",
+    "slot": 2,
+    "index": 2,
+    "png": "bench\\matrix-showcase-quality-20261221c-showcase-quality-atrium-i2-atrium-pan-flythrough.png",
+    "capture_ok": true,
+    "warnings": [],
+    "maskRaw": "1117=1.000",
+    "maskResolved": "1117=1.000",
+    "mode": "parallel",
+    "fpsValid": false,
+    "image": {
+      "size": [
+        640,
+        360
+      ],
+      "mean_rgb": [
+        124.8,
+        125.59,
+        115.12
+      ],
+      "luma_mean": 124.67,
+      "luma_p99": 231.06,
+      "dark_lt8_pct": 0.0,
+      "clip_ge250_any_pct": 1.35
+    }
+  },
+  {
+    "scene": "atrium",
+    "slot": 2,
+    "index": 3,
+    "png": "bench\\matrix-showcase-quality-20261221c-showcase-quality-atrium-i2-atrium-glass-vault.png",
+    "capture_ok": true,
+    "warnings": [],
+    "maskRaw": "1334=1.000",
+    "maskResolved": "1334=1.000",
+    "mode": "parallel",
+    "fpsValid": false,
+    "image": {
+      "size": [
+        640,
+        360
+      ],
+      "mean_rgb": [
+        144.86,
+        139.56,
+        131.3
+      ],
+      "luma_mean": 140.08,
+      "luma_p99": 193.44,
+      "dark_lt8_pct": 0.0,
+      "clip_ge250_any_pct": 0.0
+    }
+  },
+  {
+    "scene": "atrium",
+    "slot": 2,
+    "index": 4,
+    "png": "bench\\matrix-showcase-quality-20261221c-showcase-quality-atrium-i2-atrium-ember-apse.png",
+    "capture_ok": true,
+    "warnings": [],
+    "maskRaw": "1555=1.000",
+    "maskResolved": "1555=1.000",
+    "mode": "parallel",
+    "fpsValid": false,
+    "image": {
+      "size": [
+        640,
+        360
+      ],
+      "mean_rgb": [
+        147.6,
+        139.61,
+        127.8
+      ],
+      "luma_mean": 140.46,
+      "luma_p99": 234.49,
+      "dark_lt8_pct": 0.14,
+      "clip_ge250_any_pct": 0.66
+    }
+  },
+  {
+    "scene": "forge",
+    "slot": 1,
+    "index": 0,
+    "png": "bench\\matrix-showcase-quality-20261221c-showcase-quality-forge-i1-forge-hero-lava.png",
+    "capture_ok": true,
+    "warnings": [],
+    "maskRaw": "740=1.000",
+    "maskResolved": "740=0.995",
+    "mode": "parallel",
+    "fpsValid": false,
+    "image": {
+      "size": [
+        640,
+        360
+      ],
+      "mean_rgb": [
+        61.54,
+        52.13,
+        54.25
+      ],
+      "luma_mean": 54.28,
+      "luma_p99": 149.43,
+      "dark_lt8_pct": 0.0,
+      "clip_ge250_any_pct": 0.0
+    }
+  },
+  {
+    "scene": "forge",
+    "slot": 1,
+    "index": 1,
+    "png": "bench\\matrix-showcase-quality-20261221c-showcase-quality-forge-i1-forge-pool-closeup.png",
+    "capture_ok": true,
+    "warnings": [],
+    "maskRaw": "946=1.000",
+    "maskResolved": "946=0.995",
+    "mode": "parallel",
+    "fpsValid": false,
+    "image": {
+      "size": [
+        640,
+        360
+      ],
+      "mean_rgb": [
+        88.71,
+        53.76,
+        41.55
+      ],
+      "luma_mean": 60.31,
+      "luma_p99": 149.64,
+      "dark_lt8_pct": 0.21,
+      "clip_ge250_any_pct": 0.0
+    }
+  },
+  {
+    "scene": "forge",
+    "slot": 1,
+    "index": 2,
+    "png": "bench\\matrix-showcase-quality-20261221c-showcase-quality-forge-i1-forge-pan-smelters.png",
+    "capture_ok": true,
+    "warnings": [],
+    "maskRaw": "1223=1.000",
+    "maskResolved": "1223=0.995",
+    "mode": "parallel",
+    "fpsValid": false,
+    "image": {
+      "size": [
+        640,
+        360
+      ],
+      "mean_rgb": [
+        75.97,
+        57.63,
+        56.14
+      ],
+      "luma_mean": 61.42,
+      "luma_p99": 150.84,
+      "dark_lt8_pct": 0.04,
+      "clip_ge250_any_pct": 0.0
+    }
+  },
+  {
+    "scene": "forge",
+    "slot": 1,
+    "index": 3,
+    "png": "bench\\matrix-showcase-quality-20261221c-showcase-quality-forge-i1-forge-crane-soulrise.png",
+    "capture_ok": true,
+    "warnings": [],
+    "maskRaw": "1500=1.000",
+    "maskResolved": "1500=0.995",
+    "mode": "parallel",
+    "fpsValid": false,
+    "image": {
+      "size": [
+        640,
+        360
+      ],
+      "mean_rgb": [
+        76.6,
+        58.61,
+        57.96
+      ],
+      "luma_mean": 62.39,
+      "luma_p99": 151.29,
+      "dark_lt8_pct": 0.08,
+      "clip_ge250_any_pct": 0.0
+    }
+  },
+  {
+    "scene": "forge",
+    "slot": 1,
+    "index": 4,
+    "png": "bench\\matrix-showcase-quality-20261221c-showcase-quality-forge-i1-forge-soul-anvil-closeup.png",
+    "capture_ok": true,
+    "warnings": [],
+    "maskRaw": "1767=1.000",
+    "maskResolved": "1767=0.995",
+    "mode": "parallel",
+    "fpsValid": false,
+    "image": {
+      "size": [
+        640,
+        360
+      ],
+      "mean_rgb": [
+        85.33,
+        72.16,
+        63.54
+      ],
+      "luma_mean": 74.34,
+      "luma_p99": 154.51,
+      "dark_lt8_pct": 0.55,
+      "clip_ge250_any_pct": 0.0
+    }
+  },
+  {
+    "scene": "forge",
+    "slot": 2,
+    "index": 0,
+    "png": "bench\\matrix-showcase-quality-20261221c-showcase-quality-forge-i2-forge-hero-lava.png",
+    "capture_ok": true,
+    "warnings": [],
+    "maskRaw": "824=1.000",
+    "maskResolved": "824=0.995",
+    "mode": "parallel",
+    "fpsValid": false,
+    "image": {
+      "size": [
+        640,
+        360
+      ],
+      "mean_rgb": [
+        61.62,
+        52.2,
+        54.34
+      ],
+      "luma_mean": 54.36,
+      "luma_p99": 149.43,
+      "dark_lt8_pct": 0.0,
+      "clip_ge250_any_pct": 0.0
+    }
+  },
+  {
+    "scene": "forge",
+    "slot": 2,
+    "index": 1,
+    "png": "bench\\matrix-showcase-quality-20261221c-showcase-quality-forge-i2-forge-pool-closeup.png",
+    "capture_ok": true,
+    "warnings": [],
+    "maskRaw": "1028=1.000",
+    "maskResolved": "1028=0.995",
+    "mode": "parallel",
+    "fpsValid": false,
+    "image": {
+      "size": [
+        640,
+        360
+      ],
+      "mean_rgb": [
+        88.91,
+        53.93,
+        41.68
+      ],
+      "luma_mean": 60.48,
+      "luma_p99": 150.4,
+      "dark_lt8_pct": 0.2,
+      "clip_ge250_any_pct": 0.0
+    }
+  },
+  {
+    "scene": "forge",
+    "slot": 2,
+    "index": 2,
+    "png": "bench\\matrix-showcase-quality-20261221c-showcase-quality-forge-i2-forge-pan-smelters.png",
+    "capture_ok": true,
+    "warnings": [],
+    "maskRaw": "1292=1.000",
+    "maskResolved": "1292=0.995",
+    "mode": "parallel",
+    "fpsValid": false,
+    "image": {
+      "size": [
+        640,
+        360
+      ],
+      "mean_rgb": [
+        75.4,
+        57.63,
+        56.18
+      ],
+      "luma_mean": 61.3,
+      "luma_p99": 150.54,
+      "dark_lt8_pct": 0.03,
+      "clip_ge250_any_pct": 0.0
+    }
+  },
+  {
+    "scene": "forge",
+    "slot": 2,
+    "index": 3,
+    "png": "bench\\matrix-showcase-quality-20261221c-showcase-quality-forge-i2-forge-crane-soulrise.png",
+    "capture_ok": true,
+    "warnings": [],
+    "maskRaw": "1565=1.000",
+    "maskResolved": "1565=0.995",
+    "mode": "parallel",
+    "fpsValid": false,
+    "image": {
+      "size": [
+        640,
+        360
+      ],
+      "mean_rgb": [
+        76.67,
+        58.74,
+        58.1
+      ],
+      "luma_mean": 62.51,
+      "luma_p99": 151.42,
+      "dark_lt8_pct": 0.07,
+      "clip_ge250_any_pct": 0.0
+    }
+  },
+  {
+    "scene": "forge",
+    "slot": 2,
+    "index": 4,
+    "png": "bench\\matrix-showcase-quality-20261221c-showcase-quality-forge-i2-forge-soul-anvil-closeup.png",
+    "capture_ok": true,
+    "warnings": [],
+    "maskRaw": "1773=1.000",
+    "maskResolved": "1773=0.995",
+    "mode": "parallel",
+    "fpsValid": false,
+    "image": {
+      "size": [
+        640,
+        360
+      ],
+      "mean_rgb": [
+        48.42,
+        179.96,
+        183.24
+      ],
+      "luma_mean": 152.12,
+      "luma_p99": 254.0,
+      "dark_lt8_pct": 0.0,
+      "clip_ge250_any_pct": 5.69
+    }
+  },
+  {
+    "scene": "horde",
+    "slot": 1,
+    "index": 0,
+    "png": "bench\\matrix-showcase-quality-20261221c-showcase-quality-horde-i1-crimson-hero.png",
+    "capture_ok": true,
+    "warnings": [],
+    "maskRaw": "669=1.000",
+    "maskResolved": "669=1.000",
+    "mode": "parallel",
+    "fpsValid": false,
+    "image": {
+      "size": [
+        640,
+        360
+      ],
+      "mean_rgb": [
+        132.72,
+        137.42,
+        162.2
+      ],
+      "luma_mean": 138.16,
+      "luma_p99": 214.9,
+      "dark_lt8_pct": 0.0,
+      "clip_ge250_any_pct": 42.91
+    }
+  },
+  {
+    "scene": "horde",
+    "slot": 1,
+    "index": 1,
+    "png": "bench\\matrix-showcase-quality-20261221c-showcase-quality-horde-i1-crimson-herd-pan.png",
+    "capture_ok": true,
+    "warnings": [],
+    "maskRaw": "927=1.000",
+    "maskResolved": "927=1.000",
+    "mode": "parallel",
+    "fpsValid": false,
+    "image": {
+      "size": [
+        640,
+        360
+      ],
+      "mean_rgb": [
+        130.35,
+        77.64,
+        82.5
+      ],
+      "luma_mean": 89.21,
+      "luma_p99": 205.87,
+      "dark_lt8_pct": 0.03,
+      "clip_ge250_any_pct": 15.39
+    }
+  },
+  {
+    "scene": "horde",
+    "slot": 1,
+    "index": 2,
+    "png": "bench\\matrix-showcase-quality-20261221c-showcase-quality-horde-i1-crimson-crowd-sweep.png",
+    "capture_ok": true,
+    "warnings": [],
+    "maskRaw": "1267=1.000",
+    "maskResolved": "1267=1.000",
+    "mode": "parallel",
+    "fpsValid": false,
+    "image": {
+      "size": [
+        640,
+        360
+      ],
+      "mean_rgb": [
+        139.29,
+        99.15,
+        101.57
+      ],
+      "luma_mean": 107.86,
+      "luma_p99": 205.87,
+      "dark_lt8_pct": 0.0,
+      "clip_ge250_any_pct": 24.1
+    }
+  },
+  {
+    "scene": "horde",
+    "slot": 1,
+    "index": 3,
+    "png": "bench\\matrix-showcase-quality-20261221c-showcase-quality-horde-i1-crimson-balcony-dolly.png",
+    "capture_ok": true,
+    "warnings": [],
+    "maskRaw": "1590=1.000",
+    "maskResolved": "1590=1.000",
+    "mode": "parallel",
+    "fpsValid": false,
+    "image": {
+      "size": [
+        640,
+        360
+      ],
+      "mean_rgb": [
+        119.71,
+        122.93,
+        146.23
+      ],
+      "luma_mean": 124.01,
+      "luma_p99": 195.31,
+      "dark_lt8_pct": 0.0,
+      "clip_ge250_any_pct": 0.01
+    }
+  },
+  {
+    "scene": "horde",
+    "slot": 1,
+    "index": 4,
+    "png": "bench\\matrix-showcase-quality-20261221c-showcase-quality-horde-i1-crimson-lava-night.png",
+    "capture_ok": true,
+    "warnings": [],
+    "maskRaw": "1875=1.000",
+    "maskResolved": "1875=1.000",
+    "mode": "parallel",
+    "fpsValid": false,
+    "image": {
+      "size": [
+        640,
+        360
+      ],
+      "mean_rgb": [
+        103.3,
+        48.66,
+        41.16
+      ],
+      "luma_mean": 59.74,
+      "luma_p99": 171.13,
+      "dark_lt8_pct": 0.01,
+      "clip_ge250_any_pct": 0.02
+    }
+  },
+  {
+    "scene": "horde",
+    "slot": 2,
+    "index": 0,
+    "png": "bench\\matrix-showcase-quality-20261221c-showcase-quality-horde-i2-crimson-hero.png",
+    "capture_ok": true,
+    "warnings": [],
+    "maskRaw": "702=1.000",
+    "maskResolved": "702=0.999",
+    "mode": "parallel",
+    "fpsValid": false,
+    "image": {
+      "size": [
+        640,
+        360
+      ],
+      "mean_rgb": [
+        132.73,
+        137.46,
+        162.25
+      ],
+      "luma_mean": 138.2,
+      "luma_p99": 214.69,
+      "dark_lt8_pct": 0.0,
+      "clip_ge250_any_pct": 42.9
+    }
+  },
+  {
+    "scene": "horde",
+    "slot": 2,
+    "index": 1,
+    "png": "bench\\matrix-showcase-quality-20261221c-showcase-quality-horde-i2-crimson-herd-pan.png",
+    "capture_ok": true,
+    "warnings": [],
+    "maskRaw": "954=1.000",
+    "maskResolved": "954=0.999",
+    "mode": "parallel",
+    "fpsValid": false,
+    "image": {
+      "size": [
+        640,
+        360
+      ],
+      "mean_rgb": [
+        130.46,
+        77.76,
+        82.62
+      ],
+      "luma_mean": 89.33,
+      "luma_p99": 205.87,
+      "dark_lt8_pct": 0.03,
+      "clip_ge250_any_pct": 15.39
+    }
+  },
+  {
+    "scene": "horde",
+    "slot": 2,
+    "index": 2,
+    "png": "bench\\matrix-showcase-quality-20261221c-showcase-quality-horde-i2-crimson-crowd-sweep.png",
+    "capture_ok": true,
+    "warnings": [],
+    "maskRaw": "1405=1.000",
+    "maskResolved": "1405=0.999",
+    "mode": "parallel",
+    "fpsValid": false,
+    "image": {
+      "size": [
+        640,
+        360
+      ],
+      "mean_rgb": [
+        139.02,
+        98.61,
+        101.16
+      ],
+      "luma_mean": 107.39,
+      "luma_p99": 205.87,
+      "dark_lt8_pct": 0.0,
+      "clip_ge250_any_pct": 24.23
+    }
+  },
+  {
+    "scene": "horde",
+    "slot": 2,
+    "index": 3,
+    "png": "bench\\matrix-showcase-quality-20261221c-showcase-quality-horde-i2-crimson-balcony-dolly.png",
+    "capture_ok": true,
+    "warnings": [],
+    "maskRaw": "1729=1.000",
+    "maskResolved": "1729=0.999",
+    "mode": "parallel",
+    "fpsValid": false,
+    "image": {
+      "size": [
+        640,
+        360
+      ],
+      "mean_rgb": [
+        119.9,
+        123.96,
+        147.25
+      ],
+      "luma_mean": 124.87,
+      "luma_p99": 197.96,
+      "dark_lt8_pct": 0.0,
+      "clip_ge250_any_pct": 0.02
+    }
+  },
+  {
+    "scene": "horde",
+    "slot": 2,
+    "index": 4,
+    "png": "bench\\matrix-showcase-quality-20261221c-showcase-quality-horde-i2-crimson-lava-night.png",
+    "capture_ok": true,
+    "warnings": [],
+    "maskRaw": "2019=1.000",
+    "maskResolved": "2019=0.999",
+    "mode": "parallel",
+    "fpsValid": false,
+    "image": {
+      "size": [
+        640,
+        360
+      ],
+      "mean_rgb": [
+        103.25,
+        48.05,
+        40.8
+      ],
+      "luma_mean": 59.27,
+      "luma_p99": 171.06,
+      "dark_lt8_pct": 0.01,
+      "clip_ge250_any_pct": 0.01
+    }
+  },
+  {
+    "scene": "foundry",
+    "slot": 1,
+    "index": 0,
+    "png": "bench\\matrix-showcase-quality-20261221c-showcase-quality-foundry-i1-foundry-hero.png",
+    "capture_ok": true,
+    "warnings": [],
+    "maskRaw": "698=1.000",
+    "maskResolved": "698=0.997",
+    "mode": "parallel",
+    "fpsValid": false,
+    "image": {
+      "size": [
+        640,
+        360
+      ],
+      "mean_rgb": [
+        157.21,
+        167.22,
+        183.01
+      ],
+      "luma_mean": 166.22,
+      "luma_p99": 243.45,
+      "dark_lt8_pct": 0.0,
+      "clip_ge250_any_pct": 44.24
+    }
+  },
+  {
+    "scene": "foundry",
+    "slot": 1,
+    "index": 1,
+    "png": "bench\\matrix-showcase-quality-20261221c-showcase-quality-foundry-i1-foundry-lamp-flyover.png",
+    "capture_ok": true,
+    "warnings": [],
+    "maskRaw": "1047=1.000",
+    "maskResolved": "1047=0.997",
+    "mode": "parallel",
+    "fpsValid": false,
+    "image": {
+      "size": [
+        640,
+        360
+      ],
+      "mean_rgb": [
+        116.78,
+        100.71,
+        90.49
+      ],
+      "luma_mean": 103.39,
+      "luma_p99": 203.81,
+      "dark_lt8_pct": 0.0,
+      "clip_ge250_any_pct": 1.35
+    }
+  },
+  {
+    "scene": "foundry",
+    "slot": 1,
+    "index": 2,
+    "png": "bench\\matrix-showcase-quality-20261221c-showcase-quality-foundry-i1-foundry-be-pan.png",
+    "capture_ok": true,
+    "warnings": [],
+    "maskRaw": "1309=1.000",
+    "maskResolved": "1309=0.997",
+    "mode": "parallel",
+    "fpsValid": false,
+    "image": {
+      "size": [
+        640,
+        360
+      ],
+      "mean_rgb": [
+        131.41,
+        124.88,
+        126.07
+      ],
+      "luma_mean": 126.35,
+      "luma_p99": 212.34,
+      "dark_lt8_pct": 0.62,
+      "clip_ge250_any_pct": 5.22
+    }
+  },
+  {
+    "scene": "foundry",
+    "slot": 1,
+    "index": 3,
+    "png": "bench\\matrix-showcase-quality-20261221c-showcase-quality-foundry-i1-foundry-coolant-pan.png",
+    "capture_ok": true,
+    "warnings": [],
+    "maskRaw": "1601=1.000",
+    "maskResolved": "1601=0.997",
+    "mode": "parallel",
+    "fpsValid": false,
+    "image": {
+      "size": [
+        640,
+        360
+      ],
+      "mean_rgb": [
+        135.49,
+        144.28,
+        162.54
+      ],
+      "luma_mean": 143.74,
+      "luma_p99": 224.45,
+      "dark_lt8_pct": 0.01,
+      "clip_ge250_any_pct": 24.53
+    }
+  },
+  {
+    "scene": "foundry",
+    "slot": 1,
+    "index": 4,
+    "png": "bench\\matrix-showcase-quality-20261221c-showcase-quality-foundry-i1-foundry-night-glow.png",
+    "capture_ok": true,
+    "warnings": [],
+    "maskRaw": "1908=1.000",
+    "maskResolved": "1908=0.997",
+    "mode": "parallel",
+    "fpsValid": false,
+    "image": {
+      "size": [
+        640,
+        360
+      ],
+      "mean_rgb": [
+        90.91,
+        79.4,
+        73.33
+      ],
+      "luma_mean": 81.41,
+      "luma_p99": 179.89,
+      "dark_lt8_pct": 0.01,
+      "clip_ge250_any_pct": 0.01
+    }
+  },
+  {
+    "scene": "foundry",
+    "slot": 2,
+    "index": 0,
+    "png": "bench\\matrix-showcase-quality-20261221c-showcase-quality-foundry-i2-foundry-hero.png",
+    "capture_ok": true,
+    "warnings": [],
+    "maskRaw": "689=1.000",
+    "maskResolved": "689=0.997",
+    "mode": "parallel",
+    "fpsValid": false,
+    "image": {
+      "size": [
+        640,
+        360
+      ],
+      "mean_rgb": [
+        157.9,
+        167.69,
+        183.52
+      ],
+      "luma_mean": 166.75,
+      "luma_p99": 244.45,
+      "dark_lt8_pct": 0.0,
+      "clip_ge250_any_pct": 44.26
+    }
+  },
+  {
+    "scene": "foundry",
+    "slot": 2,
+    "index": 1,
+    "png": "bench\\matrix-showcase-quality-20261221c-showcase-quality-foundry-i2-foundry-lamp-flyover.png",
+    "capture_ok": true,
+    "warnings": [],
+    "maskRaw": "1037=1.000",
+    "maskResolved": "1037=0.997",
+    "mode": "parallel",
+    "fpsValid": false,
+    "image": {
+      "size": [
+        640,
+        360
+      ],
+      "mean_rgb": [
+        116.82,
+        100.86,
+        90.73
+      ],
+      "luma_mean": 103.53,
+      "luma_p99": 203.18,
+      "dark_lt8_pct": 0.0,
+      "clip_ge250_any_pct": 1.38
+    }
+  },
+  {
+    "scene": "foundry",
+    "slot": 2,
+    "index": 2,
+    "png": "bench\\matrix-showcase-quality-20261221c-showcase-quality-foundry-i2-foundry-be-pan.png",
+    "capture_ok": true,
+    "warnings": [],
+    "maskRaw": "1307=1.000",
+    "maskResolved": "1307=0.997",
+    "mode": "parallel",
+    "fpsValid": false,
+    "image": {
+      "size": [
+        640,
+        360
+      ],
+      "mean_rgb": [
+        131.32,
+        124.81,
+        126.04
+      ],
+      "luma_mean": 126.28,
+      "luma_p99": 210.59,
+      "dark_lt8_pct": 0.59,
+      "clip_ge250_any_pct": 5.22
+    }
+  },
+  {
+    "scene": "foundry",
+    "slot": 2,
+    "index": 3,
+    "png": "bench\\matrix-showcase-quality-20261221c-showcase-quality-foundry-i2-foundry-coolant-pan.png",
+    "capture_ok": true,
+    "warnings": [],
+    "maskRaw": "1597=1.000",
+    "maskResolved": "1597=0.997",
+    "mode": "parallel",
+    "fpsValid": false,
+    "image": {
+      "size": [
+        640,
+        360
+      ],
+      "mean_rgb": [
+        135.27,
+        144.13,
+        162.55
+      ],
+      "luma_mean": 143.6,
+      "luma_p99": 224.37,
+      "dark_lt8_pct": 0.0,
+      "clip_ge250_any_pct": 24.69
+    }
+  },
+  {
+    "scene": "foundry",
+    "slot": 2,
+    "index": 4,
+    "png": "bench\\matrix-showcase-quality-20261221c-showcase-quality-foundry-i2-foundry-night-glow.png",
+    "capture_ok": true,
+    "warnings": [],
+    "maskRaw": "1907=1.000",
+    "maskResolved": "1907=0.997",
+    "mode": "parallel",
+    "fpsValid": false,
+    "image": {
+      "size": [
+        640,
+        360
+      ],
+      "mean_rgb": [
+        90.95,
+        79.38,
+        73.26
+      ],
+      "luma_mean": 81.4,
+      "luma_p99": 179.37,
+      "dark_lt8_pct": 0.01,
+      "clip_ge250_any_pct": 0.01
+    }
+  },
+  {
+    "scene": "cavern",
+    "slot": 1,
+    "index": 0,
+    "png": "bench\\matrix-showcase-quality-20261221c-showcase-quality-cavern-i1-cavern-hero-bridge.png",
+    "capture_ok": true,
+    "warnings": [],
+    "maskRaw": "1095=1.000",
+    "maskResolved": "1095=0.995",
+    "mode": "parallel",
+    "fpsValid": false,
+    "image": {
+      "size": [
+        640,
+        360
+      ],
+      "mean_rgb": [
+        82.02,
+        97.83,
+        116.73
+      ],
+      "luma_mean": 95.83,
+      "luma_p99": 185.49,
+      "dark_lt8_pct": 0.0,
+      "clip_ge250_any_pct": 0.16
+    }
+  },
+  {
+    "scene": "cavern",
+    "slot": 1,
+    "index": 1,
+    "png": "bench\\matrix-showcase-quality-20261221c-showcase-quality-cavern-i1-cavern-reflection-low.png",
+    "capture_ok": true,
+    "warnings": [],
+    "maskRaw": "1281=1.000",
+    "maskResolved": "1281=0.995",
+    "mode": "parallel",
+    "fpsValid": false,
+    "image": {
+      "size": [
+        640,
+        360
+      ],
+      "mean_rgb": [
+        65.41,
+        87.78,
+        100.91
+      ],
+      "luma_mean": 83.97,
+      "luma_p99": 184.63,
+      "dark_lt8_pct": 0.0,
+      "clip_ge250_any_pct": 0.08
+    }
+  },
+  {
+    "scene": "cavern",
+    "slot": 1,
+    "index": 2,
+    "png": "bench\\matrix-showcase-quality-20261221c-showcase-quality-cavern-i1-cavern-tunnel-exposure.png",
+    "capture_ok": true,
+    "warnings": [],
+    "maskRaw": "1455=1.000",
+    "maskResolved": "1455=0.995",
+    "mode": "parallel",
+    "fpsValid": false,
+    "image": {
+      "size": [
+        640,
+        360
+      ],
+      "mean_rgb": [
+        64.33,
+        79.97,
+        85.56
+      ],
+      "luma_mean": 77.05,
+      "luma_p99": 162.1,
+      "dark_lt8_pct": 0.0,
+      "clip_ge250_any_pct": 0.0
+    }
+  },
+  {
+    "scene": "cavern",
+    "slot": 1,
+    "index": 3,
+    "png": "bench\\matrix-showcase-quality-20261221c-showcase-quality-cavern-i1-cavern-prism-glide.png",
+    "capture_ok": true,
+    "warnings": [],
+    "maskRaw": "1578=1.000",
+    "maskResolved": "1578=0.995",
+    "mode": "parallel",
+    "fpsValid": false,
+    "image": {
+      "size": [
+        640,
+        360
+      ],
+      "mean_rgb": [
+        79.52,
+        96.28,
+        114.07
+      ],
+      "luma_mean": 94.01,
+      "luma_p99": 185.73,
+      "dark_lt8_pct": 0.0,
+      "clip_ge250_any_pct": 0.25
+    }
+  },
+  {
+    "scene": "cavern",
+    "slot": 1,
+    "index": 4,
+    "png": "bench\\matrix-showcase-quality-20261221c-showcase-quality-cavern-i1-cavern-pan-moving-capture.png",
+    "capture_ok": true,
+    "warnings": [],
+    "maskRaw": "1690=1.000",
+    "maskResolved": "1690=0.995",
+    "mode": "parallel",
+    "fpsValid": false,
+    "image": {
+      "size": [
+        640,
+        360
+      ],
+      "mean_rgb": [
+        73.82,
+        83.6,
+        89.12
+      ],
+      "luma_mean": 81.92,
+      "luma_p99": 186.2,
+      "dark_lt8_pct": 0.0,
+      "clip_ge250_any_pct": 0.8
+    }
+  },
+  {
+    "scene": "cavern",
+    "slot": 2,
+    "index": 0,
+    "png": "bench\\matrix-showcase-quality-20261221c-showcase-quality-cavern-i2-cavern-hero-bridge.png",
+    "capture_ok": true,
+    "warnings": [],
+    "maskRaw": "1109=1.000",
+    "maskResolved": "1109=0.995",
+    "mode": "parallel",
+    "fpsValid": false,
+    "image": {
+      "size": [
+        640,
+        360
+      ],
+      "mean_rgb": [
+        81.96,
+        97.7,
+        116.52
+      ],
+      "luma_mean": 95.71,
+      "luma_p99": 185.42,
+      "dark_lt8_pct": 0.05,
+      "clip_ge250_any_pct": 0.15
+    }
+  },
+  {
+    "scene": "cavern",
+    "slot": 2,
+    "index": 1,
+    "png": "bench\\matrix-showcase-quality-20261221c-showcase-quality-cavern-i2-cavern-reflection-low.png",
+    "capture_ok": true,
+    "warnings": [],
+    "maskRaw": "1329=1.000",
+    "maskResolved": "1329=0.995",
+    "mode": "parallel",
+    "fpsValid": false,
+    "image": {
+      "size": [
+        640,
+        360
+      ],
+      "mean_rgb": [
+        65.31,
+        87.66,
+        100.76
+      ],
+      "luma_mean": 83.85,
+      "luma_p99": 184.57,
+      "dark_lt8_pct": 0.02,
+      "clip_ge250_any_pct": 0.07
+    }
+  },
+  {
+    "scene": "cavern",
+    "slot": 2,
+    "index": 2,
+    "png": "bench\\matrix-showcase-quality-20261221c-showcase-quality-cavern-i2-cavern-tunnel-exposure.png",
+    "capture_ok": true,
+    "warnings": [],
+    "maskRaw": "1507=1.000",
+    "maskResolved": "1507=0.995",
+    "mode": "parallel",
+    "fpsValid": false,
+    "image": {
+      "size": [
+        640,
+        360
+      ],
+      "mean_rgb": [
+        64.32,
+        79.94,
+        85.53
+      ],
+      "luma_mean": 77.03,
+      "luma_p99": 162.04,
+      "dark_lt8_pct": 0.0,
+      "clip_ge250_any_pct": 0.0
+    }
+  },
+  {
+    "scene": "cavern",
+    "slot": 2,
+    "index": 3,
+    "png": "bench\\matrix-showcase-quality-20261221c-showcase-quality-cavern-i2-cavern-prism-glide.png",
+    "capture_ok": true,
+    "warnings": [],
+    "maskRaw": "1625=1.000",
+    "maskResolved": "1625=0.995",
+    "mode": "parallel",
+    "fpsValid": false,
+    "image": {
+      "size": [
+        640,
+        360
+      ],
+      "mean_rgb": [
+        79.57,
+        96.28,
+        114.06
+      ],
+      "luma_mean": 94.02,
+      "luma_p99": 185.71,
+      "dark_lt8_pct": 0.04,
+      "clip_ge250_any_pct": 0.25
+    }
+  },
+  {
+    "scene": "cavern",
+    "slot": 2,
+    "index": 4,
+    "png": "bench\\matrix-showcase-quality-20261221c-showcase-quality-cavern-i2-cavern-pan-moving-capture.png",
+    "capture_ok": true,
+    "warnings": [],
+    "maskRaw": "1736=1.000",
+    "maskResolved": "1736=0.995",
+    "mode": "parallel",
+    "fpsValid": false,
+    "image": {
+      "size": [
+        640,
+        360
+      ],
+      "mean_rgb": [
+        73.52,
+        83.61,
+        89.13
+      ],
+      "luma_mean": 81.87,
+      "luma_p99": 185.71,
+      "dark_lt8_pct": 0.0,
+      "clip_ge250_any_pct": 0.77
+    }
+  },
+  {
+    "scene": "vista",
+    "slot": 1,
+    "index": 0,
+    "png": "bench\\matrix-showcase-quality-20261221c-showcase-quality-vista-i1-vista-avenue-glide.png",
+    "capture_ok": true,
+    "warnings": [],
+    "maskRaw": "612=1.000",
+    "maskResolved": "612=1.000",
+    "mode": "parallel",
+    "fpsValid": false,
+    "image": {
+      "size": [
+        640,
+        360
+      ],
+      "mean_rgb": [
+        155.54,
+        183.46,
+        200.39
+      ],
+      "luma_mean": 178.83,
+      "luma_p99": 230.85,
+      "dark_lt8_pct": 0.33,
+      "clip_ge250_any_pct": 48.83
+    }
+  },
+  {
+    "scene": "vista",
+    "slot": 1,
+    "index": 1,
+    "png": "bench\\matrix-showcase-quality-20261221c-showcase-quality-vista-i1-vista-colossal-rings-static.png",
+    "capture_ok": true,
+    "warnings": [],
+    "maskRaw": "796=1.000",
+    "maskResolved": "796=1.000",
+    "mode": "parallel",
+    "fpsValid": false,
+    "image": {
+      "size": [
+        640,
+        360
+      ],
+      "mean_rgb": [
+        162.4,
+        188.11,
+        212.8
+      ],
+      "luma_mean": 184.51,
+      "luma_p99": 222.52,
+      "dark_lt8_pct": 0.0,
+      "clip_ge250_any_pct": 58.66
+    }
+  },
+  {
+    "scene": "vista",
+    "slot": 1,
+    "index": 2,
+    "png": "bench\\matrix-showcase-quality-20261221c-showcase-quality-vista-i1-vista-moving-pan-fg.png",
+    "capture_ok": true,
+    "warnings": [],
+    "maskRaw": "907=1.000",
+    "maskResolved": "907=1.000",
+    "mode": "parallel",
+    "fpsValid": false,
+    "image": {
+      "size": [
+        640,
+        360
+      ],
+      "mean_rgb": [
+        175.59,
+        200.4,
+        236.81
+      ],
+      "luma_mean": 197.93,
+      "luma_p99": 223.59,
+      "dark_lt8_pct": 0.0,
+      "clip_ge250_any_pct": 82.22
+    }
+  },
+  {
+    "scene": "vista",
+    "slot": 1,
+    "index": 3,
+    "png": "bench\\matrix-showcase-quality-20261221c-showcase-quality-vista-i1-vista-wing-waterfall.png",
+    "capture_ok": true,
+    "warnings": [],
+    "maskRaw": "1095=1.000",
+    "maskResolved": "1095=1.000",
+    "mode": "parallel",
+    "fpsValid": false,
+    "image": {
+      "size": [
+        640,
+        360
+      ],
+      "mean_rgb": [
+        140.7,
+        165.67,
+        159.53
+      ],
+      "luma_mean": 159.97,
+      "luma_p99": 193.64,
+      "dark_lt8_pct": 0.0,
+      "clip_ge250_any_pct": 0.0
+    }
+  },
+  {
+    "scene": "vista",
+    "slot": 2,
+    "index": 0,
+    "png": "bench\\matrix-showcase-quality-20261221c-showcase-quality-vista-i2-vista-avenue-glide.png",
+    "capture_ok": true,
+    "warnings": [],
+    "maskRaw": "597=1.000",
+    "maskResolved": "597=1.000",
+    "mode": "parallel",
+    "fpsValid": false,
+    "image": {
+      "size": [
+        640,
+        360
+      ],
+      "mean_rgb": [
+        155.57,
+        183.65,
+        200.69
+      ],
+      "luma_mean": 179.02,
+      "luma_p99": 229.91,
+      "dark_lt8_pct": 0.37,
+      "clip_ge250_any_pct": 48.82
+    }
+  },
+  {
+    "scene": "vista",
+    "slot": 2,
+    "index": 1,
+    "png": "bench\\matrix-showcase-quality-20261221c-showcase-quality-vista-i2-vista-colossal-rings-static.png",
+    "capture_ok": true,
+    "warnings": [],
+    "maskRaw": "780=1.000",
+    "maskResolved": "780=1.000",
+    "mode": "parallel",
+    "fpsValid": false,
+    "image": {
+      "size": [
+        640,
+        360
+      ],
+      "mean_rgb": [
+        162.4,
+        188.19,
+        212.88
+      ],
+      "luma_mean": 184.61,
+      "luma_p99": 223.0,
+      "dark_lt8_pct": 0.0,
+      "clip_ge250_any_pct": 58.6
+    }
+  },
+  {
+    "scene": "vista",
+    "slot": 2,
+    "index": 2,
+    "png": "bench\\matrix-showcase-quality-20261221c-showcase-quality-vista-i2-vista-moving-pan-fg.png",
+    "capture_ok": true,
+    "warnings": [],
+    "maskRaw": "1016=1.000",
+    "maskResolved": "1016=1.000",
+    "mode": "parallel",
+    "fpsValid": false,
+    "image": {
+      "size": [
+        640,
+        360
+      ],
+      "mean_rgb": [
+        157.74,
+        165.52,
+        164.1
+      ],
+      "luma_mean": 163.74,
+      "luma_p99": 184.0,
+      "dark_lt8_pct": 0.0,
+      "clip_ge250_any_pct": 0.0
+    }
+  },
+  {
+    "scene": "vista",
+    "slot": 2,
+    "index": 3,
+    "png": "bench\\matrix-showcase-quality-20261221c-showcase-quality-vista-i2-vista-wing-waterfall.png",
+    "capture_ok": true,
+    "warnings": [],
+    "maskRaw": "1193=1.000",
+    "maskResolved": "1193=1.000",
+    "mode": "parallel",
+    "fpsValid": false,
+    "image": {
+      "size": [
+        640,
+        360
+      ],
+      "mean_rgb": [
+        140.69,
+        165.68,
+        159.51
+      ],
+      "luma_mean": 159.97,
+      "luma_p99": 192.59,
+      "dark_lt8_pct": 0.0,
+      "clip_ge250_any_pct": 0.0
+    }
+  }
+]

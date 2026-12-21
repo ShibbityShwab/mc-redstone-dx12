@@ -1,7 +1,7 @@
 {
   "schema": "redstone.eval.suite/1",
   "name": "showcase-quality",
-  "description": "Flagship showcase visual/parity captures — two parallel clients per scene, exclusive from fps. No fps claims from these rows. Use with frozen factory world and prebuilt artifacts.",
+  "description": "DIAGNOSTIC ONLY until parallel-capture corruption is fixed: first 2026-12-21 pass ran 6/6 jobs but 2/58 PNGs were invalid despite warnings=[] (docs/SHOWCASE-QUALITY-PASS-20261221.md). Two parallel clients per scene at 640x360 render_scale=100, exclusive from fps; no fps claims.",
   "qualityParallel": 1,
   "jobs": [
     {"id":"showcase-quality-atrium","kind":"quality","title":"Showcase / Lumen Atrium (2-client capture)","type":"bench","mode":"parallel","instances":2,"instanceId":"DX12-26.4-factory","scenarios":"eval/scenarios/showcase/01_lumen_atrium.json","tag":"showcase-quality-atrium","noBuild":true,"overrides":"render_scale=100;hud_native=1;upscale_mode=0;upscale_sharpness=100;amd_fg=1;fg_interp_gate_px=32;rt_shadows=1;rt_samples=8;rt_sun_angle=0.267;rt_shadow_strength=100;rt_denoise=1;rt_hand_denoise=1;rt_hand_denoise_strength=100;rt_nrc=1;nrc_res_div=1;nrc_gain=100;rt_lighting=0;rtx_lights=1;rtx_sky=1;rtx_reflections=1;rt_path_trace=1;hdr=1;lod_enabled=1;lod_distance=1024;lod_quality=2","tags":["showcase","visual","parallel","materials"]},

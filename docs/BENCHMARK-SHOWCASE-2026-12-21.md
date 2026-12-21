@@ -130,3 +130,39 @@ JSONL evidence copies.
 - These fps numbers are single-pass baseline observations on the all-on profile, not yet repeated
   counterbalanced A/Bs. Quality-suite parallel captures have not been run yet; this pass used the
   serial matrix path for every scene.
+
+## Two-client quality pass attempted (2026-12-21, later)
+
+Lead fixed the suite's invalid `parallel`+`pidScoped` combination, factory targeting and
+Windows PowerShell module-path handling, then ran `showcase-quality.json` end-to-end on the
+supported 640×360 small-window parallel path: **6/6 jobs passed, 58 PNGs/rows, all
+`capture.ok=true`, all `warnings=[]`, masks clean** (job wall 473.5 s). However visual review
+found **2/58 invalid PNGs on slot 2** (Forge anvil closeup blurred cyan, Vista moving pan
+blurred grey) with no warning. A 2560×1440 parallel probe produced invalid slot-1 frames, and
+an `amd_fg=0` probe still showed mismatched block textures. Full evidence and conclusions:
+`docs/SHOWCASE-QUALITY-PASS-20261221.md` and `docs/evidence/showcase-quality-20261221/`.
+
+Consequence: the two-client quality suite is marked diagnostic only; serial matrix captures at
+2560×1440 remain the trusted acceptance path. Do not treat quality-row masks/fps as the
+baseline (small-window masks and motion frame counts differ by construction).
+
+## Foundry hero v2 (2026-12-21, later)
+
+Foundry's hero camera was reframed (generator + JSON + offline framing gate) so the 570-lamp
+matrix fills the frame instead of appearing as a dark distant aerial. Runtime validation on the
+factory serial lane (`foundry-hero-v2`, 71.5 s job): **68.18 fps**, luma mean 139.6, p99 220.5,
+`warnings=[]`, `captureDelta` all zero; new hero clearly shows the full lit/unlit matrix, logic
+rows and coolant tank. Other four shots keep their camera and luma within ~2 units.
+Evidence: `docs/evidence/showcase-foundry-hero-v2-20261221/` and
+`docs/FOUNDRY-HERO-FRAMING-2026-12-21.md`. The v1 row set/captures are preserved as the
+original baseline; a future baseline refresh should regenerate the Foundry hero and the
+optional image-health envelope.
+
+## Atrium exposure A/B (2026-12-21, later)
+
+A five-arm geometry-settled serial hero A/B established that the Atrium washout is the raw
+raster carrier shown through the path-trace passthrough route, not additive primary emission
+(`DX12_PT_PRIMARY_EMISSION_SCALE=0`: luma 140.06 vs control 140.11), NRC (`rt_nrc=0`: 140.02,
+CPU/GPU frame 16.51→9.68 ms, fps 59.68→75.35) or `rtx_lights=0` (140.08). `rt_path_trace=0`
+changes the route to the darker legacy hybrid chain (luma 114.16, MAE 27.53). No default was
+changed. Details: `docs/ATRIUM-EXPOSURE-AB-20261221.md`.

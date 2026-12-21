@@ -163,7 +163,7 @@ first summon, so if entities are added later the check fails until cleanup is ad
 
 | id | time | pose | warmup | motion (per rendered frame) | capture during motion | intent |
 |---|---:|---|---:|---|---|---|
-| `foundry-hero` | 6000 | `[8528.5, 213.0, 6124.5, -43.0, 22.0]` | 180 | — | no | Isometric hero from above the south-west corner: whole hall, lit/unlit lamp stripes, copper pillars, BE rows, coolant tank. (First row: carries the build.) |
+| `foundry-hero` | 6000 | `[8594.5, 202.0, 6198.5, 180.0, 42.0]` | 180 | — | no | High-angle interior hero centred on the 570-lamp matrix (v2, 2026-12-21): whole matrix fills ~79% of frame width, all 570 lamp top centres unobstructed, logic rows and coolant tank visible. (First row: carries the build.) |
 | `foundry-lamp-flyover` | 6000 | `[8590.5, 186.5, 6166.5, -78.0, 42.0]` | 260 | dx +0.06, dz +0.02 | yes | Macro flythrough east over the lamp matrix: emissive stripes, specular glints, translation ghosting over repeating geometry, ice strip and tank at the far edge. |
 | `foundry-be-pan` | 9000 | `[8590.5, 184.0, 6207.5, -8.0, 24.0]` | 180 | yaw +0.10°/f | yes | Block-entity close-up pan: chests, barrels, coloured shulkers, hoppers, enchanting tables, bells, anvils, beehives, pots, banners, lecterns. |
 | `foundry-coolant-pan` | 6000 | `[8620.5, 184.2, 6214.5, -141.0, 12.0]` | 200 | yaw +0.09°/f | yes | Glass/water tank pan over the ice channel towards the lamp grid: translucent sort, refraction/tint, reflection. |

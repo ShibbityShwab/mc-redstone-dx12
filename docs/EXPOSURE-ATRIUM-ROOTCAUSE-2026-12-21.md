@@ -309,3 +309,22 @@ Atrium route (full-primary only, default off).
   `docs/FULL-PRIMARY-HISTORY-KNOBS-2026-12-21.md`.
 - Main checkout, DLL/Rust/native, ABI pins, shipped defaults, and the client were not touched;
   no push or merge.
+
+## Lead addendum — paired A/B executed (2026-12-21)
+
+The proposed isolation was executed on the factory-owned serial matrix lane after this audit.
+Full evidence and the contact sheet are in `docs/ATRIUM-EXPOSURE-AB-20261221.md` and
+`docs/evidence/atrium-exposure-ab-20261221/`. Five geometry-settled hero arms:
+
+- control 59.68 fps / 16.51 ms GPU frame, luma mean 140.11, p99 234.14;
+- `rt_path_trace=0` 52.35 fps, luma 114.16, MAE 27.53 — visibly darker/bluish legacy hybrid
+  route with large shading artifacts;
+- `rt_nrc=0` 75.35 fps / 9.68 ms, luma 140.02, p99 234.14, MAE 1.19 vs control;
+- `rtx_lights=0` 58.22 fps, luma 140.08, p99 234.21, MAE 1.02;
+- `DX12_PT_PRIMARY_EMISSION_SCALE=0` (mechanism log present) 59.16 fps, luma 140.06,
+  p99 234.14, MAE 0.89.
+
+This confirms the audit's prediction: the washout is the **raw raster carrier shown through the
+path-trace passthrough early-return route**, not additive emission, NRC or `rtx_lights`.
+The NRC-off arm is a large measured cost win on this pose with no global luma change, but no
+default was changed. See the A/B document for exact pairwise metrics and limits.

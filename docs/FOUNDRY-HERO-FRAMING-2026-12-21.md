@@ -155,3 +155,24 @@ Note: the generator writes LF JSON bytes (its own `newline="\n"` contract); git'
   camera box/occupancy gate at any FOV.
 - `notes-stress.md` (shared with scene 03, outside this slice) still lists the old hero pose
   and its validator description; treat this note as authoritative for the hero change.
+
+## Lead runtime verification (2026-12-21, integrated on main `440619c`)
+
+The reframed scenario was run through the factory-owned serial matrix harness at 2560×1440
+with the standard all-on showcase overrides (`foundry-hero-v2`, 71.5 s job, exit 0).
+Evidence: `docs/evidence/showcase-foundry-hero-v2-20261221/foundry-hero-v2.png` and
+`foundry-v2.jsonl`.
+
+- New hero: **68.18 fps**, luma mean **139.6**, p99 **220.5**, capture ok, `warnings=[]`,
+  `captureDelta` all zero. The real image shows the whole 570-lamp matrix clearly (lit/unlit
+  row stripes fill the frame), logic rows bottom-left, coolant tank/ice strip right, copper
+  pillars and north wall/sky band above. It is no longer a small dark aerial.
+- v1 baseline hero for comparison: 73.68 fps, luma mean 175.3, p99 244.4. The new hero is
+  intentionally closer/more interior, so it is darker overall and sits at the same p99 as
+  the other interior showcase shots; direct pixel comparison with v1 is not meaningful.
+- The other four Foundry shots remain the same camera/geometry. Their luma means were
+  111.2/121.1/143.2/83.5 vs v1 110.9/121.3/143.4/83.5, all capture ok, warnings empty.
+- Offline framing gate re-run on main: exit 0, `visibleLampCentres=570/570`.
+- Runtime residual: composition is dominated by floor/matrix with a blue-sky band and
+  cloud/terrain horizon at the top; a future scene iteration may tighten the vertical crop
+  further, but the primary defect (illegible matrix/dark aerial) is fixed and measured.
