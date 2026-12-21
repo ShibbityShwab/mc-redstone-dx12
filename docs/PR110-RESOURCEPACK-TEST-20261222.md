@@ -1,11 +1,12 @@
 # RedstonePBR 1.1.0 PR pack tested as the canonical non-vanilla pack (2026-12-22)
 
-Status: **RedstonePBR 1.1.0 is the canonical non-vanilla test pack and the full pack works
-after current-main preprocessing with the fixed helper.** Earlier attribution of black
-banners to the bundled vanilla asset tree was a false lead: the old helper had corrupted
-`particle/sga_s.png`. Build the full pack with the fixed relocation+1/32-alpha calibration
-(leaving `sga_s.png` byte-identical); banners then render correctly. No shipped default,
-loader code, or PR branch was merged/changed.
+Status: **RedstonePBR 1.1.0 is the canonical non-vanilla test pack; use the minimal relocated
++ 1/32-alpha-calibrated copy on current `main`.** The old helper corrupted
+`particle/sga_s.png`, which caused black banners; fixed helper leaves it byte-identical and
+banners render correctly. However a clean-template world reveals that the **full bundled
+pack still triggers residual extra slabs/horizon geometry and a Horde settle-timeout
+warning**, while the minimal payload is clean. No shipped default, loader code, or PR branch
+was merged/changed.
 
 PR inspected: `feat/redstone-pbr-1.1` commit `57cdb7c`, artifact
 `dist/RedstonePBR-1.1.0.zip` (8,165,862 B, SHA-256 `6af42862…`). Evidence:
@@ -117,8 +118,10 @@ Evidence in `docs/evidence/pr110-pack-test-20261222/`: `pr110v2-full-<scene>.jso
 
 ## Recommendation
 
-1. Use RedstonePBR 1.1.0 as the canonical non-vanilla test vector, as the **full relocated +
-   alpha1/32-calibrated** copy built with the fixed helper (or the equivalent minimal copy).
+1. Use RedstonePBR 1.1.0 as the canonical non-vanilla test vector, via the **minimal
+   block+labpbr payload** relocated +1/32-alpha-calibrated with the fixed helper. The full
+   fixed-helper pack corrects banners but is not clean-validated on a clean-template world
+   (residual slabs/horizon geometry + one Horde settle warning).
 2. Treat relocation + emission calibration as required current-main preprocessing; push the
    relocation/minimal-emission contract into the PR pipeline so raw PR zip works natively.
 3. Renderer follow-ups: decode new PR 1.1.0 `_s.B` porosity/SSS and `_n.A/B` height/AO
@@ -126,3 +129,32 @@ Evidence in `docs/evidence/pr110-pack-test-20261222/`: `pr110v2-full-<scene>.jso
    helper excludes the `particle/sga_s.png` suffix false positive and has `--minimal` for a
    compact pack; see `docs/LABPBR-PACK-CALIBRATION-20261221.md`. No renderer banner fix is
    needed for the correctly built pack.
+4. Investigate the full pack's residual environment-geometry effect (beige cloud/terrain
+   slabs in Horde, horizon hills in Foundry, TLAS settle warning) on clean-template world;
+   minimal payload avoids it. Until fixed, full pack is not promotion-ready.
+
+### 6. Clean-template world correction (round 26)
+
+After resetting the factory benchmark save from the hash-verified FrozenAB2 template
+(`docs/SHOWCASE-BASELINE-CLEAN-CANDIDATE-20261222.md`), no-pack control `cleanctrl-20261222`
+is 29/29 clean with pure sky in Horde hero and no horizon hills in Foundry hero. Running
+full `v2full` on that clean world:
+
+- **Banners remain colored correctly** (the `sga_s` fix is real).
+- **But full `v2full` still induces extra beige slabs in Horde hero and horizon hills in
+  Foundry hero**, and Horde `crimson-hero` reports **`settle timeout (TLAS never stopped
+  growing)`** (capture ok). Only28/29 warnings empty.
+- MAE mean5.95 min0.69 max36.74: Horde hero3.56, Foundry hero1.86, Foundry be-pan10.81,
+  Foundry flyover25.71, Vista pan36.74; other static blocks low (Atrium0.86–2.99, Cavern
+  0.69–2.08, Vista1.17/0.73, Forge0.92/1.35/3.68).
+- The earlier full29 `pr110v2` run (both arms showed shared slabs/hills) was on the drifted
+  world and masked this residual effect; its clean-banner result stands but full-pack
+  clean-world validation fails due to this artifact/warning.
+- **Minimal pack on clean world:** Horde full5 `minclean-20261222` has all captures OK,
+  **warnings[]**, pure sky/no slabs, hero luma142.6 vs control142.9, **hero MAE0.73**
+  (moving MAE9.47/9.86/5.47/3.74, luma matching within0.3). Combined with earlier clean-world
+  Foundry minimal run (warnings[], hero MAE0.73), minimal is the canonical current-main pack.
+
+Artifacts: `pr110clean-full-*.jsonl`, `pr110clean-horde-hero-residual-slabs.png`,
+`pr110clean-foundry-hero-residual-hills.png`, `minclean-horde.jsonl`,
+`minclean-horde-hero-clean.png`, updated summary in `docs/evidence/pr110-pack-test-20261222/`.

@@ -212,7 +212,7 @@
     }
   },
   "world_state_note": "Same-session no-pack control r20ctrl-20261222 is authoritative for pack comparison. Old pinned-20261221 vs new control drift mean6.84 (max31.73) because current factory world has drifted (e.g., shared beige cloud/terrain shapes in Horde hero and horizon hills in Foundry hero appear in both pack and no-pack current runs). Baseline refresh candidate should be re-captured from clean world template before promotion.",
-  "conclusion": "RedstonePBR 1.1.0 full pack is usable after current fixed helper (relocation+1/32 alpha calibration, particle/sga_s untouched): banners colored correctly, Foundry full5 matches control palette/luma, static hero MAE0.90. Minimal pack also works but is unnecessary now. Raw pack still needs relocation+calibration; main does not yet decode PR new porosity/SSS/height fields.",
+  "conclusion": "RedstonePBR 1.1.0 minimal relocated+1/32-calibrated pack is canonical current-main non-vanilla vector: banners colored, Horde clean-world hero MAE0.73 warnings[], Foundry clean earlier hero MAE0.73. Full v2full pack built with fixed helper fixes banners but still triggers residual extra slabs/horizon geometry and one Horde settle timeout on clean-template world; prior full29 validation on drifted world masked it. Raw full pack not clean-validated.",
   "pr110v2_full_showcase": {
     "pack": "RedstonePBR-1.1.0-em1_32-relocated-v2full.zip sha256952c7494... full 14433 entries relocated+1/32 via fixed helper",
     "control": "r20ctrl-20261222 same-session no-pack cloud-pinned",
@@ -288,6 +288,95 @@
       "foundry": 58.8,
       "cavern": 56.2,
       "vista": 65.6
+    }
+  },
+  "clean_template_world_review": {
+    "world_reset": "factory world install from FrozenAB2 template treeSha256 eafb3de89ac86778ed85ce01d63ea318cf35146dfb082eccf2868808f58a43a9 files36 bytes9484368",
+    "clean_no_pack_control": {
+      "shots": 29,
+      "captures_ok": true,
+      "warnings": 0,
+      "vs_old_pinned_mae_mean": 6.15,
+      "vs_old_pinned_mae_max": 25.89,
+      "vs_drifted_r20ctrl_mae_mean": 5.48,
+      "vs_drifted_r20ctrl_mae_max": 26.46,
+      "visual": "Horde hero pure sky, Foundry hero pure sky no horizon hills; reset removes drift slabs/hills"
+    },
+    "v2full_full_pack_clean_world": {
+      "shots": 29,
+      "visually_black_banners": false,
+      "warnings": 1,
+      "warning_detail": "Horde crimson-hero: settle timeout (TLAS never stopped growing), capture ok",
+      "mae_mean": 5.95,
+      "mae_min": 0.69,
+      "mae_max": 36.74,
+      "per_scene_mae": {
+        "atrium": [
+          1.2,
+          0.86,
+          8.75,
+          1.36,
+          2.99
+        ],
+        "forge": [
+          0.92,
+          3.68,
+          5.78,
+          9.27,
+          1.35
+        ],
+        "horde": [
+          3.56,
+          6.79,
+          3.59,
+          9.79,
+          10.23
+        ],
+        "foundry": [
+          1.86,
+          25.71,
+          10.81,
+          6.58,
+          4.99
+        ],
+        "cavern": [
+          0.94,
+          0.81,
+          0.69,
+          2.08,
+          1.99
+        ],
+        "vista": [
+          7.37,
+          1.17,
+          36.74,
+          0.73
+        ]
+      },
+      "residual_artifact": "Full v2full pack still induces extra beige cloud-like slabs in Horde hero and horizon hills/terrain in Foundry hero on clean-template world where no-pack control has pure sky; Horde hero also triggers TLAS settle timeout. Shared slabs/hills in prior drifted-world runs masked this. Full pack is NOT clean-validated; minimal pack avoids it."
+    },
+    "minimal_pack_horde_clean_world": {
+      "shots": 5,
+      "captures_ok": true,
+      "warnings": 0,
+      "hero_luma": 142.6,
+      "control_hero_luma": 142.9,
+      "hero_mae_vs_control": 0.73,
+      "per_shot_mae_vs_control": [
+        0.73,
+        9.47,
+        9.86,
+        5.47,
+        3.74
+      ],
+      "visual": "Horde hero pure sky no slabs; other scenes timing differences only"
+    },
+    "clean_baseline_candidate": {
+      "dir": "docs/evidence/showcase-baseline-clean-20261222-candidate",
+      "shots": 29,
+      "envelope_bytes": 14789,
+      "gate_self_check": "exit0 PASS, expected/checked/unique29, checksEvaluated245, failures0, image-health on",
+      "status": "candidate not promoted; original v1 baseline/gate defaults untouched pending owner approval"
     }
   }
 }

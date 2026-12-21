@@ -99,3 +99,11 @@ _s.emissiveTexels=60851 _s.alpha255=0` (original pack logged 65,426 emissive tex
   decodeFail=0 flags=3 size=2048x2048 _s.emissiveTexels=64075`.
 - `--minimal` remains a compact alternative (banners also correct), but is no longer required
   for banner correctness. Use the full fixed-helper or minimal relocated+calibrated pack.
+- **Clean-template caveat (round 26):** after resetting the factory world from FrozenAB2, the
+  full fixed-helper pack still induces extra beige slabs in Horde hero, horizon hills in
+  Foundry hero and a Horde `settle timeout (TLAS never stopped growing)` warning, while the
+  **minimal** relocated+calibrated pack is clean (Horde full5 warnings[], pure sky, hero142.6
+  vs control142.9 MAE0.73; clean-world Foundry warnings[] heroMAE0.73). Therefore minimal
+  payload is the canonical current-main non-vanilla test vector; the full pack's residual
+  bundled-asset environment artifact is not yet fixed/promotion-ready. Details in
+  `docs/PR110-RESOURCEPACK-TEST-20261222.md` section6.
