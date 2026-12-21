@@ -1957,6 +1957,29 @@ Open: motion-ghost validation with translation/WASD (bench scripted motion or us
 eventual redesign of the guided path modulation/RR history so path-trace tint/reflections can be
 re-enabled safely; full-primary remains experimental and unchanged.
 
+### Round 49–53 — factory unit-tier findings while live client is in use
+
+- `factory run start --tier unit` (`RUN-20261221-151518-55bc56`) while the live client was running:
+  - `static.gfx_scenes` **failed**: flatbox lab/loaded/strafe poses at `x=2000.5,z=1999` were 2 blocks
+    from the `arena-*` gfx scenes at `2000.5,100,2000.5` (need >=256). Relocated all three scenarios
+    to `x=2400.5,z=2399.0` with lab `/fill` commands at 2390..2410; minimum distance to every
+    `bench/scenes` pose now **564.6 blocks**. Commit `99a41c6`. The quartz room at the new
+    coordinates still needs one `/fill` build run (flatbox-lab) before loaded/strafe captures there;
+    the client was left untouched for the user.
+  - `unit.renderer_tests` failed with `The process cannot access the file because it is being used
+    by another process` (cargo output/file locked by the in-world client); rerun on a quiet client.
+  - `static.abi_contract` / `static.abi_stub_audit` fail because owner-gated factory pins still
+    expect 10 additions/200 natives while the verified tree is 208 natives / 11 additions
+    (`dx12RtPathTraceSpecularGuideCopy` added round41); pins deliberately not refreshed silently.
+  - `static.gpu_probes`: three ignored path-trace probes unclassified in factory probe map; advisory
+    `static.context_budget` warning only.
+- Integrated CPU verification on current tree: cargo fmt OK; full Rust workspace green (rt223,
+  ffx157, native88+22 ignored, shaders green); ABI check OK `java=208 exports=199 manifest=210
+  implemented=151 stubs=59 additions=11`; Java166 tests green.
+- Live `fleet-round50-live` remains running all-on incl. `rt_path_trace=1` with guided modulation
+  default off; guard log showed a user strafe `trans=0.367 blocks` at frame1033 engaging FG guard
+  then release/settle; awaiting user's visual confirmation before closing motion-overlay.
+
 ## Goal round 17 — R-002 root cause fixed with dedicated RR-independent primary guide
 
 `guide-channel-fix` diagnosed round 16's sparse material guide:
