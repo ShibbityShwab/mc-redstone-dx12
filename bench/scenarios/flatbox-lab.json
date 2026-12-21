@@ -41,8 +41,8 @@
         "weather clear",
         "forceload add 1990 1990 2010 2010",
         "fill 1990 97 1990 2010 120 2010 minecraft:air",
-        "fill 1990 97 1990 2010 97 2010 minecraft:white_concrete",
-        "fill 1994 98 2005 2006 107 2006 minecraft:white_concrete",
+        "fill 1990 97 1990 2010 97 2010 minecraft:quartz_block",
+        "fill 1994 98 2005 2006 107 2006 minecraft:quartz_block",
         "effect give @s minecraft:resistance 999999 4 true",
         "kill @e[type=!minecraft:player,distance=..64]",
         "time set 6000"
@@ -94,3 +94,4 @@
     }
   ]
 }
+

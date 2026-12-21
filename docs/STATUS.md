@@ -520,6 +520,15 @@ raster-only/rt-off/FG-off results, ghost is a static plain-raster bug in drawing
 (likely corrupted chunk vertex UV/atlas sampling), not the user's temporal overlay. Live restored
 all-on FG guard fleet-round46-live garden DLL04c1483e 28.8fps masks.939/.919 capture, config aligned;
 awaiting user guard/tint feedback. Goal active.
+**Round 47 — flatbox quartz + HUD-off:** quartz_block wall/floor renders grid correctly but same
+ghost panels persist (fleet-flatbox-quartz 47.9/50.0/46.2/42.7/38.4fps masks1.0); hud_native=0
+ghost persists identically (fleet-flatbox-nohud 43.2/42.5/42.3/39.9/39.1fps masks.935/.921).
+With prior NRC/LOD/path/FG/RT-all-off/raster-only/CAS/disk-load exclusions, ghost is baked into
+plain Minecraft terrain raster improved_fog shader path: likely extra sampler/uniform/reflection-
+light buffer misbound/stale in Dx12ShaderPackRenderer, overlaying ghost map on flat walls;
+matches user's SSR/shadow/light look and tent colour tint. Next: audit terrain improved_fog
+sampler/uniform bindings and generated HLSL in flatbox. Live restored fleet-round47-live all-on
+FG guard garden DLL04c1483e 29.0fps masks.930/.914 capture, config aligned all-on. Goal active.
 Default-hybrid no-regression: after pinning LOD off in the bench shipped-profile, a focused
 direct smoke measured 103.9 fps (p50 9.44 ms, p99 12.64 ms, windowFocused=true, masks within ~1.5%).
 Automated factory smoke rows were marked `windowFocused=false` by the new telemetry and were

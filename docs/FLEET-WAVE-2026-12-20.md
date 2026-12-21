@@ -1861,6 +1861,36 @@ Extended flatbox A/B (same lab, new bench command path):
   lab remains useful only for static raster investigation now; user's real-world FG-guard and
   coloured-tint feedback still pending. Goal active.
 
+### Round 47 — quartz flatbox ghost survives HUD off: lives in Minecraft raster terrain shader path
+
+- Switched lab floor/wall blocks to `minecraft:quartz_block` and reran `fleet-flatbox-quartz`: the
+  quartz grid renders correctly across the wall, **and the large translucent ghost panels remain**
+  (terrain/ocean-like silhouettes + concentric ripples, static yaw0). Rows 47.9/50.0/46.2/42.7/38.4
+  fps, masks1.0000. Capture
+  [evidence/flatbox-quartz-static-yaw0-20261221.png](evidence/flatbox-quartz-static-yaw0-20261221.png).
+  So not a white-concrete-specific texture/mip bug.
+- `hud_native=0` (`fleet-flatbox-nohud`, same all-on otherwise): ghost persists identically
+  (43.2/42.5/42.3/39.9/39.1 fps, masks raw0.935/resolved0.921), capture
+  [evidence/flatbox-quartz-nohud-static-yaw0-20261221.png](evidence/flatbox-quartz-nohud-static-yaw0-20261221.png)
+  → not native HUD composition.
+- Synthesis of all flatbox controls: ghost survives NRC off, LOD off, path-trace off, FG off, all
+  RT/RR/reflections off (plain raster), HUD off, CAS/bilinear upscaler mode and disk reload. It is
+  therefore baked into the **plain Minecraft terrain raster shader path**
+  (`terrain_*_improved_fog` pipelines transpiled by Dx12ShaderPackRenderer) drawing a
+  ghost/reflection-like map over flat walls. Leading hypothesis: an extra texture/sampler/
+  reflection-light buffer expected by the 26.4 improved terrain shader is misbound or stale in our
+  D3D12 shader-pack backend, so a ghost map is blended over surfaces; on textured/green forest
+  scenes it is hard to notice, on flat neutral quartz it is glaring. This closely matches user's
+  "almost like screen-space reflections or shadows or light" description and the coloured tint on
+  the flat tent; dynamic behaviour under camera motion still needs checking once the binding is
+  fixed. Next workstream: audit terrain `improved_fog` sampler/uniform binding in Java
+  Dx12ShaderPackRenderer + generated HLSL for quartz/flat pose (which textures are bound, and what
+  an unknown/unbound sampler falls back to), then test an unbound-black fallback. Flatbox lab now
+  works for this raster-shader investigation.
+- Live restored after lab: `fleet-round47-live` all-on with FG guard, garden pose, DLL
+  `04c1483e…`, 29.0 fps, masks raw0.930/resolved0.914, capture ok; config aligned all-on, client
+  running.
+
 ## Goal round 17 — R-002 root cause fixed with dedicated RR-independent primary guide
 
 `guide-channel-fix` diagnosed round 16's sparse material guide:
