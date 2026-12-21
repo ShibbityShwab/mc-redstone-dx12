@@ -84,3 +84,16 @@ remain the same generated slot; user save and primary instance are never modifie
   MAE16.38), while focused fresh Vista runs matched (160.4/160.4). This is not blurred/icon
   present-dump corruption; likely animated/world-state timing in sequential full-suite runs,
   not fully isolated. Parallel lane remains diagnostic-only and is not claimed fully clean.
+
+## Round 38 — sequence probe clean; wait for exiting slot javaw before rebuild
+
+- `q-seq` fresh reset, final jar `58698790…`, fresh rebuilt slots, **Cavern then Vista**:
+  both jobs passed warnings[]; Cavern hero95.8/95.9 MAE0.93, tunnel77.0/77.0 MAE1.18,
+  pan76.8/76.9 MAE3.41; Vista avenue178.2/178.3 MAE3.12, rings184.3/184.4 MAE0.58, moving
+  pan190.7/190.9 MAE8.64, **wing159.8/159.8 MAE0.86**. So the q-settle5 purple wing is
+  intermittent, not deterministic from a preceding Cavern job.
+- Hardened `New-InstanceCopy`: after closing the p2 launcher wrapper it now waits (up to
+  8 s) for any previous slot `javaw` to exit before deleting/copying the slot directory,
+  preventing half-updated save/texture state; force-stops only the exact harness-owned
+  slot process if still alive at deadline. Syntax parsed. Parallel remains diagnostic-only
+  until repeated clean full passes; serial matrix unaffected.

@@ -95,5 +95,10 @@
       "status": "Blur/icon garbage fixed by 45-frame settle; stale slot palette mismatch fixed by fresh slot rebuild; residual intermittent Vista wing palette divergence in full-suite run remains. Parallel remains diagnostic/quality-only, not promoted as fully clean."
     }
   },
-  "conclusion_fix": "Parallel two-client corruption is fixed by a 45-frame presented-frame settle window before capture; initial focused Vista and full six-scene58-row pass all valid/warnings[]. Java bench-only change; serial matrix unaffected."
+  "conclusion_fix": "Parallel two-client corruption is fixed by a 45-frame presented-frame settle window before capture; initial focused Vista and full six-scene58-row pass all valid/warnings[]. Java bench-only change; serial matrix unaffected.",
+  "round38_sequence_probe": {
+    "suite": "q-seq-20261223 cavern then vista (fresh rebuilt slots, final jar58698790, reset template start)",
+    "result": "both jobs passed/warnings empty; cavern hero95.8/95.9 MAE0.93, tunnel77.0/77.0 MAE1.18, pan76.8/76.9 MAE3.41; vista avenue178.2/178.3 MAE3.12, rings184.3/184.4 MAE0.58, pan190.7/190.9 MAE8.64, wing159.8/159.8 MAE0.86 (palette matches after preceding Cavern)",
+    "interpretation": "Vista wing purple outlier in q-settle5 is intermittent, not deterministic from preceding Cavern. Added wait in New-InstanceCopy for previous slot javaw to exit before deleting/copying slot dir, to avoid half-updated files. Parallel remains diagnostic-only until repeated clean evidence."
+  }
 }

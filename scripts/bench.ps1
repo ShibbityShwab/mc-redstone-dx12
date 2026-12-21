@@ -514,6 +514,18 @@ function New-InstanceCopy($slot) {
                     $null = $_.WaitForExit(3000)
                 }
             }
+        # The previous slot javaw may still be exiting after the harness stop; deleting
+        # or copying underneath it can leave a half-updated save/texture state (the
+        # intermittent purple Vista wing in q-settle5). Wait for it to be gone first.
+        for ($w = 0; $w -lt 32; $w++) {
+            $alive = Get-CimInstance Win32_Process -Filter "Name='javaw.exe'" -ErrorAction SilentlyContinue |
+                Where-Object { $_.CommandLine -and $_.CommandLine -like "*$($slot.Id)*" }
+            if (-not $alive) { break }
+            if ($w -eq 31) {
+                $alive | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+            }
+            Start-Sleep -Milliseconds 250
+        }
         for ($try = 0; $try -lt 10 -and (Test-Path $slot.Dir); $try++) {
             Remove-Item $slot.Dir -Recurse -Force -ErrorAction SilentlyContinue
             if (Test-Path $slot.Dir) { Start-Sleep -Milliseconds 400 }
