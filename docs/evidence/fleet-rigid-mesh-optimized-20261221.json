@@ -1,0 +1,38 @@
+{
+  "dll": "0d7b74bac8c03cb410f919c9d07b65cfc88cdccdf54f0e579988a88e85fd3eb7",
+  "branch": "phase2-swarm2 at3dcada6",
+  "scenario": "bench/scenarios/rigid-mesh-lab.json quartz room floating chest/enchanting table/bell, FG0 LOD-off max all-on, opt-in env DX12_PT_RIGID_MESHES",
+  "off": {
+    "fps": 72.003696,
+    "wallSec": 9.933841,
+    "masks": [
+      "817=0.978",
+      "817=0.977"
+    ],
+    "warnings": []
+  },
+  "on": {
+    "fps": 77.709425,
+    "wallSec": 10.125557,
+    "masks": [
+      "915=1.000",
+      "915=1.000"
+    ],
+    "warnings": []
+  },
+  "before_followup": {
+    "off_fps": 80.4,
+    "on_fps": 54.0,
+    "dll": "6d2c6c84"
+  },
+  "after_followup": {
+    "off_fps": 72.0,
+    "on_fps": 77.7
+  },
+  "counters": {
+    "java": "rigidMeshes=3 rigidTriangles=144 boxes=0; captureCycles451 uploads22 keepalives0 sameSkips216 throttled213 snapshotChanges22 tessellations944 ownerCacheHits472 ownerCache3",
+    "native": "calls9..22 revisionSkips0 equalSkips0 applies..22 blasBuilds22 (was243 repeated whole-snapshot rebuild lines in lab); activeTriangles144 activeInstances1; tlasBuilds87"
+  },
+  "mechanism": "per-owner LRU tessellation cache keyed by BlockPos/model/state/pose/camera; canonical packed-BlockPos snapshot order; FNV hash skips unchanged JNI/uploads; same-topology animated changes throttled to one upload/12 capture cycles; membership/triangle count changes upload immediately; keepalive every16 cycles; reusable buffers. Tests: cargo rt232/native88; Java full Gradle195 tests0fail (using alternate intact workspace GRADLE_USER_HOME after agent worktree corrupted repo/.gradle Loom cache jar), ABI check unchanged java209/manifest211/additions12.",
+  "verdict": "Opt-in rigid mesh slice now runtime-validated with real geometry and no fps penalty vs proxies in lab. Default off remains unchanged. Not merged to main pending owner approval for factory ABI pins 209/12; branch phase2-swarm2 carries 0b042bc +3dcada6."
+}

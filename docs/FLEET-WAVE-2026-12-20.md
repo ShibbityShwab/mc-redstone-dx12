@@ -2370,6 +2370,12 @@ Follow-up swarm on DLL `6d2c6c84…` branch phase2-swarm2:
 
 `fleet-round61-live-phase2` steady window t71.84→76.84s: rendered **3991→4321=330/5.003s=66.0fps**, generated+330, presented **7706→8366=660/5.003=131.9fps** at uplift1.94, guard released. NRC logs: frame4020 bridgeGate0.6303 gateRaw0.6303 inferPass2860 train4020 skipped1160; frame4080 gate0.5546 infer2919/4080 skipped1161; frame4140 gate0.7858 infer2978/4140 skipped1162. Raw gate well above0.02, full inference every frame (inferPass+59 per60, skipped frozen1162); training every frame. Deadband only skipped 1162 early warmup frames; steady-state correction fully restored, so live66/132 is with full NRC quality, LOD anchor fix active. Evidence `docs/evidence/fleet-phase2-live-steady-20261221.json`.
 
+### Phase 2 round 5 — rigid-mesh capture/BLAS optimization validates; full-primary gain-pass diagnosis
+
+- **Rigid mesh opt-in optimization (`3dcada6`, branch phase2-swarm2)** — lab cost was repeated whole-snapshot rebuilds every capture cycle because the enchanting-table book animates; dll-diag had243 repeated BLAS build lines. Per-owner LRU tessellation cache, canonical packed-BlockPos order, FNV hash skip unchanged uploads, animated same-topology throttle1/12 cycles, immediate membership/triangle-count upload, reusable buffers + cache counters. Runtime new DLL `0d7b74ba…`: off **72.0fps**, on **77.7fps** masks1.0000/1.0000 (before54.0 vs80.4 off). Counter captureCycles451 uploads22 sameSkips216 throttled213 snapshotChanges22 ownerCacheHits472 ownerCache3; native BLAS builds22 vs243. Java full Gradle195 tests0fail (alternate intact workspace GRADLE_USER_HOME after agent worktree corrupted repo/.gradle Loom cache). Default off; ABI209/12 **not merged to main pending owner approval**. Evidence `docs/evidence/fleet-rigid-mesh-optimized-20261221.json`.
+
+- **Full-primary gain-pass diagnosis (`76ef4f7`, doc)** — A/B not geometry-matched (capture new520 sections/1,001,018tris vs old423/790,820, old still uploading); p50 GPU frame23.80 vs23.68ms (+0.5%), mean gap tail noise; exposure histograms/clip nearly identical; both captures have noisy dark/cyan water patches. No offline-proven gain bug; recommendation drop E1 and retest only geometry-settled same-jar with logs. Reverted slice stays dropped. `docs/FP-GAIN-PASS-DIAGNOSIS-2026-12-21.md`.
+
 ## Goal round 17 — R-002 root cause fixed with dedicated RR-independent primary guide
 
 `guide-channel-fix` diagnosed round 16's sparse material guide:
