@@ -390,6 +390,20 @@ exit; the file has been re-aligned after this launch.
   `resourcePacks:[]`, clouds true/128, configs aligned; startup log vanilla atlas
   `sprites=1332 labpbr_s=0 labpbr_n=0 flags=0 size=2048x2048`. Code unchanged since
   round-11 unit / round-9 smoke; round 13 added evidence/docs and GPU runs only.
+
+## Round 14 addendum (goal round 13 continuation)
+
+- **Path-trace-off sidecar diagnostic:** sidecar-only pack Cavern with `rt_path_trace=0`
+  (legacy chain) still shows the same cyan/purple patterns (hero luma92.2, p99207.4,
+  MAE15.33 vs control); no path-trace LabPBR atlas log appears. Combined with emission0
+  (MAE9.95) and rtx_lights0 (MAE11.64), this rules out additive emission, local-light color,
+  and the path-trace composite/sidecar-atlas pass as sole cause. Defect is in the base
+  raster/carrier texture sampling or D3D12 backend atlas handling once sidecar PNGs are
+  present in the resource pack/atlas (`sprites`1332→3976). Next fix native/D3D12 raster
+  sprite registration/mapping: exclude `_s/_n` from base sprite enumeration/index or correct
+  UV/index lifetime; regression sidecar-only emission0 palette=control on both path-trace
+  modes. Evidence added under `docs/evidence/labpbr-sidecar-isolation-20261221/`; pack
+  removed, options restored. No code/default change.
 - **Round-12 live hand-back (docs commit `dbc73da`):** tracked client **PID 11236** (owned 48)
   is live in-world at live-forest max-quality all-on on DLL `02877688…`: launch row **48.6 fps**
   (lower than earlier 60–65 fps rows after sustained pack/showcase load), masks

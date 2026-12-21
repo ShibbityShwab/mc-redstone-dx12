@@ -31,6 +31,7 @@ stitched `TextureAtlas.sprites` list includes every sidecar PNG as if it were a 
 | Sidecar-only | **sidecars only** | emission1.0 | 93.5 / 206.4 | 10.32 | **same patterns; MAE vs full pack 0.94** |
 | Sidecar-only | sidecars only | **emission0** | 93.4 / 206.4 | **9.95** (>10% channels 20.39%) | **patterns persist** |
 | Sidecar-only | sidecars only | emission0 + **rtx_lights=0** | 102.8 / 207.4 | 11.64 | **patterns persist** (lighting hue changes) |
+| Sidecar-only | sidecars only | **rt_path_trace=0** (legacy chain) | 92.2 / 207.4 | 15.33 | **patterns persist**; no path-trace LabPBR atlas log |
 
 - Sidecar-only Cavern/Vista at default emission produces images nearly identical to the full
   calibrated pack (hero MAE 0.94; other static shots 0.75–1.13). Therefore pack base texture
@@ -39,6 +40,11 @@ stitched `TextureAtlas.sprites` list includes every sidecar PNG as if it were a 
 - Disabling additive primary emission does **not** remove the patterns; disabling
   `rtx_lights` changes lighting colour/brightness but the patterned maps remain. It is a
   texture-sampling/albedo-path problem, not emission or local-light colour.
+- Disabling the path-trace pass entirely (`rt_path_trace=0`, legacy hybrid chain) also leaves
+  the cyan/purple patterns in the rendered carrier, with no path-trace LabPBR atlas log. The
+  path-trace composite/sidecar-atlas pass is therefore **not the sole cause**; the defect is
+  in the base raster/carrier texture sampling or D3D12 backend atlas handling once sidecar
+  PNGs are present in the resource pack/atlas.
 - Sidecar texel colours explain the visuals: e.g. `dark_prismarine_s.png` mean RGB
   `[71.0,128.0,9.0]` green, `dark_prismarine_n.png` `[128.0,127.9,236.0]` purple/blue,
   `amethyst_block_s.png` `[146,175,113]`, `amethyst_block_n.png` `[128.0,128.0,246.3]`.
@@ -47,12 +53,13 @@ stitched `TextureAtlas.sprites` list includes every sidecar PNG as if it were a 
 
 ## Interpretation / fix direction
 
-- The block albedo path is drawing from the combined sprite set / sidecar atlases. Since
-  vanilla (no sidecars) is correct, introducing `_s/_n` PNGs into the stitched block atlas
-  (1332→3976 sprites) shifts or contaminates the native block-face → sprite/UV mapping.
+- The block albedo path is drawing from the combined sprite set / sidecar atlases even when
+  path trace is off. Since vanilla (no sidecars) is correct, introducing `_s/_n` PNGs into
+  the stitched block atlas (1332→3976 sprites) shifts or contaminates the base
+  block-face → sprite/UV mapping in the D3D12 backend/raster path.
 - The sidecars are consumed by `LabPbrAtlasLoader` via the `TextureAtlas.sprites` list; that
   list already includes sidecar entries. Candidate defects to inspect next:
-  1. native terrain/raster texturing using the combined sprite ordinal or atlas image while
+  1. native/D3D12 terrain/raster texturing using the combined sprite ordinal or atlas image while
      Minecraft's baked quad UVs / base-only sprite indices refer to the base set;
   2. sidecar atlas texture binding / SRV slot aliasing the base albedo atlas at 4096² with
      sidecars present;
@@ -60,7 +67,8 @@ stitched `TextureAtlas.sprites` list includes every sidecar PNG as if it were a 
      `_n`/`_s` in the combined list.
 - Concrete regression test to add after fix: sidecar-only pack at emission0 on Cavern must
   match no-pack control in base palette (allowing only PBR shading differences if enabled),
-  with atlas `sprites` count / base-sprite mapping logged separately for base vs sidecar.
+  with atlas `sprites` count / base-sprite mapping logged separately for base vs sidecar;
+  test both `rt_path_trace=1` and `rt_path_trace=0`.
 - Until fixed, **do not enable pack base+sidecar textures for evaluation or promotion**;
   vanilla default remains unaffected (no sidecars → flags0, sprites1332).
 
