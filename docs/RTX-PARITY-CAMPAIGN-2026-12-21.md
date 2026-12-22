@@ -1399,3 +1399,36 @@ exit; the file has been re-aligned after this launch.
   yes; latest FG line guard released, prepareOk1262/1262, prepareFail0, HUD failures0
   (uplift1.45× at t≈46.7 s was below earlier runs'1.77–1.79×; noted, not a gate failure);
   vanilla startup atlas sprites1332 flags0.
+
+## Round 57 addendum — PBR branch merged/built in isolated worktree; calibration works, banners still intermittent
+
+- Integration worktree `.agents/worktrees/pbr11-merge`, branch `integration/pbr11-merge`
+  commit **67c5e79** (clean merge of main b0ff8b7 + feat/redstone-pbr-1.1 64adcaf). Isolated
+  worker pbr11: Java BUILD SUCCESSFUL **217 tests**; Rust build success DLL3,880,960B
+  sha`51ffd7c4…`; `redstone-rt` CPU tests **241 passed/0 failed/15 ignored**;
+  `redstone-shaders` **48 passed/0 failed**. Packaged merged jar3,040,248B sha`2ed1313f…`.
+- **Merged + raw final zip (`mergedraw`):** 10/10 captures OK/warnings[]; Atrium clipping
+  persists/worse hero all≥245 **1.3707%**, glass-vault1.3783%, ember-apse2.3632%;
+  Foundry hero142.9 p99221.6; be-pan banners visibly **COLORED** (dark<8.536%).
+  Branch shading does not fix raw emission clipping.
+- **Final archive calibrated itself:** fixed helper `--factor 0.03125` on branch
+  `dist/RedstonePBR-1.1.0.zip` → `.eval/packs/RedstonePBR-1.1.0-final-em1_32.zip` 8,200,643B
+  sha`7aeef1c9…`; 1,322 specular PNGs scaled, 58,118 non-sentinel alpha values changed,
+  493,818 zero-alpha preserved, relocation0.
+- **Merged + calibrated final zip (`mergedcal`):** 10/10 captures OK/warnings[];
+  **clipping fixed** Atrium hero luma123.2 p99234.1 all≥245 **0.0%** dark0%; glass-vault
+  .0028%, ember-apse .066%; Foundry hero140.5 p99219.5 all≥245 **0%**. **BUT Foundry
+  be-pan banners BLACK again** (dark<8 **1.433%**, warnings[]) despite colored raw run just
+  before → banner blackness nondeterministic under merged/full final pack, not fixed by
+  calibration. Release blocker remains.
+- Evidence copied under `docs/evidence/redstone-pbr-1.1-final-zip-20261222/` (mergedraw/m
+  ergedcal JSONLs, colored raw be-pan, black calibrated be-pan, fixed Atrium hero);
+  `FINAL-PACK-LIVE-TEST-20261222.md` updated. Integration branch **not merged to main yet**;
+  default/canonical runtime untouched.
+- **Round-57 live hand-back:** canonical jar58698790/DLL02877688 restored to factory from
+  preserved known-good copy; final pack removed/options restored, world reset template hash
+  OK, resourcePacks[], clouds true/128, configs aligned. Tracked live client **PID 26836**
+  (owned48) in-world live-forest all-on: launch row **38.4 fps** (low after heavy test
+  churn; no gate claim), masks **1.0000/1.0000**, capture yes; steady FG t≈36.7 s:
+  rendered1173/presented2066, uplift **1.76×**, prepareOk1173/1173, guard released, HUD
+  failures0; vanilla startup atlas sprites1332 flags0. Main advanced only docs/evidence.

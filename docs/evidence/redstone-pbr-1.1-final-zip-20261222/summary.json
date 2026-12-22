@@ -20,5 +20,25 @@
     "note": "raw final zip has never had branch shading merged; branch shading does not change emission formula saturate(baseAlbedo)*emissive*4.0 per diff"
   },
   "merge_check": "git merge-tree --write-tree main feat/redstone-pbr-1.1 exit0 clean tree b3a446d806e6115a768e8f22a00275a1c589a610; renderer/java diff only4 feature files (+872/-173 lines), branch shading adds porosity roughness nudge, SSS wrap, height-gated AO/indirect AO; not yet built/tested on main",
-  "next": "integrate/rebase branch shading and pack tooling on main in an isolated worktree; calibrate final zip emission (e.g. helper factor1/32) and re-test; investigate banner blackness under final zip; compare before/after visuals; do not ship raw zip as-is"
+  "next": "integrate/rebase branch shading and pack tooling on main in an isolated worktree; calibrate final zip emission (e.g. helper factor1/32) and re-test; investigate banner blackness under final zip; compare before/after visuals; do not ship raw zip as-is",
+  "merged_integration_round57": {
+    "worktree": ".agents/worktrees/pbr11-merge",
+    "branch": "integration/pbr11-merge commit67c5e79 (merge of main b0ff8b7 + feat/redstone-pbr-1.1 64adcaf)",
+    "build": "isolated worker pbr11: Java BUILD SUCCESSFUL 217 tests pass; Rust build success DLL 3,880,960B sha51ffd7c42f8c5965; redstone-rt tests 241 passed/0 failed/15 ignored; redstone-shaders 48 passed/0 failed",
+    "mergedraw": {
+      "pack": "worktree dist/RedstonePBR-1.1.0.zip raw full-strength",
+      "tags": "mergedraw-20261223-atrium/foundry",
+      "result": "both jobs passed;10/10 captures OK,warnings[]; atlases s1322/n1322 decodeFail0 flags3",
+      "atrium": "clipping persists/worse hero luma126.5 p99254.0 all>=245 1.3707%, glass-vault110.4/254.0/1.3783%, ember138.9/254.4/2.3632%",
+      "foundry": "hero142.9 p99221.6 all>=245.1412%; be-pan luma122.6 dark<8 .536% and visually banners COLORED (not black) in this run"
+    },
+    "mergedcal": {
+      "pack": ".eval/packs/RedstonePBR-1.1.0-final-em1_32.zip calibrated final archive 8,200,643B sha7aeef1c9cf339de93568e063d61968594dddc2fa3cc0e76e973965196a377d48 factor1/32 specularPngs1322 nonSentinelAlphaChanged58118 alphaZeroPreserved493818 relocatedSidecars0",
+      "tags": "mergedcal-20261223-atrium/foundry",
+      "result": "both jobs passed;10/10 captures OK,warnings[]",
+      "atrium": "clipping fixed: hero luma123.2 p99234.1 all>=245 0.0% dark0.0%; glass-vault107.6/198.3/.0028%; ember137.0/234.4/.066%",
+      "foundry": "hero140.5 p99219.5 all>=245 0%; but be-pan luma121.7 dark<8 1.433% and visually banners BLACK again, warnings[] -> banner blackness still nondeterministic under merged/full-final pack despite colored raw run"
+    },
+    "conclusion": "Branch merges and builds/tests cleanly; calibration fixes final archive highlight clipping but banner blackness remains intermittent under final pack; shading changes not yet merged to main. Need stabilize banners before promotion/full29."
+  }
 }

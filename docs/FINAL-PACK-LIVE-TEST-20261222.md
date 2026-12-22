@@ -67,3 +67,50 @@ independently tested):
 3. Run full29 on merged shading + calibrated final pack; judge visible PBR benefit
    (porosity/SSS/AO/height metadata effects) and choose before/after images for the user.
 4. Only then promote as canonical; raw final zip must not ship as-is.
+
+## Round 57 — branch merged/built/tested in isolated integration worktree
+
+- Created worktree `.agents/worktrees/pbr11-merge`, branch `integration/pbr11-merge`,
+  merged `feat/redstone-pbr-1.1` onto main `b0ff8b7`: merge commit **`67c5e79`**, no conflicts.
+- Isolated worker `pbr11`: Java build **BUILD SUCCESSFUL**, **217 tests pass**; Rust build
+  success, merged DLL 3,880,960 B sha `51ffd7c42f8c5965…`; `redstone-rt` CPU tests **241
+  passed / 0 failed / 15 ignored**; `redstone-shaders` **48 passed / 0 failed**. Packaged
+  merged jar 3,040,248 B sha `2ed1313f6ba22903…`; deployed to factory for tests only.
+
+### Merged build + raw final zip (`mergedraw-20261223-*`)
+
+- Atrium5+Foundry5 passed, 10/10 captures OK warnings[], atlases1322/1322 decodeFail0.
+- Atrium clipping persists/worse: hero luma126.5 p99 254.0 all≥245 **1.3707%**; glass-vault
+  1.3783%; ember-apse 2.3632%.
+- Foundry hero luma142.9 p99 221.6 all≥245 .1412%. **be-pan banners visually COLORED**
+  in this run (dark<8 .536%). So branch shading does not fix raw emission clipping.
+
+### Merged build + calibrated final zip (`mergedcal-20261223-*`)
+
+- Calibration of the final archive itself: helper `--factor 0.03125` →
+  `.eval/packs/RedstonePBR-1.1.0-final-em1_32.zip` **8,200,643 B** sha
+  `7aeef1c9cf339de93568e063d61968594dddc2fa3cc0e76e973965196a377d48`; 1,322 specular PNGs
+  scaled, 58,118 non-sentinel alpha values changed, 493,818 zero alpha preserved, no further
+  relocation needed.
+- Atrium/Foundry both passed, 10/10 captures OK warnings[].
+  **Clipping fixed:** Atrium hero luma123.2 p99 234.1 all≥245 **0.0%**, dark0.0%;
+  glass-vault p99 198.3/.0028%; ember-apse p99 234.4/.066%. Foundry hero luma140.5 p99
+  219.5 all≥245 **0%**, dark .001%; coolant-pan/night-glow all≥245 0%.
+- **Banner regression still present under the final pack:** Foundry be-pan dark<8 **1.433%**
+  and visually **banners BLACK again**, warnings[] — even though the raw merged run just
+  before had them colored. Blackness is nondeterministic under the merged build/full final
+  pack; it is not fixed by emission calibration. This remains a release blocker.
+
+Evidence copied under `docs/evidence/redstone-pbr-1.1-final-zip-20261222/`
+(`mergedraw-*`, `mergedcal-*` JSONLs; colored raw be-pan; black calibrated be-pan; fixed
+calibrated Atrium hero). Merged branch is **not merged to main yet**; main stays
+`b0ff8b7`+docs, canonical runtime artifacts remain jar58698790/DLL02877688. Factory was
+restored from preserved known-good canonical artifacts after tests.
+
+### Next
+
+1. Diagnose/stabilize banner blackness under merged shading/full final pack (colored raw vs
+   black calibrated both warnings[]; likely state-dependent renderer, not pack calibration).
+2. Once banners stable, run full29 merged shading + calibrated final archive; compare
+   against clean5 control and no-pack/PR1.1 derivative; judge visible PBR benefit.
+3. Only then merge integration branch to main and promote a calibrated final pack vector.
