@@ -834,6 +834,32 @@ static PATH_TRACE_RR_BYPASS_LOGGED: AtomicBool = AtomicBool::new(false);
 /// shader reads).
 static PATH_TRACE_SIGNAL_MODE_LOGGED: AtomicBool = AtomicBool::new(false);
 
+/// Opt-out for per-encoder draw descriptor ownership (`DX12_DRAW_HEAP_SHARED=1`).
+///
+/// The default is per-encoder ownership: `create_command_encoder` leaves the new context's
+/// draw-heap slot empty, and its first descriptor push lazily creates a [`DrawHeap`] owned by
+/// that encoder alone. Only the literal value `"1"` restores the shared session ring; the
+/// variable is read once for the process lifetime.
+static DRAW_HEAP_SHARED: OnceLock<bool> = OnceLock::new();
+
+/// Strict `=1` parsing for `DX12_DRAW_HEAP_SHARED`. Anything else, including unset, keeps the
+/// default per-encoder draw heap ownership.
+fn draw_heap_shared_from_value(value: Option<&str>) -> bool {
+    value == Some("1")
+}
+
+/// Whether to restore the legacy shared session draw heap instead of the default per-encoder
+/// ownership (`DX12_DRAW_HEAP_SHARED=1`, read once).
+fn draw_heap_shared_opt_out() -> bool {
+    *DRAW_HEAP_SHARED.get_or_init(|| {
+        let value = std::env::var("DX12_DRAW_HEAP_SHARED").ok();
+        draw_heap_shared_from_value(value.as_deref())
+    })
+}
+
+/// One-shot evidence line describing which draw descriptor heap ownership mode is active.
+static DRAW_HEAP_OWNERSHIP_LOGGED: AtomicBool = AtomicBool::new(false);
+
 /// Capability line returned before a device exists (the oracle printed the same zeros from an
 /// empty `gCtx`, `native/src/dx12_device.cpp:1448-1460`).
 pub(crate) const ZERO_CAPABILITIES: &str =
@@ -1564,8 +1590,9 @@ pub(crate) struct Session {
     pub(crate) sampler_heap: SamplerHeap,
     /// The oracle's single process-wide draw descriptor ring (`gCtx.drawHeap`).
     ///
-    /// `CommandContext::begin` binds it when a context holds it, so `dx12SetPipeline` runs with
-    /// our shader-visible heap current (the oracle binds it at list begin, 2696-2697).
+    /// Since per-encoder ownership became the default, this ring is still allocated at session
+    /// creation but is bound only when `DX12_DRAW_HEAP_SHARED=1` opts back into the legacy shared
+    /// path. Otherwise each encoder lazily creates its own ring on its first descriptor push.
     pub(crate) draw_heap: Arc<DrawHeap>,
     /// Root signatures shared by every pipeline built from the same plan.
     pub(crate) roots: RootSignatureCache,
@@ -6200,11 +6227,28 @@ impl Bridge {
                     source,
                 }
             })?;
-        // The oracle creates one process-wide draw ring and binds it at every list begin
-        // (`dx12_device.cpp:1368`, `:2696-2697`); every encoder records into that ring, so the
-        // root descriptor tables `dx12PushDescriptors` (W6) writes and `dx12SetPipeline` binds
+        // Default: leave the context's draw heap unset. Its first descriptor push lazily creates
+        // a `DrawHeap` owned by this encoder alone, so another encoder's list begin can never
+        // rewind this encoder's descriptor bump pointer. `DX12_DRAW_HEAP_SHARED=1` (strict `=1`,
+        // read once) opts back into the legacy process-wide ring for A/B comparison. That path
+        // binds the shared ring at every list begin (`dx12_device.cpp:1368`, `:2696-2697`), so
+        // the root descriptor tables `dx12PushDescriptors` (W6) writes and `dx12SetPipeline` binds
         // belong to the same heap.
-        context.set_draw_heap(Arc::clone(&session.draw_heap));
+        let shared_opt_out = draw_heap_shared_opt_out();
+        if !DRAW_HEAP_OWNERSHIP_LOGGED.swap(true, Ordering::Relaxed) {
+            evidence(format!(
+                "[dx12-native] draw heap ownership: {}",
+                if shared_opt_out {
+                    "shared session ring (DX12_DRAW_HEAP_SHARED=1 opt-out)"
+                } else {
+                    "per encoder (default; each drawing encoder lazily creates and owns its own \
+                     DrawHeap)"
+                }
+            ));
+        }
+        if shared_opt_out {
+            context.set_draw_heap(Arc::clone(&session.draw_heap));
+        }
         let handle = encoders.insert(CommandEncoder {
             context,
             query_writes: Vec::new(),
@@ -16152,6 +16196,20 @@ mod tests {
             assert!(
                 path_trace_emission_copy_extent(sw, sh, sf, dw, dh, df).is_err(),
                 "emission copy must refuse {sw}x{sh} fmt={sf} -> {dw}x{dh} fmt={df}"
+            );
+        }
+    }
+
+    #[test]
+    fn draw_heap_shared_opt_out_accepts_only_literal_one() {
+        // Both parser outcomes: only `"1"` restores the shared session ring; everything else
+        // (including unset) leaves the default per-encoder ownership in place.
+        assert!(!draw_heap_shared_from_value(None));
+        assert!(draw_heap_shared_from_value(Some("1")));
+        for other in ["", "0", "true", "yes", "on", "01", " 1", "1 ", "2"] {
+            assert!(
+                !draw_heap_shared_from_value(Some(other)),
+                "{other:?} must leave default per-encoder draw heap ownership on"
             );
         }
     }
