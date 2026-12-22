@@ -104,3 +104,36 @@ All code workers use a worktree under `.agents/worktrees/<name>`, disjoint
 write scopes, and `scripts/worker-isolation.ps1` for Java/Gradle builds. Only
 the lead owns the client/GPU window. ABI pins and visual defaults remain
 owner gates.
+
+## 11. Round 97 status refresh (main `932d9c4`; docs/evidence tip, code tip `9430b33` delivery)
+
+This supersedes earlier pending-approval wording above for the internal baseline/pack decision. The asset pack is an internal test vector; no renderer defaults or ABI were changed by the delivery.
+
+### Delivered and validated on canonical main
+
+- **Validated calibrated pack** under `deliverables/RedstonePBR-1.1.0/` (main `9430b33`): zip 8,173,910 B sha256 `c1d16df8…`, 14,419 entries, 1,322 block specular + 1,322 normal sidecars, ordinary particle `sga_s.png` untouched, no environment textures. README + five matched before/after hero panels included.
+- Evidence on canonical main (DLL `02877688…`, jar/build from final main, corrected cloud pin): `pr110final` arm full 29 shots — **29/29 capture OK, warnings []**, banners coloured, pure sky; MAE mean **5.17** vs clean4, static heroes **0.69–1.19**, luma **109.75 → 110.00**, saturated .0082% unchanged, dark .3034 → .2847%. Loader confirms `labpbr_s=1322 labpbr_n=1322 decodeFail=0`.
+- Honest limits: differential numbers were against clean4, not yet recomputed against refreshed clean5 candidate; Vista was omitted from before/after panels because hero poses differed; pack is a conservative visual enhancement (normal relief + calibrated emission), not a relighting overhaul.
+
+### Current default reality (unchanged)
+
+- Default all-on path: path-trace preview guided modulation **OFF**; final carrier is the raster image plus additive primary emission. The validated pack's direct emission contribution is what visibly changes the default image; it does not turn on the experimental LabPBR shading path.
+- Canonical live verified after restore: PID17320 (owned48), jar58698790/DLL02877688, options resourcePacks[], configs all-on, world hashOK; live row capture.ok=true warnings[] masks1.0/1.0 fps44.2.
+
+### Open gaps and parked work (not release-ready)
+
+| Gap | Current evidence | Status |
+|---|---|---|
+| Intermittent pure-black banners under path-trace preview | Same config alternates coloured/black; proxies-off still black; exact emission0 gave 3 coloured runs, tiny1e-6 black; full readback showed alternating whole-black dumps but sampled emission finite; real region probe `5b562d7` built but not GPU-validated. Guided-safe run still visually black be-pan banners while dark<8 read0 due ambient lift. | **Open blocker**; branch-final archive/merged shading parked at `integration/pbr11-merge` (dca4b01,85e6753,7ef0391,4cfbb6e,0cabd19,5b562d7). Not promoted. |
+| Visible material shading off by default | Default guided-off preview returns carrier exactly plus emission; unsafe guided-on validated pack 10/10 warnings[] but clipped Atrium pan sat2.589% and cost fps; safe variant (worktree carrier-safe e0e88cb, `DX12_PT_GUIDED_MODULATION=1 DX12_PT_GUIDED_SAFE=1`) full29 29/29 warnings[], clipping fixed p99≤235.2 sat≤.078%, visible MAE~5–8 Atrium/6–33 Foundry, mixed fps (Foundry near zero avg, Atrium ~8–11%); BUT Foundry be-pan banners still black visually and Vista wing-waterfall hazy/lost terrain/dark pillar panels. | **Paused opt-in experiment**; not merged/defaulted. |
+| Geometry completeness | Default remains proxy cubes for dynamic entities/particles/held items; rigid-mesh branch remains opt-in/experimental and ABI-sensitive. | Parked/deferred. |
+| NRC/perf and full-primary | NRC-off long warm-up evidence incomplete; full-primary shows blocky black holes. | Parked. |
+| Baseline refresh | Clean5 candidate exists (29/29 OK warnings[], gate PASS); direct pr110final-vs-clean5 full29 differential still to recompute; Vista pair mismatch noted. | Candidate prepared, not promoted. |
+
+### Recommended next order if work continues
+
+1. Resolve the timing-sensitive banner defect with a true single-shot region probe on a reproduced black frame, or isolate it as a known limitation of the experimental branch-final archive; do not chase it in the delivered stable pack vector.
+2. Only if visible material shading is worth the cost: diagnose Vista haze/dark panels and black-banner behaviour on the safe-guided candidate, then repeat alternating full29 A/B for look/fps/banner stability.
+3. Recompute delivered-pack differential against clean5 and refresh baseline/gates when a fresh GPU window is available.
+
+No RTX Remix parity claim is made; these gaps are real and remain open.
