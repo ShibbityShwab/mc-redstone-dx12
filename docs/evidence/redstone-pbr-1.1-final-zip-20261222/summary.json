@@ -66,5 +66,10 @@
     "config": "merged build+DLL51ffd7c4 jar2ed1313f + calibrated final zip; rt_shadows=1, rt_path_trace=0, rt_nrc=0, rt_denoise=0, rt_hand_denoise=0, amd_fg=0, rtx_lights=0, rtx_sky=0, rtx_reflections=0, rt_lighting=0; fresh Foundry5 hybridclean",
     "result": "5/5 captures OK warnings[]; hero136.9 p99?, be-pan luma112.7 dark<8 11.21%; all five banners visibly COLORED, but profile produces severe black RT shadow blobs/black roof areas and visible vanilla HUD hotbar (FG off capture route) -> diagnostic only, not shippable quality.",
     "interpretation": "With rt_shadows=1 driver active but rt_path_trace=0/legacy hybrid, banners are colored; therefore black banners require the path-trace preview route specifically, not generic RT driver/scene active or rt_shadows alone. Late-refresh negative plus this run narrows defect to path-trace preview/carrier handling."
+  },
+  "round72_guided_modulation_on": {
+    "config": "merged build+calibrated final zip, env DX12_PT_GUIDED_MODULATION=1 (raw path signals, RR bypassed confirm log), fresh Foundry5 guidedon",
+    "result": "5/5 captures OK warnings[], hero139.0 p99219.5 all>=245 0 dark0; be-pan luma124.4 p99220.2 dark<8 0.0% but visually banners BLACK (ambient fill lifts pure zero above dark<8 threshold; dark metric not reliable for banner check). Lamp flyover shows pink flame/smoke ghost artifacts near top. No fix; guided-on still black banners and artifacts.",
+    "reverted": "env only, no code change; canonical restored."
   }
 }

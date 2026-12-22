@@ -1600,6 +1600,25 @@ exit; the file has been re-aligned after this launch.
 - Docs only; main unchanged, canonical runtime/live PID27420 remain, merged branch isolated,
   banner blocker open.
 
+## Round 72 addendum — guided modulation ON still dark banners + pink ghost artifacts (negative)
+
+- Merged build+calibrated final zip, env DX12_PT_GUIDED_MODULATION=1, fresh Foundry5
+  `guidedon`: log confirms guided modulation opt-in path signals raw RR bypassed. 5/5 captures
+  OK warnings[]; hero139.0 p99219.5 all>=245 0 dark<8 0; be-pan luma124.4 p99220.2 dark<8
+  **0.0%** yet be-pan image visibly shows banners **BLACK**; ambient fill lifts near-zero
+  cloth above dark<8 threshold so metric no longer reliable for banners under guided mode.
+  Lamp flyover shows pink flame/smoke ghost artifacts near top. Negative: guided-on doesn't
+  fix dark banners and adds ghosting. Env only, no code/default change. Evidence guidedon
+  JSONL+be-pan PNG, summary key round72_guided_modulation_on; FINAL-PACK updated.
+- **Round-72 live hand-back:** canonical jar58698790/DLL02877688 restored from preserved copy;
+  calibrated pack removed/options restored & config aligned prelaunch; world reset hash OK,
+  resourcePacks[], clouds true/128 no cloudStatus; launch effective rt_shadows=1. Tracked live
+  client **PID 14328** (owned48) live-forest all-on: launch row **48.7 fps**, masks
+  raw/resolved **0.9020/0.8980** (below 1.0 this launch; noted, capture yes), steady FG
+  t≈31.5 s: rendered1127/presented1981, uplift **1.76×**, prepareOk1127/1127, guard
+  released, HUD failures0; vanilla startup atlas1332 flags0. Main docs/evidence only; merged
+  branch isolated67c5e79, blocker open.
+
 ## Round 67 addendum — late carrier-refresh experiment negative (1 coloured / 2 black), reverted
 
 - Uncommitted integration-worktree experiment: repeat dx12CopyTextureToTexture(color→colorCopy)

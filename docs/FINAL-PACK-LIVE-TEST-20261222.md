@@ -401,3 +401,18 @@ produces the visibility used when `rt_shadows=1`:
   the shipped look. This is a real parity gap: even after banner stability, visible material
   improvement needs a validated guided-modulation/full-primary route, not just more material
   decoding. No default/flag changed.
+
+## Round 72 — opt-in guided modulation ON: banners still dark, plus ghost artifacts (negative)
+
+- Tested `DX12_PT_GUIDED_MODULATION=1` with merged build + calibrated final zip on
+  fresh-reset Foundry5 (`guidedon`). Log confirms the opt-in ran:
+  `guided modulation opt-in: path signals=raw (path-trace RR bypassed; ...)`.
+- 5/5 captures OK, warnings[]. Hero luma139.0 p99 219.5 all≥245 0%, `dark<8` 0.0%;
+  be-pan luma124.4 p99 220.2 `dark<8` **0.0%** — **but the be-pan image still shows banners
+  BLACK**. The guided ambient fill lifts near-zero cloth above the dark<8 threshold, so
+  `dark<8` is no longer a reliable banner indicator under guided modulation; visual
+  inspection is required. Lamp flyover also shows pink flame/smoke ghost artifacts near the
+  top of the frame.
+- Negative result: guided-on does not fix the dark banners and adds ghosting; env reverted,
+  no code/default changed. Evidence `guidedon-foundry.jsonl`,
+  `guidedon-foundry-bepan-dark.png`, summary key `round72_guided_modulation_on`.
