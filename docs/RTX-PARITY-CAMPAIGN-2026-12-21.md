@@ -1677,6 +1677,21 @@ exit; the file has been re-aligned after this launch.
   unconfirmed. Main docs only; canonical runtime/live PID13404 from round69 remain; merged
   branch isolated67c5e79; banner blocker open.
 
+## Round 71 addendum — existing texture-dump instrumentation found; guided-off preview leaves material shading out of final carrier
+
+- Existing native diagnostic `Dx12Native.dx12DumpTextureToFile(texHandle,tag)` writes full
+  texture to `dx12_dump_<tag>.bmp` (work dir) + ASCII thumbnail; `dx12ReadbackTexturePixels`
+  gives 3x3 samples. Can env-gate dump of colorCopy after line1038 and/or live color before
+  preview writeback on black runs without new native exports. Not instrumented yet.
+- **Parity caveat:** default guided preview has GUIDED_MODULATION OFF (default/comment
+  lines124–125; modulated path earlier judged to ghost). COMPOSITE_PS then outColor=sceneLinear
+  (raster carrier) and lerp(carrier,carrier,coverage) is no-op; only additive primary
+  emission changes final colour. So merged branch LabPBR shading (porosity roughness, SSS
+  wrap, height AO) feeds path-trace signals not visibly applied to default guided-off final
+  carrier; only emission alters shipped look. Even with banners fixed, visible material gain
+  needs validated guided-modulation/full-primary route, not just more decoding. No default
+  changed. Docs only; live PID13404 canonical unchanged; merged branch isolated, blockers open.
+
 ## Round 66 addendum — Stage-C history ruled out; black is upstream in colorCopy carrier
 
 - Code read `Dx12PathTracePass.COMPOSITE_HISTORY_PS` lines505–517/1926–1962: history is

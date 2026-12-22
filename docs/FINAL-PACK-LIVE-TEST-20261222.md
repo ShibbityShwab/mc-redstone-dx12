@@ -379,3 +379,25 @@ produces the visibility used when `rt_shadows=1`:
   line1038 on a black run should show whether it is already black before the preview. This
   needs a debug readback/separate-target instrumentation — no code changed or merged this
   round. Hypothesis is not yet confirmed.
+
+## Round 71 — carrier instrumentation is available; also a parity caveat on what the merged shading visibly changes
+
+- Found existing native diagnostics usable for the next experiment:
+  `Dx12Native.dx12DumpTextureToFile(long texHandle, String tag)` writes the full texture as
+  `dx12_dump_<tag>.bmp` in the working directory plus an ASCII thumbnail, and
+  `dx12ReadbackTexturePixels(texHandle)` returns a 3×3 sample. These can dump `colorCopy`
+  immediately after line1038 (and/or the live `color` target before preview writeback) on a
+  black-banner run without adding a new native export. Plan: env-gated (`DX12_DUMP_CARRIER…`)
+  dumps every N frames into the factory workspace, compare banner regions on black vs
+  coloured runs, then remove the diagnostic. Not yet instrumented.
+- **Parity caveat for the merged branch:** in the default guided preview,
+  `GUIDED_MODULATION` is OFF (comment/default line124–125; the experimental modulated path
+  was previously judged to give lagging ghost masks). With modulation off, `COMPOSITE_PS`
+  sets `outColor = sceneLinear` (the raster carrier) and `lerp(carrier,carrier,coverage)`
+  is a no-op; the only path-trace contribution to final colour is additive primary emission
+  (`PT_EMISSION_AVAILABLE`). That means the merged branch's LabPBR shading changes
+  (roughness porosity, SSS wrap, height-weighted AO) feed path-trace signals that are **not
+  visibly applied to the default guided-off final carrier** — only the emission term alters
+  the shipped look. This is a real parity gap: even after banner stability, visible material
+  improvement needs a validated guided-modulation/full-primary route, not just more material
+  decoding. No default/flag changed.
