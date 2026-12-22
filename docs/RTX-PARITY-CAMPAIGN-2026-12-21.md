@@ -1555,3 +1555,29 @@ exit; the file has been re-aligned after this launch.
   trace on; then inspect/fix native preview composite uncovered fallback for banner pixels.
 - Docs only; main unchanged; live PID23360 canonical remains; merged branch isolated,
   banner release blocker open.
+
+## Round 64 addendum — NRC path bridge off gave two consecutive colored banner runs, causation unproven
+
+- Merged build51ffd7c4/jar2ed1313f + calibrated final zip, env `DX12_NRC_PATH_BRIDGE=0`,
+  fresh-reset Foundry5 twice (`nrcbridgeoff`, `nrcbridgeoff2`): log confirms `rt_nrc
+  effective=off on path-traced frames: NRC inactive or disabled by DX12_NRC_PATH_BRIDGE=0
+  (hybrid NRC is unaffected)`. Both runs 5/5 captures OK/warnings[]; hero140.5/140.4,
+  be-pan luma122.2/122.1 dark<8 **.535%/.531%**, banners visually **COLORED** both times.
+  Bridge-enabled identical runs earlier alternated colored/black.
+- **Code caveat:** `nrc_gi.hlsl` bridge delta is bounded to ±4% of the pixel's own
+  display-linear value and zero on black, so the NRC correction cannot itself turn colored
+  cloth pure zero. Disabling the bridge may only change workload/timing/state triggering the
+  flip. Suggestive, not proof; do not ship env workaround. Need more bridge-off repeats and
+  bridge-on controls before attributing cause.
+- Evidence copied under `docs/evidence/redstone-pbr-1.1-final-zip-20261222/`
+  (`nrcbridgeoff*` JSONLs, colored be-pan PNG, summary key `round64_nrc_bridge_off`);
+  FINAL-PACK doc updated. Main docs only; merged branch still isolated, blocker open.
+- **Round-64 live hand-back (after correcting a restore-order slip):** first relaunch read
+  leftover rt_shadows=0 from previous diagnostic because config alignment ran after launch
+  and options inherited job pins; stopped it, restored options backup + config rt_shadows=1
+  **before** relaunch. Final verified effective row rt_shadows=1, resourcePacks[], options
+  renderClouds true/cloudRange128/no cloudStatus, canonical jar58698790/DLL02877688,
+  world hash OK. Tracked live client **PID 27420** (owned48) in-world live-forest all-on:
+  launch row **53.7 fps**, masks **1.0000/1.0000**, capture yes; steady FG t≈31.6 s:
+  rendered1157/presented2035, uplift **1.76×**, prepareOk1157/1157, guard released, HUD
+  failures0; vanilla startup atlas sprites1332 flags0.

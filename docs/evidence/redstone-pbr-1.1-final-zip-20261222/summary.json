@@ -49,5 +49,11 @@
     "config": "merged build51ffd7c4/jar2ed1313f + calibrated final zip, rt_shadows=0 while rt_path_trace=1/others all-on; fresh reset Foundry5 diag-noshadows2",
     "result": "5/5 captures OK; every row diagnostic warnings [settle timeout TLAS never stopped growing, no mask texture available for sampling (rt_shadows off?)] as expected for shadows-off; hero140.4, be-pan luma121.4 dark<8 .509%, all five banners visibly COLORED. No black-banner instance under shadows off.",
     "interpretation": "Banner blackening is tied to the RT-shadows-on pass (black runs occur only with rt_shadows=1; shadows-off colors them but emits expected diagnostic warnings). All path-trace proxies disabled did not prevent black under rt_shadows=1, so it is not proxy boxes; likely RT sun shadow visibility/mask handling on banner cloth (possibly self/entity-shadow or mask misclassification). shadows-off is diagnostic only, not a shippable fix."
+  },
+  "round64_nrc_bridge_off": {
+    "config": "merged build51ffd7c4/jar2ed1313f + calibrated final zip, env DX12_NRC_PATH_BRIDGE=0, path_trace1/shadows1/others all-on; fresh reset Foundry5 twice tags nrcbridgeoff,nrcbridgeoff2",
+    "result": "both runs 5/5 captures OK,warnings[]; hero140.5/140.4, be-pan luma122.2/122.1 dark<8 .535%/.531%, banners visually COLORED both times. Log rt_nrc effective=off on path-traced frames: NRC inactive or disabled by DX12_NRC_PATH_BRIDGE=0 (hybrid NRC unaffected).",
+    "caveat": "Code check nrc_gi.hlsl bridge delta = displayLin * clamp(relErr*response, +/-PATH_BRIDGE_MAX_REL) * agree * gain*mask*ramp; bounded +/-4% of the pixel value and zero on black, so the NRC path correction cannot directly turn a colored banner pure black. Disabling the bridge may only shift timing/state or NRC-related frame workload; two colored runs with bridge off vs alternation with bridge on is suggestive but not proof of causation.",
+    "next": "repeat bridge-off more times (and bridge-on control) before treating as fix; if bridge-off reliably colors banners, investigate timing/state coupling rather than direct NRC delta. Do not ship env workaround as fix."
   }
 }

@@ -239,3 +239,26 @@ produces the visibility used when `rt_shadows=1`:
   be-pan; if banners are reliably colored without path trace, inspect native preview
   composite/uncovered fallback on banner/block-entity pixels and fix coverage classification
   or restore a correct raster-carrier fallback. No code changed yet.
+
+## Round 64 — two consecutive coloured runs with NRC path bridge disabled; causation not yet proven
+
+- With merged build + calibrated final pack, exported `DX12_NRC_PATH_BRIDGE=0` and ran
+  fresh-reset Foundry5 twice (`nrcbridgeoff`, `nrcbridgeoff2`). Log confirms
+  `rt_nrc effective=off on path-traced frames: NRC inactive or disabled by
+  DX12_NRC_PATH_BRIDGE=0 (hybrid NRC is unaffected)`.
+- Both runs: 5/5 captures OK/warnings[]; hero140.5/140.4, be-pan luma122.2/122.1
+  dark<8 **.535%/.531%**, and the image shows **all banners COLORED**. Earlier identical
+  runs with the bridge enabled alternated colored/black.
+- **Caveat from code:** `nrc_gi.hlsl` bridge delta is
+  `displayLin * clamp(relErr*PATH_BRIDGE_RESPONSE, ±PATH_BRIDGE_MAX_REL) * agree *
+  gain*mask*ramp`, hard-bounded to **±4% of the pixel's own display-linear value** and
+  zero on black. The correction cannot directly turn a coloured banner pure zero. Disabling
+  the bridge may only shift NRC workload/frame timing/state that triggers the black flip.
+  Two colored runs are suggestive, not proof of a fix; need more bridge-off repeats and
+  bridge-on controls, and no env workaround should be shipped as a fix.
+- Evidence: `nrcbridgeoff-foundry.jsonl`, `nrcbridgeoff2-foundry.jsonl`,
+  `nrcbridgeoff2-foundry-bepan-colored.png`, summary key `round64_nrc_bridge_off`.
+- Round-64 live restore needed a second relaunch: first relaunch inherited `rt_shadows=0`
+  from the previous diagnostic config (effective row showed0) and pinned options from the
+  job; corrected by restoring options + config rt_shadows=1 **before** launch. Final live
+  row verified effective `rt_shadows=1`, options true/128 no cloudStatus.
