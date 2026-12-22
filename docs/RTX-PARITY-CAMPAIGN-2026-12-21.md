@@ -1520,3 +1520,19 @@ exit; the file has been re-aligned after this launch.
   Hypothesis only, not claimed fixed.
 - Docs updated (`FINAL-PACK-LIVE-TEST-20261222.md`); main unchanged; canonical runtime/PID
   23360 from round60 remain running, merged branch isolated, banner blocker open.
+
+## Round 62 addendum — mask hypothesis narrowed; legacy mask skipped when path tracer owns lighting
+
+- Follow-up code read: `Dx12RtShadowDriver` line965 `pathTraceOn=getRtPathTrace()==1`;
+  lines1027–1036 state legacy sun-cone mask is dispatched only when `!pathTraceOn` and not
+  at all when the DXR path tracer owns lighting. Thus the round61 mask-depth hypothesis
+  cannot alone explain black banners in our `rt_path_trace=1` runs unless another guide/
+  mask path is involved. No code changed on that hypothesis.
+- `rt_shadows=1` opens `Dx12RtScene.enabled` (chunk geometry uploads/TLAS); `rt_shadows=0`
+  disables the RT shadow scene more broadly, so round60's colour difference could come from
+  RT scene/BLAS capture, guide/denoiser input, or another `rt_shadows=1` consumer—not
+  necessarily the legacy mask shader. Next: trace every `rt_shadows`/`Dx12RtScene.enabled`
+  consumer touching banners/block-entity pixels or path-trace guides; seek a diagnostic
+  with shadows on but RT scene upload stubbed. Hypothesis not confirmed.
+- Docs only; main unchanged, canonical runtime/live PID23360 remain, merged branch isolated,
+  banner release blocker open.

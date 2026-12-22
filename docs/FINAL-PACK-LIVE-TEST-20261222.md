@@ -195,3 +195,23 @@ produces the visibility used when `rt_shadows=1`:
   depth. This is a hypothesis; no change has been made or claimed as fixed.
 - Main unchanged; canonical runtime/live client remain on jar58698790/DLL02877688; merged
   branch remains isolated until banners are stable.
+
+## Round 62 — shadow-mask hypothesis needs narrowing: mask is skipped when path tracer owns lighting
+
+- Follow-up code read of `Dx12RtShadowDriver`: line965 sets `pathTraceOn =
+  getRtPathTrace()==1`; lines1027–1036 explicitly say the legacy sun-cone visibility mask
+  is dispatched **only when `!pathTraceOn`** ("When the opt-in DXR path tracer owns lighting
+  it is not dispatched at all"). Therefore the round61 mask-depth hypothesis cannot by
+  itself explain black banners in our `rt_path_trace=1` runs, unless a different mask/guide
+  path is involved. No code has been changed on that hypothesis.
+- Also from the header: `rt_shadows=1` opens `Dx12RtScene.enabled`, letting mixins upload
+  chunk geometry/TLAS; `rt_shadows=0` (round60) disables the RT shadow scene path more
+  broadly, not only a final shadow multiply. So the colour difference could be caused by RT
+  scene/BLAS capture, guide/denoiser input, or another consumer gated by `rt_shadows=1`,
+  rather than the legacy mask shader.
+- Refined next step: trace every consumer of `rt_shadows`/`Dx12RtScene.enabled` that touches
+  block-entity/banner pixels or the path-trace guides (composite, NRC/RR guides, raster
+  entity shading), and compare the same Foundry view with `rt_shadows=1` but RT scene
+  geometry upload disabled/stubbed if such a diagnostic exists. Do not treat the shadow
+  mask as confirmed cause.
+- Main/canonical runtime unchanged; merged branch still isolated; banner blocker open.
