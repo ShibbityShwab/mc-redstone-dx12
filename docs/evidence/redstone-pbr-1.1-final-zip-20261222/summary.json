@@ -76,5 +76,10 @@
     "change": "uncommitted env-gated instrumentation in integration worktree: after color->colorCopy, if DX12_DUMP_CARRIER_EVERY divides frameIndex dump color(live) and colorCopy via Dx12Native.dx12DumpTextureToFile; built jar175c73e178d867b5",
     "run": "merged build+calibrated final zip Foundry5 carrierdump: 5/5 captures OK warnings[], hero140.5, be-pan luma122.5 dark<8.54% colored",
     "result": "no dx12_dump_carrier_*.bmp anywhere in workspace/user profile; native exports/w3.rs lines96-107 dx12DumpTextureToFile is an INTENTIONAL STUB returning Ok without writing; dx12ReadbackTexturePixels also stub (lines122-129). Round71 assumption that dump API was usable was wrong. Instrumentation reverted worktree clean67c5e79; no fix."
+  },
+  "round75_primary_emission_scale_zero": {
+    "config": "merged build+calibrated final zip, env DX12_PT_PRIMARY_EMISSION_SCALE=0, fresh Foundry5 three times noemit/noemit2/noemit3",
+    "result": "all three runs 5/5 captures OK warnings[]; hero140.2/140.2/140.3, be-pan luma122.3/122.4/122.6 dark<8 .540%/.542%/.541%, banners visually COLORED (noemit2 PNG archived); 3/3 colored unlike default emission-on alternating.",
+    "interpretation": "Disabling additive primary-emission term is associated with three consecutive colored runs. Cannot yet distinguish direct fault in emission addition/primaryEmission data on banner pixels (e.g. NaN/uninitialized producing black after tonemap) from workload/timing change avoiding a race. Setting scale0 also removes the only visible default guided-off PBR contribution (additive emission), so not a shippable fix; must not ship env workaround. Next inspect PrimaryEmission NaN/alpha handling or repeat with nonzero scales, and fix root cause."
   }
 }

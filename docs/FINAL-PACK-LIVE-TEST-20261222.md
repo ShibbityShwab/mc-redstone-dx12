@@ -434,3 +434,11 @@ produces the visibility used when `rt_shadows=1`:
   readback/dump export implemented (or another working readback path).
 - Experiment reverted; integration worktree clean at `67c5e79`, not merged. Evidence:
   `carrierdump-foundry.jsonl` (colored run), summary key `round73_carrier_dump_attempt`.
+
+## Round 75 — additive primary emission disabled gave three consecutive coloured runs (new lead; not shippable)
+
+- Tested merged build + calibrated final zip on fresh-reset Foundry5 with `DX12_PT_PRIMARY_EMISSION_SCALE=0` (path preview additive primary-emission term disabled), three times (`noemit`, `noemit2`, `noemit3`).
+- All three: 5/5 captures OK/warnings[]; hero luma140.2/140.2/140.3; be-pan luma122.3/122.4/122.6, dark<8 **.540%/.542%/.541%**, banners visibly **COLOURED** each run (noemit2 PNG archived). This is the first config giving 3/3 coloured fresh-reset runs since the banner work began; default emission-on alternated coloured/black.
+- Interpretation still cautious: could be a direct fault in the additive emission path on banner pixels (e.g. NaN/uninitialized PrimaryEmission data turning output black after tonemap), or the reduced workload/Timing avoids a race. Three coloured runs are encouraging but not a root-cause proof. Setting the scale to0 also removes the only visible default guided-off contribution from the path tracer (additive emission), so **it is not a shippable fix and no env workaround is being shipped**. Next: inspect PrimaryEmission NaN/alpha handling/tonemap for uncovered vs covered banner pixels, and repeat with small nonzero emission scales to see whether black returns as a function of emission work.
+- Evidence: noemit/noemit2/noemit3-foundry.jsonl, noemit2-founded-bepan-colored.png (see folder for exact name), summary key round75_primary_emission_scale_zero.
+- Round-75 live hand-back: canonical restored from preserved copy, pack removed, options restored/config aligned prelaunch, world reset hashOK. PID11996 owned48 launch52.0fps masks1.0/1.0 capture yes FG1286/2295 uplift1.78 prepareOk1286/1286 guard released HUD failures0 canonical jar/DLL world hashOK.
