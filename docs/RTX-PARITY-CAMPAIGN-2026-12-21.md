@@ -1536,3 +1536,22 @@ exit; the file has been re-aligned after this launch.
   with shadows on but RT scene upload stubbed. Hypothesis not confirmed.
 - Docs only; main unchanged, canonical runtime/live PID23360 remain, merged branch isolated,
   banner release blocker open.
+
+## Round 63 addendum — refined suspect: path-trace preview coverage / raster-carrier fallback on banners
+
+- `Dx12RtShadowDriver` lines1130–1186: with `rt_path_trace=1`, the DXR path tracer owns the
+  complete lighting route and its preview composite writes final world colour (hybrid
+  composite skipped). `rt_shadows=0` disables the driver/RT scene entirely (line2172 plain
+  rendering), so round60's colored result was plain raster, not just shadows-off.
+- After the block-entity proxy opt-in fix the path tracer has no banner geometry in its
+  proxy TLAS; banners must come from the raster-carrier fallback / uncovered-pixel handling
+  in the path preview composite. A nondeterministic coverage/guide-state flip (treating
+  banner pixels as path-covered with black radiance instead of falling back to raster)
+  would produce pure-zero banner cloth while terrain is normal. Hypothesis, not confirmed.
+- This fits more evidence than the legacy mask idea: mask skipped with pathTraceOn; all
+  proxies disabled didn't help since banner geometry absent either way; pack calibration
+  only shifts timing; rt_shadows0 bypasses path preview. Next: clean hybrid/plain
+  (`rt_path_trace=0` with NRC/path-dependent flags off) repeated Foundry be-pan vs path
+  trace on; then inspect/fix native preview composite uncovered fallback for banner pixels.
+- Docs only; main unchanged; live PID23360 canonical remains; merged branch isolated,
+  banner release blocker open.

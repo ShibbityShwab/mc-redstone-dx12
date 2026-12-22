@@ -215,3 +215,27 @@ produces the visibility used when `rt_shadows=1`:
   geometry upload disabled/stubbed if such a diagnostic exists. Do not treat the shadow
   mask as confirmed cause.
 - Main/canonical runtime unchanged; merged branch still isolated; banner blocker open.
+
+## Round 63 — refined hypothesis: path-trace preview coverage / raster fallback on banner pixels
+
+- Reading `Dx12RtShadowDriver` lines1130–1186: with `rt_path_trace=1`, the DXR path tracer
+  owns the complete lighting route and its **preview composite writes the final world
+  colour**; the hybrid legacy composite is skipped. `rt_shadows=1` is what enables the
+  driver/RT scene at all; `rt_shadows=0` disables the driver (line2172 "disabled
+  (rt_shadows=0) — RT scene released, plain rendering"), so the round60 colored result was
+  effectively plain raster rendering, not merely "shadows off".
+- After the block-entity proxy opt-in fix, the path tracer has **no banner geometry** in its
+  proxy TLAS. Banner pixels must come from the raster carrier fallback / uncovered-pixel
+  handling in the path preview composite. A nondeterministic coverage or guide-state flip at
+  those pixels (e.g. treating banner pixels as path-covered with black radiance instead of
+  falling back to the raster carrier) would produce the observed pure-zero banner cloth
+  while neighbouring terrain renders normally. This is a hypothesis; not confirmed.
+- It explains more of the evidence than the legacy mask idea: legacy mask is skipped when
+  pathTraceOn; disabling all proxies didn't help because banner geometry is absent either
+  way; raw/calibrated pack changes only timing of the preview state; `rt_shadows=0` bypasses
+  the path-preview composite entirely.
+- Next test without the invalid all-on mix: clean hybrid/plain profile
+  (`rt_path_trace=0`, NRC/path-dependent flags off) versus path trace on, repeated Foundry
+  be-pan; if banners are reliably colored without path trace, inspect native preview
+  composite/uncovered fallback on banner/block-entity pixels and fix coverage classification
+  or restore a correct raster-carrier fallback. No code changed yet.
