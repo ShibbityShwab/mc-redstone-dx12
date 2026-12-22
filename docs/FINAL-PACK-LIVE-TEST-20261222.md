@@ -416,3 +416,21 @@ produces the visibility used when `rt_shadows=1`:
 - Negative result: guided-on does not fix the dark banners and adds ghosting; env reverted,
   no code/default changed. Evidence `guidedon-foundry.jsonl`,
   `guidedon-foundry-bepan-dark.png`, summary key `round72_guided_modulation_on`.
+
+## Round 73 — dump/readback APIs turned out to be intentional native stubs; no carrier evidence obtained
+
+- Round71 identified `dx12DumpTextureToFile` / `dx12ReadbackTexturePixels` as usable
+  instrumentation; that was wrong. Implemented the env-gated dump attempt in the
+  integration worktree (after `color→colorCopy`, if `DX12_DUMP_CARRIER_EVERY` divides
+  `frameIndex`, call `dx12DumpTextureToFile` on live `color` and `colorCopy`). Java worker
+  pbr11 build succeeded, experimental jar `175c73e178d867b5…`.
+- Ran merged build + calibrated final zip on fresh Foundry5 (`carrierdump`): 5/5 captures OK,
+  warnings[], hero140.5, be-pan luma122.5 dark<8 .54% (banners coloured this run). **No
+  `dx12_dump_carrier_*.bmp` files were produced anywhere in the workspace/user profile.**
+- Root cause: `renderer/crates/native/src/exports/w3.rs` lines96–107 —
+  `dx12DumpTextureToFile` is an **INTENTIONAL STUB** returning `Ok(())` without writing
+  anything; `dx12ReadbackTexturePixels` lines122–129 is also a stub. So the round71
+  instrumentation plan is invalid as-is. A real diagnostic needs a native texture
+  readback/dump export implemented (or another working readback path).
+- Experiment reverted; integration worktree clean at `67c5e79`, not merged. Evidence:
+  `carrierdump-foundry.jsonl` (colored run), summary key `round73_carrier_dump_attempt`.

@@ -71,5 +71,10 @@
     "config": "merged build+calibrated final zip, env DX12_PT_GUIDED_MODULATION=1 (raw path signals, RR bypassed confirm log), fresh Foundry5 guidedon",
     "result": "5/5 captures OK warnings[], hero139.0 p99219.5 all>=245 0 dark0; be-pan luma124.4 p99220.2 dark<8 0.0% but visually banners BLACK (ambient fill lifts pure zero above dark<8 threshold; dark metric not reliable for banner check). Lamp flyover shows pink flame/smoke ghost artifacts near top. No fix; guided-on still black banners and artifacts.",
     "reverted": "env only, no code change; canonical restored."
+  },
+  "round73_carrier_dump_attempt": {
+    "change": "uncommitted env-gated instrumentation in integration worktree: after color->colorCopy, if DX12_DUMP_CARRIER_EVERY divides frameIndex dump color(live) and colorCopy via Dx12Native.dx12DumpTextureToFile; built jar175c73e178d867b5",
+    "run": "merged build+calibrated final zip Foundry5 carrierdump: 5/5 captures OK warnings[], hero140.5, be-pan luma122.5 dark<8.54% colored",
+    "result": "no dx12_dump_carrier_*.bmp anywhere in workspace/user profile; native exports/w3.rs lines96-107 dx12DumpTextureToFile is an INTENTIONAL STUB returning Ok without writing; dx12ReadbackTexturePixels also stub (lines122-129). Round71 assumption that dump API was usable was wrong. Instrumentation reverted worktree clean67c5e79; no fix."
   }
 }

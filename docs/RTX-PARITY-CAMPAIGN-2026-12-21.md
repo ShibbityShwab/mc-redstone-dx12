@@ -1725,3 +1725,9 @@ exit; the file has been re-aligned after this launch.
   target, and whether banner/block-entity draws are committed at copy time.
 - Docs only; main unchanged, canonical runtime/live PID27420 remain, merged branch isolated,
   banner blocker open.
+
+## Round 73 addendum — texture dump/readback APIs are intentional native stubs; instrumentation attempt produced no files
+
+- Added uncommitted env-gated (DX12_DUMP_CARRIER_EVERY) dumps after color->colorCopy in integration worktree calling Dx12Native.dx12DumpTextureToFile on live color and colorCopy; worker pbr11 Java BUILD SUCCESSFUL experimental jar175c73e178d867b5. Merged build+calibrated final zip fresh Foundry5 carrierdump: 5/5 captures OK warnings[], hero140.5, be-pan luma122.5 dark<8.54% colored this run.
+- No dx12_dump_carrier_*.bmp appeared anywhere in workspace/user profile. Native renderer/crates/native/src/exports/w3.rs lines96-107: dx12DumpTextureToFile is an INTENTIONAL STUB returning Ok without writing; dx12ReadbackTexturePixels lines122-129 is also a stub. Round71 assumption that these APIs were usable was wrong. Instrumentation reverted; worktree clean67c5e79. A real diagnostic needs implementing a native texture readback/dump export or another readback path.
+- **Round-73 live hand-back:** canonical jar58698790/DLL02877688 restored from preserved copy; calibrated pack removed/options restored & config aligned prelaunch; world reset hash OK, resourcePacks[], clouds true/128 no cloudStatus; launch effective rt_shadows=1. Tracked live client **PID 4676** (owned48) live-forest all-on: launch row **62.2 fps**, masks raw/resolved **0.9990/0.9910**, capture yes; steady FG t≈31.5 s: rendered1206/presented2123, uplift **1.76x**, prepareOk1206/1206, guard released, HUD failures0; vanilla startup atlas1332 flags0. Main docs/evidence only; merged branch isolated, blockers open.
