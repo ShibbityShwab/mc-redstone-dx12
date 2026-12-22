@@ -1599,3 +1599,18 @@ exit; the file has been re-aligned after this launch.
   ordering relative to block-entity/entity submission. Unconfirmed, no code change.
 - Docs only; main unchanged, canonical runtime/live PID27420 remain, merged branch isolated,
   banner blocker open.
+
+## Round 66 addendum — Stage-C history ruled out; black is upstream in colorCopy carrier
+
+- Code read `Dx12PathTracePass.COMPOSITE_HISTORY_PS` lines505–517/1926–1962: history is
+  clamped to [current*0.75−0.02, current*1.25+0.02] and blended0.65 when pose/size/frame
+  continuous; with black history and coloured current result ≈0.8375*current−0.013, at most
+  ~16% darkening, never zero; discontinuous poses bypass history. So Stage-C history cannot
+  produce pure-zero banners.
+- Preview guided-mod-off uses current=sceneLinear carrier exactly; therefore black cloth
+  must already exist in raster carrier colorCopy (or the copy into the path pass) on black
+  runs. Problem is upstream of preview composite/history; focus line1038
+  dx12CopyTextureToTexture(color→colorCopy) ordering, resource state/barriers for color
+  target, and whether banner/block-entity draws are committed at copy time.
+- Docs only; main unchanged, canonical runtime/live PID27420 remain, merged branch isolated,
+  banner blocker open.

@@ -284,3 +284,19 @@ produces the visibility used when `rt_shadows=1`:
   vs colored run, or moving/duplicating the copy after entity draws with proper resource
   barriers; inspect line1038 call ordering relative to block-entity/entity render submission.
   Not yet confirmed; no code changed.
+
+## Round 66 — Stage-C history math rules out history darkening; carrier copy itself must be black
+
+- `Dx12PathTracePass.COMPOSITE_HISTORY_PS` (lines505–517): when camera/size/frame are
+  continuous, it clamps previous history to `[current*0.75-0.02, current*1.25+0.02]` and
+  returns `lerp(current, clampedHistory, 0.65)`. Even with a black history texel and
+  coloured current, the result is `0.35*current + 0.65*max(0,0.75*current-0.02)`, about
+  0.8375*current-0.013 — darkening of at most ~16%, never pure zero. Camera discontinuities
+  bypass history entirely. Therefore Stage-C history cannot turn coloured banner pixels
+  black.
+- Combined with the preview formula (guided modulation OFF: current=sceneLinear carrier
+  exactly), the pure-zero banner cloth must already be present in the **raster carrier
+  `colorCopy`** (or its copy to the path pass) on black runs. The problem is upstream of the
+  preview composite/history; focus on line1038 `dx12CopyTextureToTexture(color→colorCopy)`
+  ordering, resource barriers/state for the color target, and whether banner/block-entity
+  draws are committed to that target at copy time. No code change yet.
