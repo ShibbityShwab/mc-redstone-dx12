@@ -1600,6 +1600,27 @@ exit; the file has been re-aligned after this launch.
 - Docs only; main unchanged, canonical runtime/live PID27420 remain, merged branch isolated,
   banner blocker open.
 
+## Round 67 addendum — late carrier-refresh experiment negative (1 coloured / 2 black), reverted
+
+- Uncommitted integration-worktree experiment: repeat dx12CopyTextureToTexture(color→colorCopy)
+  immediately before tryPathTrace consumes sceneCopy. Java worker pbr11 build success
+  experimental jar35e799744a7f242a; no native change.
+- Calibrated final zip + merged shading, fresh Foundry5 three times: refresh1 be-pan luma122.4
+  dark<8.545% banners COLORED; refresh2 luma121.7 dark1.436% banners BLACK; refresh3
+  luma121.5 dark1.437% banners BLACK; all warnings[]. Late refresh did NOT stabilize.
+  Either live color target is already black at banner pixels while driver active, or
+  copy/resource-state hazard affects both copies. Experiment reverted; integration worktree
+  clean at67c5e79, not merged. Evidence refresh{1,2,3} JSONLs + colored/black be-pan PNGs,
+  summary key round67_late_carrier_refresh_experiment; FINAL-PACK doc updated.
+- **Round-67 live hand-back:** canonical jar58698790/DLL02877688 restored to factory from
+  preserved copy; pack removed/options restored & verified pre-launch, config aligned;
+  world reset hash OK, resourcePacks[], clouds true/128 no cloudStatus. Tracked live client
+  **PID 9972** (owned48) in-world live-forest all-on: launch row **52.9 fps**, masks
+  **1.0000/1.0000**, capture yes, effective row rt_shadows=1 verified; steady FG t≈36.4 s:
+  rendered1274/presented2278, uplift **1.79×**, prepareOk1274/1274, guard released, HUD
+  failures0; vanilla startup atlas sprites1332 flags0. Main docs/evidence only; banner
+  blocker open.
+
 ## Round 66 addendum — Stage-C history ruled out; black is upstream in colorCopy carrier
 
 - Code read `Dx12PathTracePass.COMPOSITE_HISTORY_PS` lines505–517/1926–1962: history is

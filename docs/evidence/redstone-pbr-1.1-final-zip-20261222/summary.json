@@ -55,5 +55,11 @@
     "result": "both runs 5/5 captures OK,warnings[]; hero140.5/140.4, be-pan luma122.2/122.1 dark<8 .535%/.531%, banners visually COLORED both times. Log rt_nrc effective=off on path-traced frames: NRC inactive or disabled by DX12_NRC_PATH_BRIDGE=0 (hybrid NRC unaffected).",
     "caveat": "Code check nrc_gi.hlsl bridge delta = displayLin * clamp(relErr*response, +/-PATH_BRIDGE_MAX_REL) * agree * gain*mask*ramp; bounded +/-4% of the pixel value and zero on black, so the NRC path correction cannot directly turn a colored banner pure black. Disabling the bridge may only shift timing/state or NRC-related frame workload; two colored runs with bridge off vs alternation with bridge on is suggestive but not proof of causation.",
     "next": "repeat bridge-off more times (and bridge-on control) before treating as fix; if bridge-off reliably colors banners, investigate timing/state coupling rather than direct NRC delta. Do not ship env workaround as fix."
+  },
+  "round67_late_carrier_refresh_experiment": {
+    "change": "uncommitted experiment in integration worktree: before tryPathTrace, repeat dx12CopyTextureToTexture(color->colorCopy) immediately before path preview consumes it; built Java worker pbr11 BUILD SUCCESSFUL jar35e799744a7f242a; no native change",
+    "runs": "calibrated final zip + merged shading, fresh reset Foundry5 three times refresh1/2/3",
+    "result": "refresh1 be-pan luma122.4 dark<8 .545% colored; refresh2 luma121.7 dark1.436% black; refresh3 luma121.5 dark1.437% black. Repeating carrier copy immediately before preview did NOT stabilize banners (1 colored,2 black), warnings[] all runs.",
+    "conclusion": "Late refresh of colorCopy does not fix intermittent black banners; if colorCopy refresh is recorded correctly, either live color target already black at banners when driver active, or copy/resource hazard affects both copies. Experiment reverted in worktree; integration branch clean at67c5e79. No fix merged."
   }
 }

@@ -300,3 +300,22 @@ produces the visibility used when `rt_shadows=1`:
   preview composite/history; focus on line1038 `dx12CopyTextureToTexture(color→colorCopy)`
   ordering, resource barriers/state for the color target, and whether banner/block-entity
   draws are committed to that target at copy time. No code change yet.
+
+## Round 67 — late carrier-refresh experiment reverted (1 coloured / 2 black)
+
+- Tested an uncommitted integration-worktree change: repeat
+  `dx12CopyTextureToTexture(color → colorCopy)` immediately before `tryPathTrace` consumes
+  the carrier (so if the earlier copy was stale/early, the late same-list copy would carry
+  final banner pixels). Java worker pbr11 build succeeded (experimental jar
+  `35e799744a7f242a…`); no native change.
+- Ran calibrated final zip + merged shading on fresh-reset Foundry5 three times:
+  `refresh1` be-pan luma122.4 dark<8 **.545%**, banners **coloured**; `refresh2` luma121.7
+  dark<8 **1.436%**, banners **black**; `refresh3` luma121.5 dark<8 **1.437%**, banners
+  **black**. All runs warnings[].
+- Repeating the carrier copy immediately before the preview **did not stabilize banners**.
+  If the late copy executes correctly, either the live colour target is already black at
+  banner pixels while the driver is active, or the copy/resource-state hazard affects both
+  copies. Negative result; experiment **reverted** in the integration worktree (clean at
+  `67c5e79`, not merged). Evidence `refresh{1,2,3}-foundry.jsonl`,
+  refresh1 colored/refresh2 black PNGs, summary key
+  `round67_late_carrier_refresh_experiment`.
