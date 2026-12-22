@@ -1,0 +1,1286 @@
+{
+  "schema": "redstone.showcase.gate/1",
+  "ok": true,
+  "verdict": "pass",
+  "currentDir": "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12\\bench",
+  "baselineDir": "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12\\docs\\evidence\\showcase-baseline-20261221",
+  "rowsKind": "perf",
+  "tagPrefix": "showcase-perf",
+  "allowNoFps": false,
+  "imageHealth": {
+    "enabled": false,
+    "envelope": "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12\\docs\\evidence\\showcase-baseline-20261221\\showcase-baseline-image-envelope.json"
+  },
+  "thresholds": {
+    "fpsFloorRatio": 0.8,
+    "maskRawMin": 0.99,
+    "maskResolvedMin": 0.98,
+    "maskTolerance": 0.015,
+    "sceneOverrides": {
+      "horde": {
+        "maskRawMin": 0.8,
+        "maskResolvedMin": 0.8,
+        "maskTolerance": 0.02
+      }
+    },
+    "imageHealth": {
+      "lumaMeanDelta": 12.0,
+      "lumaP99Delta": 10.0,
+      "brightFracDelta": 0.05,
+      "darkFracDelta": 0.05,
+      "clipFracDelta": 0.05
+    }
+  },
+  "selection": [
+    {
+      "scene": "atrium",
+      "file": "matrix-showcase-perf-atrium.jsonl",
+      "candidates": [
+        "matrix-showcase-perf-atrium.jsonl"
+      ],
+      "pattern": "matrix-showcase-perf-atrium*.jsonl"
+    },
+    {
+      "scene": "forge",
+      "file": "matrix-showcase-perf-forge.jsonl",
+      "candidates": [
+        "matrix-showcase-perf-forge.jsonl"
+      ],
+      "pattern": "matrix-showcase-perf-forge*.jsonl"
+    },
+    {
+      "scene": "horde",
+      "file": "matrix-showcase-perf-horde.jsonl",
+      "candidates": [
+        "matrix-showcase-perf-horde.jsonl"
+      ],
+      "pattern": "matrix-showcase-perf-horde*.jsonl"
+    },
+    {
+      "scene": "foundry",
+      "file": "matrix-showcase-perf-foundry.jsonl",
+      "candidates": [
+        "matrix-showcase-perf-foundry.jsonl"
+      ],
+      "pattern": "matrix-showcase-perf-foundry*.jsonl"
+    },
+    {
+      "scene": "cavern",
+      "file": "matrix-showcase-perf-cavern.jsonl",
+      "candidates": [
+        "matrix-showcase-perf-cavern.jsonl"
+      ],
+      "pattern": "matrix-showcase-perf-cavern*.jsonl"
+    },
+    {
+      "scene": "vista",
+      "file": "matrix-showcase-perf-vista.jsonl",
+      "candidates": [
+        "matrix-showcase-perf-vista.jsonl"
+      ],
+      "pattern": "matrix-showcase-perf-vista*.jsonl"
+    }
+  ],
+  "summary": {
+    "expectedShots": 29,
+    "expectedByScene": {
+      "atrium": 5,
+      "forge": 5,
+      "horde": 5,
+      "foundry": 5,
+      "cavern": 5,
+      "vista": 4
+    },
+    "checkedShots": 29,
+    "uniqueRows": 29,
+    "checksEvaluated": 216,
+    "failures": 0
+  },
+  "scenes": {
+    "atrium": {
+      "ok": true,
+      "expectedShots": 5,
+      "checkedShots": 5,
+      "shots": [
+        {
+          "scene": "atrium",
+          "shot": "atrium-hero-colonnade",
+          "rowFile": "matrix-showcase-perf-atrium.jsonl",
+          "ok": true,
+          "warnings": [],
+          "capture": {
+            "declaredPng": "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12\\bench\\matrix-showcase-perf-atrium-atrium-hero-colonnade.png",
+            "source": "png",
+            "png": "matrix-showcase-perf-atrium-atrium-hero-colonnade.png",
+            "width": 2560,
+            "height": 1440
+          },
+          "fps": {
+            "status": "claimed",
+            "current": 52.271339,
+            "baseline": 52.271339,
+            "floor": 41.817071,
+            "ok": true
+          },
+          "maskRaw": {
+            "current": 1.0,
+            "baseline": 1.0,
+            "floor": 0.99,
+            "ok": true
+          },
+          "maskResolved": {
+            "current": 1.0,
+            "baseline": 1.0,
+            "floor": 0.985,
+            "ok": true
+          },
+          "imageHealth": null
+        },
+        {
+          "scene": "atrium",
+          "shot": "atrium-reflection-closeup",
+          "rowFile": "matrix-showcase-perf-atrium.jsonl",
+          "ok": true,
+          "warnings": [],
+          "capture": {
+            "declaredPng": "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12\\bench\\matrix-showcase-perf-atrium-atrium-reflection-closeup.png",
+            "source": "png",
+            "png": "matrix-showcase-perf-atrium-atrium-reflection-closeup.png",
+            "width": 2560,
+            "height": 1440
+          },
+          "fps": {
+            "status": "claimed",
+            "current": 40.321875,
+            "baseline": 40.321875,
+            "floor": 32.2575,
+            "ok": true
+          },
+          "maskRaw": {
+            "current": 1.0,
+            "baseline": 1.0,
+            "floor": 0.99,
+            "ok": true
+          },
+          "maskResolved": {
+            "current": 1.0,
+            "baseline": 1.0,
+            "floor": 0.985,
+            "ok": true
+          },
+          "imageHealth": null
+        },
+        {
+          "scene": "atrium",
+          "shot": "atrium-pan-flythrough",
+          "rowFile": "matrix-showcase-perf-atrium.jsonl",
+          "ok": true,
+          "warnings": [],
+          "capture": {
+            "declaredPng": "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12\\bench\\matrix-showcase-perf-atrium-atrium-pan-flythrough.png",
+            "source": "png",
+            "png": "matrix-showcase-perf-atrium-atrium-pan-flythrough.png",
+            "width": 2560,
+            "height": 1440
+          },
+          "fps": {
+            "status": "claimed",
+            "current": 41.123801,
+            "baseline": 41.123801,
+            "floor": 32.899041,
+            "ok": true
+          },
+          "maskRaw": {
+            "current": 1.0,
+            "baseline": 1.0,
+            "floor": 0.99,
+            "ok": true
+          },
+          "maskResolved": {
+            "current": 1.0,
+            "baseline": 1.0,
+            "floor": 0.985,
+            "ok": true
+          },
+          "imageHealth": null
+        },
+        {
+          "scene": "atrium",
+          "shot": "atrium-glass-vault",
+          "rowFile": "matrix-showcase-perf-atrium.jsonl",
+          "ok": true,
+          "warnings": [],
+          "capture": {
+            "declaredPng": "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12\\bench\\matrix-showcase-perf-atrium-atrium-glass-vault.png",
+            "source": "png",
+            "png": "matrix-showcase-perf-atrium-atrium-glass-vault.png",
+            "width": 2560,
+            "height": 1440
+          },
+          "fps": {
+            "status": "claimed",
+            "current": 45.241504,
+            "baseline": 45.241504,
+            "floor": 36.193203,
+            "ok": true
+          },
+          "maskRaw": {
+            "current": 1.0,
+            "baseline": 1.0,
+            "floor": 0.99,
+            "ok": true
+          },
+          "maskResolved": {
+            "current": 1.0,
+            "baseline": 1.0,
+            "floor": 0.985,
+            "ok": true
+          },
+          "imageHealth": null
+        },
+        {
+          "scene": "atrium",
+          "shot": "atrium-ember-apse",
+          "rowFile": "matrix-showcase-perf-atrium.jsonl",
+          "ok": true,
+          "warnings": [],
+          "capture": {
+            "declaredPng": "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12\\bench\\matrix-showcase-perf-atrium-atrium-ember-apse.png",
+            "source": "png",
+            "png": "matrix-showcase-perf-atrium-atrium-ember-apse.png",
+            "width": 2560,
+            "height": 1440
+          },
+          "fps": {
+            "status": "claimed",
+            "current": 40.542246,
+            "baseline": 40.542246,
+            "floor": 32.433797,
+            "ok": true
+          },
+          "maskRaw": {
+            "current": 1.0,
+            "baseline": 1.0,
+            "floor": 0.99,
+            "ok": true
+          },
+          "maskResolved": {
+            "current": 1.0,
+            "baseline": 1.0,
+            "floor": 0.985,
+            "ok": true
+          },
+          "imageHealth": null
+        }
+      ],
+      "fps": {
+        "currentMean": 43.900153,
+        "baselineMean": 43.900153,
+        "floor": 35.120122,
+        "ratio": 0.8,
+        "claimedShots": 5,
+        "status": "claimed",
+        "ok": true
+      },
+      "maskRaw": {
+        "currentMin": 1.0,
+        "baselineMin": 1.0,
+        "floorMin": 0.99,
+        "ok": true
+      },
+      "maskResolved": {
+        "currentMin": 1.0,
+        "baselineMin": 1.0,
+        "floorMin": 0.985,
+        "ok": true
+      },
+      "imageHealth": {
+        "ok": true,
+        "measuredShots": 0,
+        "envelopeShots": 0
+      }
+    },
+    "forge": {
+      "ok": true,
+      "expectedShots": 5,
+      "checkedShots": 5,
+      "shots": [
+        {
+          "scene": "forge",
+          "shot": "forge-hero-lava",
+          "rowFile": "matrix-showcase-perf-forge.jsonl",
+          "ok": true,
+          "warnings": [],
+          "capture": {
+            "declaredPng": "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12\\bench\\matrix-showcase-perf-forge-forge-hero-lava.png",
+            "source": "png",
+            "png": "matrix-showcase-perf-forge-forge-hero-lava.png",
+            "width": 2560,
+            "height": 1440
+          },
+          "fps": {
+            "status": "claimed",
+            "current": 46.784655,
+            "baseline": 46.784655,
+            "floor": 37.427724,
+            "ok": true
+          },
+          "maskRaw": {
+            "current": 1.0,
+            "baseline": 1.0,
+            "floor": 0.99,
+            "ok": true
+          },
+          "maskResolved": {
+            "current": 0.995,
+            "baseline": 0.995,
+            "floor": 0.98,
+            "ok": true
+          },
+          "imageHealth": null
+        },
+        {
+          "scene": "forge",
+          "shot": "forge-pool-closeup",
+          "rowFile": "matrix-showcase-perf-forge.jsonl",
+          "ok": true,
+          "warnings": [],
+          "capture": {
+            "declaredPng": "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12\\bench\\matrix-showcase-perf-forge-forge-pool-closeup.png",
+            "source": "png",
+            "png": "matrix-showcase-perf-forge-forge-pool-closeup.png",
+            "width": 2560,
+            "height": 1440
+          },
+          "fps": {
+            "status": "claimed",
+            "current": 41.058395,
+            "baseline": 41.058395,
+            "floor": 32.846716,
+            "ok": true
+          },
+          "maskRaw": {
+            "current": 1.0,
+            "baseline": 1.0,
+            "floor": 0.99,
+            "ok": true
+          },
+          "maskResolved": {
+            "current": 0.995,
+            "baseline": 0.995,
+            "floor": 0.98,
+            "ok": true
+          },
+          "imageHealth": null
+        },
+        {
+          "scene": "forge",
+          "shot": "forge-pan-smelters",
+          "rowFile": "matrix-showcase-perf-forge.jsonl",
+          "ok": true,
+          "warnings": [],
+          "capture": {
+            "declaredPng": "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12\\bench\\matrix-showcase-perf-forge-forge-pan-smelters.png",
+            "source": "png",
+            "png": "matrix-showcase-perf-forge-forge-pan-smelters.png",
+            "width": 2560,
+            "height": 1440
+          },
+          "fps": {
+            "status": "claimed",
+            "current": 38.822836,
+            "baseline": 38.822836,
+            "floor": 31.058269,
+            "ok": true
+          },
+          "maskRaw": {
+            "current": 1.0,
+            "baseline": 1.0,
+            "floor": 0.99,
+            "ok": true
+          },
+          "maskResolved": {
+            "current": 0.995,
+            "baseline": 0.995,
+            "floor": 0.98,
+            "ok": true
+          },
+          "imageHealth": null
+        },
+        {
+          "scene": "forge",
+          "shot": "forge-crane-soulrise",
+          "rowFile": "matrix-showcase-perf-forge.jsonl",
+          "ok": true,
+          "warnings": [],
+          "capture": {
+            "declaredPng": "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12\\bench\\matrix-showcase-perf-forge-forge-crane-soulrise.png",
+            "source": "png",
+            "png": "matrix-showcase-perf-forge-forge-crane-soulrise.png",
+            "width": 2560,
+            "height": 1440
+          },
+          "fps": {
+            "status": "claimed",
+            "current": 41.716613,
+            "baseline": 41.716613,
+            "floor": 33.37329,
+            "ok": true
+          },
+          "maskRaw": {
+            "current": 1.0,
+            "baseline": 1.0,
+            "floor": 0.99,
+            "ok": true
+          },
+          "maskResolved": {
+            "current": 0.995,
+            "baseline": 0.995,
+            "floor": 0.98,
+            "ok": true
+          },
+          "imageHealth": null
+        },
+        {
+          "scene": "forge",
+          "shot": "forge-soul-anvil-closeup",
+          "rowFile": "matrix-showcase-perf-forge.jsonl",
+          "ok": true,
+          "warnings": [],
+          "capture": {
+            "declaredPng": "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12\\bench\\matrix-showcase-perf-forge-forge-soul-anvil-closeup.png",
+            "source": "png",
+            "png": "matrix-showcase-perf-forge-forge-soul-anvil-closeup.png",
+            "width": 2560,
+            "height": 1440
+          },
+          "fps": {
+            "status": "claimed",
+            "current": 43.893864,
+            "baseline": 43.893864,
+            "floor": 35.115091,
+            "ok": true
+          },
+          "maskRaw": {
+            "current": 1.0,
+            "baseline": 1.0,
+            "floor": 0.99,
+            "ok": true
+          },
+          "maskResolved": {
+            "current": 0.995,
+            "baseline": 0.995,
+            "floor": 0.98,
+            "ok": true
+          },
+          "imageHealth": null
+        }
+      ],
+      "fps": {
+        "currentMean": 42.455273,
+        "baselineMean": 42.455273,
+        "floor": 33.964218,
+        "ratio": 0.8,
+        "claimedShots": 5,
+        "status": "claimed",
+        "ok": true
+      },
+      "maskRaw": {
+        "currentMin": 1.0,
+        "baselineMin": 1.0,
+        "floorMin": 0.99,
+        "ok": true
+      },
+      "maskResolved": {
+        "currentMin": 0.995,
+        "baselineMin": 0.995,
+        "floorMin": 0.98,
+        "ok": true
+      },
+      "imageHealth": {
+        "ok": true,
+        "measuredShots": 0,
+        "envelopeShots": 0
+      }
+    },
+    "horde": {
+      "ok": true,
+      "expectedShots": 5,
+      "checkedShots": 5,
+      "shots": [
+        {
+          "scene": "horde",
+          "shot": "crimson-hero",
+          "rowFile": "matrix-showcase-perf-horde.jsonl",
+          "ok": true,
+          "warnings": [],
+          "capture": {
+            "declaredPng": "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12\\bench\\matrix-showcase-perf-horde-crimson-hero.png",
+            "source": "png",
+            "png": "matrix-showcase-perf-horde-crimson-hero.png",
+            "width": 2560,
+            "height": 1440
+          },
+          "fps": {
+            "status": "claimed",
+            "current": 64.171084,
+            "baseline": 64.171084,
+            "floor": 51.336867,
+            "ok": true
+          },
+          "maskRaw": {
+            "current": 0.836,
+            "baseline": 0.836,
+            "floor": 0.816,
+            "ok": true
+          },
+          "maskResolved": {
+            "current": 0.835,
+            "baseline": 0.835,
+            "floor": 0.815,
+            "ok": true
+          },
+          "imageHealth": null
+        },
+        {
+          "scene": "horde",
+          "shot": "crimson-herd-pan",
+          "rowFile": "matrix-showcase-perf-horde.jsonl",
+          "ok": true,
+          "warnings": [],
+          "capture": {
+            "declaredPng": "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12\\bench\\matrix-showcase-perf-horde-crimson-herd-pan.png",
+            "source": "png",
+            "png": "matrix-showcase-perf-horde-crimson-herd-pan.png",
+            "width": 2560,
+            "height": 1440
+          },
+          "fps": {
+            "status": "claimed",
+            "current": 52.058952,
+            "baseline": 52.058952,
+            "floor": 41.647162,
+            "ok": true
+          },
+          "maskRaw": {
+            "current": 0.836,
+            "baseline": 0.836,
+            "floor": 0.816,
+            "ok": true
+          },
+          "maskResolved": {
+            "current": 0.835,
+            "baseline": 0.835,
+            "floor": 0.815,
+            "ok": true
+          },
+          "imageHealth": null
+        },
+        {
+          "scene": "horde",
+          "shot": "crimson-crowd-sweep",
+          "rowFile": "matrix-showcase-perf-horde.jsonl",
+          "ok": true,
+          "warnings": [],
+          "capture": {
+            "declaredPng": "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12\\bench\\matrix-showcase-perf-horde-crimson-crowd-sweep.png",
+            "source": "png",
+            "png": "matrix-showcase-perf-horde-crimson-crowd-sweep.png",
+            "width": 2560,
+            "height": 1440
+          },
+          "fps": {
+            "status": "claimed",
+            "current": 49.452464,
+            "baseline": 49.452464,
+            "floor": 39.561971,
+            "ok": true
+          },
+          "maskRaw": {
+            "current": 0.836,
+            "baseline": 0.836,
+            "floor": 0.816,
+            "ok": true
+          },
+          "maskResolved": {
+            "current": 0.835,
+            "baseline": 0.835,
+            "floor": 0.815,
+            "ok": true
+          },
+          "imageHealth": null
+        },
+        {
+          "scene": "horde",
+          "shot": "crimson-balcony-dolly",
+          "rowFile": "matrix-showcase-perf-horde.jsonl",
+          "ok": true,
+          "warnings": [],
+          "capture": {
+            "declaredPng": "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12\\bench\\matrix-showcase-perf-horde-crimson-balcony-dolly.png",
+            "source": "png",
+            "png": "matrix-showcase-perf-horde-crimson-balcony-dolly.png",
+            "width": 2560,
+            "height": 1440
+          },
+          "fps": {
+            "status": "claimed",
+            "current": 50.516492,
+            "baseline": 50.516492,
+            "floor": 40.413194,
+            "ok": true
+          },
+          "maskRaw": {
+            "current": 0.836,
+            "baseline": 0.836,
+            "floor": 0.816,
+            "ok": true
+          },
+          "maskResolved": {
+            "current": 0.835,
+            "baseline": 0.835,
+            "floor": 0.815,
+            "ok": true
+          },
+          "imageHealth": null
+        },
+        {
+          "scene": "horde",
+          "shot": "crimson-lava-night",
+          "rowFile": "matrix-showcase-perf-horde.jsonl",
+          "ok": true,
+          "warnings": [],
+          "capture": {
+            "declaredPng": "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12\\bench\\matrix-showcase-perf-horde-crimson-lava-night.png",
+            "source": "png",
+            "png": "matrix-showcase-perf-horde-crimson-lava-night.png",
+            "width": 2560,
+            "height": 1440
+          },
+          "fps": {
+            "status": "claimed",
+            "current": 48.090834,
+            "baseline": 48.090834,
+            "floor": 38.472667,
+            "ok": true
+          },
+          "maskRaw": {
+            "current": 0.836,
+            "baseline": 0.836,
+            "floor": 0.816,
+            "ok": true
+          },
+          "maskResolved": {
+            "current": 0.835,
+            "baseline": 0.835,
+            "floor": 0.815,
+            "ok": true
+          },
+          "imageHealth": null
+        }
+      ],
+      "fps": {
+        "currentMean": 52.857965,
+        "baselineMean": 52.857965,
+        "floor": 42.286372,
+        "ratio": 0.8,
+        "claimedShots": 5,
+        "status": "claimed",
+        "ok": true
+      },
+      "maskRaw": {
+        "currentMin": 0.836,
+        "baselineMin": 0.836,
+        "floorMin": 0.816,
+        "ok": true
+      },
+      "maskResolved": {
+        "currentMin": 0.835,
+        "baselineMin": 0.835,
+        "floorMin": 0.815,
+        "ok": true
+      },
+      "imageHealth": {
+        "ok": true,
+        "measuredShots": 0,
+        "envelopeShots": 0
+      }
+    },
+    "foundry": {
+      "ok": true,
+      "expectedShots": 5,
+      "checkedShots": 5,
+      "shots": [
+        {
+          "scene": "foundry",
+          "shot": "foundry-hero",
+          "rowFile": "matrix-showcase-perf-foundry.jsonl",
+          "ok": true,
+          "warnings": [],
+          "capture": {
+            "declaredPng": "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12\\bench\\matrix-showcase-perf-foundry-foundry-hero.png",
+            "source": "png",
+            "png": "matrix-showcase-perf-foundry-foundry-hero.png",
+            "width": 2560,
+            "height": 1440
+          },
+          "fps": {
+            "status": "claimed",
+            "current": 73.67912,
+            "baseline": 73.67912,
+            "floor": 58.943296,
+            "ok": true
+          },
+          "maskRaw": {
+            "current": 1.0,
+            "baseline": 1.0,
+            "floor": 0.99,
+            "ok": true
+          },
+          "maskResolved": {
+            "current": 0.997,
+            "baseline": 0.997,
+            "floor": 0.982,
+            "ok": true
+          },
+          "imageHealth": null
+        },
+        {
+          "scene": "foundry",
+          "shot": "foundry-lamp-flyover",
+          "rowFile": "matrix-showcase-perf-foundry.jsonl",
+          "ok": true,
+          "warnings": [],
+          "capture": {
+            "declaredPng": "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12\\bench\\matrix-showcase-perf-foundry-foundry-lamp-flyover.png",
+            "source": "png",
+            "png": "matrix-showcase-perf-foundry-foundry-lamp-flyover.png",
+            "width": 2560,
+            "height": 1440
+          },
+          "fps": {
+            "status": "claimed",
+            "current": 38.909693,
+            "baseline": 38.909693,
+            "floor": 31.127754,
+            "ok": true
+          },
+          "maskRaw": {
+            "current": 1.0,
+            "baseline": 1.0,
+            "floor": 0.99,
+            "ok": true
+          },
+          "maskResolved": {
+            "current": 0.997,
+            "baseline": 0.997,
+            "floor": 0.982,
+            "ok": true
+          },
+          "imageHealth": null
+        },
+        {
+          "scene": "foundry",
+          "shot": "foundry-be-pan",
+          "rowFile": "matrix-showcase-perf-foundry.jsonl",
+          "ok": true,
+          "warnings": [],
+          "capture": {
+            "declaredPng": "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12\\bench\\matrix-showcase-perf-foundry-foundry-be-pan.png",
+            "source": "png",
+            "png": "matrix-showcase-perf-foundry-foundry-be-pan.png",
+            "width": 2560,
+            "height": 1440
+          },
+          "fps": {
+            "status": "claimed",
+            "current": 40.764235,
+            "baseline": 40.764235,
+            "floor": 32.611388,
+            "ok": true
+          },
+          "maskRaw": {
+            "current": 1.0,
+            "baseline": 1.0,
+            "floor": 0.99,
+            "ok": true
+          },
+          "maskResolved": {
+            "current": 0.997,
+            "baseline": 0.997,
+            "floor": 0.982,
+            "ok": true
+          },
+          "imageHealth": null
+        },
+        {
+          "scene": "foundry",
+          "shot": "foundry-coolant-pan",
+          "rowFile": "matrix-showcase-perf-foundry.jsonl",
+          "ok": true,
+          "warnings": [],
+          "capture": {
+            "declaredPng": "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12\\bench\\matrix-showcase-perf-foundry-foundry-coolant-pan.png",
+            "source": "png",
+            "png": "matrix-showcase-perf-foundry-foundry-coolant-pan.png",
+            "width": 2560,
+            "height": 1440
+          },
+          "fps": {
+            "status": "claimed",
+            "current": 57.418658,
+            "baseline": 57.418658,
+            "floor": 45.934926,
+            "ok": true
+          },
+          "maskRaw": {
+            "current": 1.0,
+            "baseline": 1.0,
+            "floor": 0.99,
+            "ok": true
+          },
+          "maskResolved": {
+            "current": 0.997,
+            "baseline": 0.997,
+            "floor": 0.982,
+            "ok": true
+          },
+          "imageHealth": null
+        },
+        {
+          "scene": "foundry",
+          "shot": "foundry-night-glow",
+          "rowFile": "matrix-showcase-perf-foundry.jsonl",
+          "ok": true,
+          "warnings": [],
+          "capture": {
+            "declaredPng": "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12\\bench\\matrix-showcase-perf-foundry-foundry-night-glow.png",
+            "source": "png",
+            "png": "matrix-showcase-perf-foundry-foundry-night-glow.png",
+            "width": 2560,
+            "height": 1440
+          },
+          "fps": {
+            "status": "claimed",
+            "current": 55.850716,
+            "baseline": 55.850716,
+            "floor": 44.680573,
+            "ok": true
+          },
+          "maskRaw": {
+            "current": 1.0,
+            "baseline": 1.0,
+            "floor": 0.99,
+            "ok": true
+          },
+          "maskResolved": {
+            "current": 0.997,
+            "baseline": 0.997,
+            "floor": 0.982,
+            "ok": true
+          },
+          "imageHealth": null
+        }
+      ],
+      "fps": {
+        "currentMean": 53.324484,
+        "baselineMean": 53.324484,
+        "floor": 42.659588,
+        "ratio": 0.8,
+        "claimedShots": 5,
+        "status": "claimed",
+        "ok": true
+      },
+      "maskRaw": {
+        "currentMin": 1.0,
+        "baselineMin": 1.0,
+        "floorMin": 0.99,
+        "ok": true
+      },
+      "maskResolved": {
+        "currentMin": 0.997,
+        "baselineMin": 0.997,
+        "floorMin": 0.982,
+        "ok": true
+      },
+      "imageHealth": {
+        "ok": true,
+        "measuredShots": 0,
+        "envelopeShots": 0
+      }
+    },
+    "cavern": {
+      "ok": true,
+      "expectedShots": 5,
+      "checkedShots": 5,
+      "shots": [
+        {
+          "scene": "cavern",
+          "shot": "cavern-hero-bridge",
+          "rowFile": "matrix-showcase-perf-cavern.jsonl",
+          "ok": true,
+          "warnings": [],
+          "capture": {
+            "declaredPng": "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12\\bench\\matrix-showcase-perf-cavern-cavern-hero-bridge.png",
+            "source": "png",
+            "png": "matrix-showcase-perf-cavern-cavern-hero-bridge.png",
+            "width": 2560,
+            "height": 1440
+          },
+          "fps": {
+            "status": "claimed",
+            "current": 61.278352,
+            "baseline": 61.278352,
+            "floor": 49.022682,
+            "ok": true
+          },
+          "maskRaw": {
+            "current": 1.0,
+            "baseline": 1.0,
+            "floor": 0.99,
+            "ok": true
+          },
+          "maskResolved": {
+            "current": 0.992,
+            "baseline": 0.992,
+            "floor": 0.98,
+            "ok": true
+          },
+          "imageHealth": null
+        },
+        {
+          "scene": "cavern",
+          "shot": "cavern-reflection-low",
+          "rowFile": "matrix-showcase-perf-cavern.jsonl",
+          "ok": true,
+          "warnings": [],
+          "capture": {
+            "declaredPng": "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12\\bench\\matrix-showcase-perf-cavern-cavern-reflection-low.png",
+            "source": "png",
+            "png": "matrix-showcase-perf-cavern-cavern-reflection-low.png",
+            "width": 2560,
+            "height": 1440
+          },
+          "fps": {
+            "status": "claimed",
+            "current": 55.953109,
+            "baseline": 55.953109,
+            "floor": 44.762487,
+            "ok": true
+          },
+          "maskRaw": {
+            "current": 1.0,
+            "baseline": 1.0,
+            "floor": 0.99,
+            "ok": true
+          },
+          "maskResolved": {
+            "current": 0.992,
+            "baseline": 0.992,
+            "floor": 0.98,
+            "ok": true
+          },
+          "imageHealth": null
+        },
+        {
+          "scene": "cavern",
+          "shot": "cavern-tunnel-exposure",
+          "rowFile": "matrix-showcase-perf-cavern.jsonl",
+          "ok": true,
+          "warnings": [],
+          "capture": {
+            "declaredPng": "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12\\bench\\matrix-showcase-perf-cavern-cavern-tunnel-exposure.png",
+            "source": "png",
+            "png": "matrix-showcase-perf-cavern-cavern-tunnel-exposure.png",
+            "width": 2560,
+            "height": 1440
+          },
+          "fps": {
+            "status": "claimed",
+            "current": 57.25492,
+            "baseline": 57.25492,
+            "floor": 45.803936,
+            "ok": true
+          },
+          "maskRaw": {
+            "current": 1.0,
+            "baseline": 1.0,
+            "floor": 0.99,
+            "ok": true
+          },
+          "maskResolved": {
+            "current": 0.992,
+            "baseline": 0.992,
+            "floor": 0.98,
+            "ok": true
+          },
+          "imageHealth": null
+        },
+        {
+          "scene": "cavern",
+          "shot": "cavern-prism-glide",
+          "rowFile": "matrix-showcase-perf-cavern.jsonl",
+          "ok": true,
+          "warnings": [],
+          "capture": {
+            "declaredPng": "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12\\bench\\matrix-showcase-perf-cavern-cavern-prism-glide.png",
+            "source": "png",
+            "png": "matrix-showcase-perf-cavern-cavern-prism-glide.png",
+            "width": 2560,
+            "height": 1440
+          },
+          "fps": {
+            "status": "claimed",
+            "current": 52.135074,
+            "baseline": 52.135074,
+            "floor": 41.708059,
+            "ok": true
+          },
+          "maskRaw": {
+            "current": 1.0,
+            "baseline": 1.0,
+            "floor": 0.99,
+            "ok": true
+          },
+          "maskResolved": {
+            "current": 0.992,
+            "baseline": 0.992,
+            "floor": 0.98,
+            "ok": true
+          },
+          "imageHealth": null
+        },
+        {
+          "scene": "cavern",
+          "shot": "cavern-pan-moving-capture",
+          "rowFile": "matrix-showcase-perf-cavern.jsonl",
+          "ok": true,
+          "warnings": [],
+          "capture": {
+            "declaredPng": "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12\\bench\\matrix-showcase-perf-cavern-cavern-pan-moving-capture.png",
+            "source": "png",
+            "png": "matrix-showcase-perf-cavern-cavern-pan-moving-capture.png",
+            "width": 2560,
+            "height": 1440
+          },
+          "fps": {
+            "status": "claimed",
+            "current": 53.424184,
+            "baseline": 53.424184,
+            "floor": 42.739347,
+            "ok": true
+          },
+          "maskRaw": {
+            "current": 1.0,
+            "baseline": 1.0,
+            "floor": 0.99,
+            "ok": true
+          },
+          "maskResolved": {
+            "current": 0.992,
+            "baseline": 0.992,
+            "floor": 0.98,
+            "ok": true
+          },
+          "imageHealth": null
+        }
+      ],
+      "fps": {
+        "currentMean": 56.009128,
+        "baselineMean": 56.009128,
+        "floor": 44.807302,
+        "ratio": 0.8,
+        "claimedShots": 5,
+        "status": "claimed",
+        "ok": true
+      },
+      "maskRaw": {
+        "currentMin": 1.0,
+        "baselineMin": 1.0,
+        "floorMin": 0.99,
+        "ok": true
+      },
+      "maskResolved": {
+        "currentMin": 0.992,
+        "baselineMin": 0.992,
+        "floorMin": 0.98,
+        "ok": true
+      },
+      "imageHealth": {
+        "ok": true,
+        "measuredShots": 0,
+        "envelopeShots": 0
+      }
+    },
+    "vista": {
+      "ok": true,
+      "expectedShots": 4,
+      "checkedShots": 4,
+      "shots": [
+        {
+          "scene": "vista",
+          "shot": "vista-avenue-glide",
+          "rowFile": "matrix-showcase-perf-vista.jsonl",
+          "ok": true,
+          "warnings": [],
+          "capture": {
+            "declaredPng": "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12\\bench\\matrix-showcase-perf-vista-vista-avenue-glide.png",
+            "source": "png",
+            "png": "matrix-showcase-perf-vista-vista-avenue-glide.png",
+            "width": 2560,
+            "height": 1440
+          },
+          "fps": {
+            "status": "claimed",
+            "current": 64.051726,
+            "baseline": 64.051726,
+            "floor": 51.241381,
+            "ok": true
+          },
+          "maskRaw": {
+            "current": 1.0,
+            "baseline": 1.0,
+            "floor": 0.99,
+            "ok": true
+          },
+          "maskResolved": {
+            "current": 1.0,
+            "baseline": 1.0,
+            "floor": 0.985,
+            "ok": true
+          },
+          "imageHealth": null
+        },
+        {
+          "scene": "vista",
+          "shot": "vista-colossal-rings-static",
+          "rowFile": "matrix-showcase-perf-vista.jsonl",
+          "ok": true,
+          "warnings": [],
+          "capture": {
+            "declaredPng": "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12\\bench\\matrix-showcase-perf-vista-vista-colossal-rings-static.png",
+            "source": "png",
+            "png": "matrix-showcase-perf-vista-vista-colossal-rings-static.png",
+            "width": 2560,
+            "height": 1440
+          },
+          "fps": {
+            "status": "claimed",
+            "current": 73.862215,
+            "baseline": 73.862215,
+            "floor": 59.089772,
+            "ok": true
+          },
+          "maskRaw": {
+            "current": 1.0,
+            "baseline": 1.0,
+            "floor": 0.99,
+            "ok": true
+          },
+          "maskResolved": {
+            "current": 1.0,
+            "baseline": 1.0,
+            "floor": 0.985,
+            "ok": true
+          },
+          "imageHealth": null
+        },
+        {
+          "scene": "vista",
+          "shot": "vista-moving-pan-fg",
+          "rowFile": "matrix-showcase-perf-vista.jsonl",
+          "ok": true,
+          "warnings": [],
+          "capture": {
+            "declaredPng": "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12\\bench\\matrix-showcase-perf-vista-vista-moving-pan-fg.png",
+            "source": "png",
+            "png": "matrix-showcase-perf-vista-vista-moving-pan-fg.png",
+            "width": 2560,
+            "height": 1440
+          },
+          "fps": {
+            "status": "claimed",
+            "current": 43.062524,
+            "baseline": 43.062524,
+            "floor": 34.450019,
+            "ok": true
+          },
+          "maskRaw": {
+            "current": 1.0,
+            "baseline": 1.0,
+            "floor": 0.99,
+            "ok": true
+          },
+          "maskResolved": {
+            "current": 1.0,
+            "baseline": 1.0,
+            "floor": 0.985,
+            "ok": true
+          },
+          "imageHealth": null
+        },
+        {
+          "scene": "vista",
+          "shot": "vista-wing-waterfall",
+          "rowFile": "matrix-showcase-perf-vista.jsonl",
+          "ok": true,
+          "warnings": [],
+          "capture": {
+            "declaredPng": "C:\\Users\\ShibbityShwab\\Documents\\deepseek-harness\\default-workspace\\mc-redstone-dx12\\bench\\matrix-showcase-perf-vista-vista-wing-waterfall.png",
+            "source": "png",
+            "png": "matrix-showcase-perf-vista-vista-wing-waterfall.png",
+            "width": 2560,
+            "height": 1440
+          },
+          "fps": {
+            "status": "claimed",
+            "current": 61.706179,
+            "baseline": 61.706179,
+            "floor": 49.364943,
+            "ok": true
+          },
+          "maskRaw": {
+            "current": 1.0,
+            "baseline": 1.0,
+            "floor": 0.99,
+            "ok": true
+          },
+          "maskResolved": {
+            "current": 1.0,
+            "baseline": 1.0,
+            "floor": 0.985,
+            "ok": true
+          },
+          "imageHealth": null
+        }
+      ],
+      "fps": {
+        "currentMean": 60.670661,
+        "baselineMean": 60.670661,
+        "floor": 48.536529,
+        "ratio": 0.8,
+        "claimedShots": 4,
+        "status": "claimed",
+        "ok": true
+      },
+      "maskRaw": {
+        "currentMin": 1.0,
+        "baselineMin": 1.0,
+        "floorMin": 0.99,
+        "ok": true
+      },
+      "maskResolved": {
+        "currentMin": 1.0,
+        "baselineMin": 1.0,
+        "floorMin": 0.985,
+        "ok": true
+      },
+      "imageHealth": {
+        "ok": true,
+        "measuredShots": 0,
+        "envelopeShots": 0
+      }
+    }
+  },
+  "failures": []
+}
