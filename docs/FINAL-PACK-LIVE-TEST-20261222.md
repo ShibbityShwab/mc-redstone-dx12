@@ -262,3 +262,25 @@ produces the visibility used when `rt_shadows=1`:
   from the previous diagnostic config (effective row showed0) and pinned options from the
   job; corrected by restoring options + config rt_shadows=1 **before** launch. Final live
   row verified effective `rt_shadows=1`, options true/128 no cloudStatus.
+
+## Round 65 — preview reads a copied raster carrier; suspect copy timing/hazard for banner pixels
+
+- `Dx12RtShadowDriver` lines1037–1038, 1075–1076, 1767–1784: when `rt_shadows=1` the driver
+  copies the world colour target into `this.colorCopy`; with `rt_path_trace=1`,
+  `rtx_sky` is skipped so `sceneTex/sceneView = colorCopyView`, passed as
+  `pf.sceneColorCopyView` to the path-trace preview. The Java preview composite
+  (`Dx12PathTracePass.COMPOSITE_PS`) loads `SceneColor` (that carrier copy), and with guided
+  modulation OFF (default) `outColor = sceneLinear` and `lerp(sceneLinear,outColor,coverage)`
+  is exactly `sceneLinear`, plus additive primary emission. Therefore if banner pixels are
+  missing/black in `colorCopy`, the preview writes black cloth even though the live raster
+  target has coloured banners.
+- This fits the observed subset: driver active only with `rt_shadows=1`; plain raster
+  (`rt_shadows=0`) always colored; path-trace proxies irrelevant; pack calibration only
+  changed frame timing; disabling the NRC bridge (round64) changed workload/timing and two
+  runs colored. NRC's own correction cannot zero pixels (bounded ±4%).
+- Working hypothesis: a **copy timing/synchronization hazard** lets `colorCopy` omit or read
+  stale/zero data for banner/block-entity draws on some runs (or the copy is taken before
+  those draws are committed). Verify by dumping `colorCopy`/carrier on a black-banner run
+  vs colored run, or moving/duplicating the copy after entity draws with proper resource
+  barriers; inspect line1038 call ordering relative to block-entity/entity render submission.
+  Not yet confirmed; no code changed.

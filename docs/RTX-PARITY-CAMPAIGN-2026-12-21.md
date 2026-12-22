@@ -1581,3 +1581,21 @@ exit; the file has been re-aligned after this launch.
   launch row **53.7 fps**, masks **1.0000/1.0000**, capture yes; steady FG t≈31.6 s:
   rendered1157/presented2035, uplift **1.76×**, prepareOk1157/1157, guard released, HUD
   failures0; vanilla startup atlas sprites1332 flags0.
+
+## Round 65 addendum — refined suspect: carrier copy timing/hazard for banner pixels
+
+- `Dx12RtShadowDriver` lines1037–1038,1075–1076,1767–1784: with rt_shadows1 driver copies
+  world color into colorCopy; path-trace-on skips rtx_sky so sceneTex/sceneView=colorCopyView
+  passed as pf.sceneColorCopyView. Java preview composite loads SceneColor (carrier copy);
+  guided modulation off => outColor=sceneLinear and lerp(sceneLinear,outColor,coverage) is
+  exactly sceneLinear plus additive emission. If colorCopy lacks/blackens banner pixels, the
+  preview outputs black cloth despite live raster target colored.
+- Fits evidence: driver only with rt_shadows1; plain raster colored; proxies irrelevant;
+  pack calibration changes timing only; NRC-bridge-off changed workload/timing and two runs
+  colored while NRC correction itself bounded ±4%. Working hypothesis: copy
+  timing/synchronization hazard omits stale/zero banner/block-entity draws from colorCopy
+  (or copy runs before those draws commit). Next: dump/compare colorCopy carrier on black vs
+  colored run, or move/repeat copy after entity draws with proper barriers; inspect line1038
+  ordering relative to block-entity/entity submission. Unconfirmed, no code change.
+- Docs only; main unchanged, canonical runtime/live PID27420 remain, merged branch isolated,
+  banner blocker open.
