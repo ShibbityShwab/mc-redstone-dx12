@@ -1432,3 +1432,31 @@ exit; the file has been re-aligned after this launch.
   churn; no gate claim), masks **1.0000/1.0000**, capture yes; steady FG t≈36.7 s:
   rendered1173/presented2066, uplift **1.76×**, prepareOk1173/1173, guard released, HUD
   failures0; vanilla startup atlas sprites1332 flags0. Main advanced only docs/evidence.
+
+## Round 58 addendum — banner blackness nondeterministic even with ALL path-trace proxies off
+
+- **Same config repeat:** merged build (jar2ed1313f/DLL51ffd7c4) + calibrated final zip,
+  fresh Foundry5 `mergedcal2`: 5/5 captures OK/warnings[], hero140.5 p99 219.5, be-pan luma
+  122.4 dark<8 **.541%**, banners **COLORED**. Earlier `mergedcal` same build/pack had be-pan
+  dark<8 **1.433%**, banners **BLACK**. Nondeterminism confirmed within identical config.
+- **All proxies off:** exported `DX12_PT_PROXIES=0`; log shows `[rt-path-trace] entity
+  proxies disabled by DX12_PT_PROXIES=0 (proxy-off control)`. Same merged/calibrated
+  Foundry5 `proxyoff`: 5/5 captures OK/warnings[], hero140.4 p99 219.5, but be-pan luma121.5
+  dark<8 **1.446%**, banners **BLACK** visually. Therefore black banners are **not caused by
+  proxy self-shadow/TLAS boxes** of any kind; earlier proxy correlations were coincidental.
+- Black-run banner pixels near pure-zero RGB (equal channels); colored run patterned cloth.
+  Logs show `entity_banner` / `entity_banner_pattern` pipelines COMPILE OK and
+  banner_patterns atlas created, no visible errors. Next isolation: `rt_path_trace=0` vs
+  `rt_shadows=0` under merged calibrated pack to identify subsystem flipping banner output
+  black. Release blocker remains; merged branch not merged to main.
+- Evidence copied under `docs/evidence/redstone-pbr-1.1-final-zip-20261222/` (`mergedcal2-*`,
+  `proxyoff-*`, updated summary); FINAL-PACK-LIVE-TEST updated. Canonical main/runtime
+  unchanged.
+- **Round-58 live hand-back:** canonical jar58698790/DLL02877688 restored to factory from
+  preserved copy; merged calibrated pack removed/options restored; world reset template hash
+  OK, resourcePacks[], clouds true/128, configs aligned (alignment typo `rt_reflections` from
+  restore script removed; rtx_reflections=1 retained). Tracked live client **PID 20140**
+  (owned48) in-world live-forest all-on: launch row **53.1 fps**, masks **1.0000/1.0000**,
+  capture yes; latest FG at t≈66.9 s: rendered1982/presented2844, uplift **1.43×**
+  (below earlier 1.76–1.79× runs; noted, prepareOk1982/1982, guard released, HUD failures0);
+  vanilla startup atlas sprites1332 flags0. No code change on main; docs/evidence only.

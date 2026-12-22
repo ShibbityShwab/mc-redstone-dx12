@@ -40,5 +40,9 @@
       "foundry": "hero140.5 p99219.5 all>=245 0%; but be-pan luma121.7 dark<8 1.433% and visually banners BLACK again, warnings[] -> banner blackness still nondeterministic under merged/full-final pack despite colored raw run"
     },
     "conclusion": "Branch merges and builds/tests cleanly; calibration fixes final archive highlight clipping but banner blackness remains intermittent under final pack; shading changes not yet merged to main. Need stabilize banners before promotion/full29."
+  },
+  "round58_banner_diagnosis": {
+    "identical_config_repeat": "merged build jar2ed1313f/DLL51ffd7c4 + calibrated final zip final-em1_32, fresh reset Foundry5 mergedcal2: 5/5 captures OK warnings[]; hero140.5, be-pan luma122.4 dark<8 .541%, banners COLORED visually. Same exact config mergedcal earlier was black dark<8 1.433% -> nondeterminism confirmed.",
+    "all_proxies_disabled": "set DX12_PT_PROXIES=0 env propagated (log entity proxies disabled by DX12_PT_PROXIES=0 proxy-off control); merged build+calibrated final zip Foundry5 proxyoff: 5/5 captures OK warnings[]; hero140.4, be-pan luma121.5 dark<8 1.446%, banners BLACK visually. So black banners persist with ALL path-trace proxies disabled -> not proxy self-shadow/TLAS boxes; earlier proxy correlation was coincidental."
   }
 }

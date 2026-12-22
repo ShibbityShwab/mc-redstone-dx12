@@ -114,3 +114,27 @@ restored from preserved known-good canonical artifacts after tests.
 2. Once banners stable, run full29 merged shading + calibrated final archive; compare
    against clean5 control and no-pack/PR1.1 derivative; judge visible PBR benefit.
 3. Only then merge integration branch to main and promote a calibrated final pack vector.
+
+## Round 58 — banner blackness is nondeterministic and NOT caused by proxies
+
+- **Identical-config repeat:** merged build jar2ed1313f/DLL51ffd7c4 + calibrated final zip
+  on fresh-reset Foundry5 (`mergedcal2-20261223-foundry`): 5/5 captures OK/warnings[],
+  hero luma140.5 p99 219.5, be-pan luma122.4 dark<8 **.541%**, visually **banners
+  COLORED**. Earlier `mergedcal` used the same build/pack and had be-pan dark<8 **1.433%**
+  with banners BLACK. So the banner state alternates between identical runs.
+- **All path-trace proxies disabled:** set `DX12_PT_PROXIES=0`; log confirms
+  `[rt-path-trace] entity proxies disabled by DX12_PT_PROXIES=0 (proxy-off control)`.
+  Same merged build + calibrated final zip, fresh-reset Foundry5
+  (`proxyoff-20261223-foundry`): 5/5 captures OK/warnings[], hero140.4 p99 219.5, but
+  be-pan luma121.5 dark<8 **1.446%**, visually **banners BLACK**. With ALL proxies off the
+  defect persists, so earlier proxy correlation was coincidental; banner blackness is not
+  caused by entity/particle/held-item/block-entity TLAS proxy boxes.
+- Pixel check: black-run banner cloth is pure near-zero RGB with equal channels, while the
+  colored run has patterned coloured cloth. Startup logs show `entity_banner` /
+  `entity_banner_pattern` pipelines compiled and the banner_patterns atlas created, with no
+  errors; provenance of the black output (entity lighting/pipeline/texture state vs RT
+  interaction) is still unknown. Next isolate `rt_path_trace=0` vs `rt_shadows=0` under the
+  same merged calibrated pack to locate which subsystem flips the banners black.
+- Evidence copied under `docs/evidence/redstone-pbr-1.1-final-zip-20261222/`
+  (`mergedcal2-*`, `proxyoff-*` JSONLs/PNGs; summary keys `round58_banner_diagnosis`).
+  Canonical main/runtime untouched; merged integration branch still isolated.
