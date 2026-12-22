@@ -81,5 +81,9 @@
     "config": "merged build+calibrated final zip, env DX12_PT_PRIMARY_EMISSION_SCALE=0, fresh Foundry5 three times noemit/noemit2/noemit3",
     "result": "all three runs 5/5 captures OK warnings[]; hero140.2/140.2/140.3, be-pan luma122.3/122.4/122.6 dark<8 .540%/.542%/.541%, banners visually COLORED (noemit2 PNG archived); 3/3 colored unlike default emission-on alternating.",
     "interpretation": "Disabling additive primary-emission term is associated with three consecutive colored runs. Cannot yet distinguish direct fault in emission addition/primaryEmission data on banner pixels (e.g. NaN/uninitialized producing black after tonemap) from workload/timing change avoiding a race. Setting scale0 also removes the only visible default guided-off PBR contribution (additive emission), so not a shippable fix; must not ship env workaround. Next inspect PrimaryEmission NaN/alpha handling or repeat with nonzero scales, and fix root cause."
+  },
+  "round77_emission_scale_1e-6": {
+    "config": "merged build+calibrated final zip env DX12_PT_PRIMARY_EMISSION_SCALE=0.000001 fresh Foundry5 emittiny",
+    "result": "log confirms primary emission scale=1.0E-6; 5/5 captures OK warnings[]; hero140.3 dark.001, be-pan luma121.7 dark<8 1.436%, banners BLACK. Compare emission scale0 three runs all colored dark.54. Tiny positive emission (negligible <1e-6 contribution) reproduces black banners, so direct emission math/NaN is not required; difference between exact0 (compiler folds load/add away) and1e-6 (emission load/add retained) is workload/timing."
   }
 }
