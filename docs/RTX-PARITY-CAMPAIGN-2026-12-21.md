@@ -1479,3 +1479,28 @@ exit; the file has been re-aligned after this launch.
   rendered1217/presented2154, uplift **1.77×**, prepareOk1217/1217, guard released, HUD
   failures0; vanilla startup atlas sprites1332 flags0. Main unchanged except docs; gates
   remain those from round47; merged integration branch still isolated, banner blocker open.
+
+## Round 60 addendum — RT shadows OFF colours banners; black defect tied to RT shadow pass/mask, not proxies
+
+- Merged build51ffd7c4/jar2ed1313f + calibrated final zip, fresh Foundry5 with
+  **`rt_shadows=0`** (`diag-noshadows2`, fresh job id because cancelled-suite state held old
+  id): 5/5 captures OK; every row emits expected diagnostic warnings `settle timeout (TLAS
+  never stopped growing)` + `no mask texture available for sampling (rt_shadows off?)` ->
+  not shippable. Images: hero140.4, be-pan luma121.4 dark<8 **.509%**, **all five banners
+  visibly COLORED**; no black instance.
+- Combined with rounds58–59: black banners occur only with `rt_shadows=1`, alternate across
+  identical runs, and persist with ALL path-trace proxies disabled (`DX12_PT_PROXIES=0`).
+  Therefore black banners are tied to the **RT sun-shadow pass/mask interaction with banner
+  cloth**, not proxy boxes, emission calibration, or missing textures. Next investigate RT
+  shadow visibility/mask handling for block-entity/entity-banner pixels (and why it flips
+  nondeterministically); shadows-off is diagnostic only.
+- Evidence copied under `docs/evidence/redstone-pbr-1.1-final-zip-20261222/`
+  (`noshadows-foundry.jsonl`, colored be-pan PNG, summary key
+  `round60_shadows_off_isolation`); FINAL-PACK-LIVE-TEST updated.
+- **Round-60 live hand-back:** canonical jar58698790/DLL02877688 restored to factory from
+  preserved copy; calibrated pack removed/options restored; world reset template hash OK,
+  resourcePacks[], clouds true/128, configs aligned. Tracked live client **PID 23360**
+  (owned48) in-world live-forest all-on: launch row **50.7 fps**, masks raw/resolved
+  **0.9990/0.9900**, capture yes; steady FG t≈36.6 s: rendered1226/presented2180, uplift
+  **1.78×**, prepareOk1226/1226, guard released, HUD failures0; vanilla startup atlas
+  sprites1332 flags0. Main advanced docs/evidence only; merged branch still isolated.

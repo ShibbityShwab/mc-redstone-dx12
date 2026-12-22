@@ -44,5 +44,10 @@
   "round58_banner_diagnosis": {
     "identical_config_repeat": "merged build jar2ed1313f/DLL51ffd7c4 + calibrated final zip final-em1_32, fresh reset Foundry5 mergedcal2: 5/5 captures OK warnings[]; hero140.5, be-pan luma122.4 dark<8 .541%, banners COLORED visually. Same exact config mergedcal earlier was black dark<8 1.433% -> nondeterminism confirmed.",
     "all_proxies_disabled": "set DX12_PT_PROXIES=0 env propagated (log entity proxies disabled by DX12_PT_PROXIES=0 proxy-off control); merged build+calibrated final zip Foundry5 proxyoff: 5/5 captures OK warnings[]; hero140.4, be-pan luma121.5 dark<8 1.446%, banners BLACK visually. So black banners persist with ALL path-trace proxies disabled -> not proxy self-shadow/TLAS boxes; earlier proxy correlation was coincidental."
+  },
+  "round60_shadows_off_isolation": {
+    "config": "merged build51ffd7c4/jar2ed1313f + calibrated final zip, rt_shadows=0 while rt_path_trace=1/others all-on; fresh reset Foundry5 diag-noshadows2",
+    "result": "5/5 captures OK; every row diagnostic warnings [settle timeout TLAS never stopped growing, no mask texture available for sampling (rt_shadows off?)] as expected for shadows-off; hero140.4, be-pan luma121.4 dark<8 .509%, all five banners visibly COLORED. No black-banner instance under shadows off.",
+    "interpretation": "Banner blackening is tied to the RT-shadows-on pass (black runs occur only with rt_shadows=1; shadows-off colors them but emits expected diagnostic warnings). All path-trace proxies disabled did not prevent black under rt_shadows=1, so it is not proxy boxes; likely RT sun shadow visibility/mask handling on banner cloth (possibly self/entity-shadow or mask misclassification). shadows-off is diagnostic only, not a shippable fix."
   }
 }

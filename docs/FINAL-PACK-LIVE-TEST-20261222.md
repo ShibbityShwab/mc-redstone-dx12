@@ -151,3 +151,21 @@ restored from preserved known-good canonical artifacts after tests.
   world reset, options/profile aligned. A cleaner next isolation would toggle one subsystem
   with its dependent flags (e.g. path_trace=0 with NRC/denoise-requiring path flags off, or
   `rt_shadows=0` alone in a separate run), not leave the all-on path flags half-enabled.
+
+## Round 60 — RT shadows OFF colours the banners (diagnostic only)
+
+- Deployed merged build jar2ed1313f/DLL51ffd7c4 + calibrated final zip, fresh-reset Foundry5
+  with **`rt_shadows=0`** and path tracer/other flags unchanged (`diag-noshadows2`; fresh
+  job id because cancelled-suite state held the old id). 5/5 captures OK.
+- Every row carries the expected diagnostic warnings `settle timeout (TLAS never stopped
+  growing)` and `no mask texture available for sampling (rt_shadows off?)`, so this is
+  **not shippable**.
+- Images: hero140.4, be-pan luma121.4 dark<8 **.509%**, **all five banners visibly
+  COLORED**; no black-banner instance.
+- Combined with round58: black banners occur only with `rt_shadows=1`, alternate across
+  identical runs, and persist with **all path-trace proxies disabled**. Therefore the
+  defect is tied to the **RT sun-shadow pass/mask interaction with banner cloth**, not
+  path-trace proxy boxes, pack emission calibration, or missing banner textures.
+- Evidence: `docs/evidence/redstone-pbr-1.1-final-zip-20261222/noshadows-foundry.jsonl`,
+  `noshadows-foundry-bepan-colored.png`, summary key `round60_shadows_off_isolation`.
+  Canonical runtime restored; merged branch still isolated; release blocker open.
