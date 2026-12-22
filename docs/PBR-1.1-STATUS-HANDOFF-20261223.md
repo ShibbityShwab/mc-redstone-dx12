@@ -69,3 +69,22 @@
 - Latest detailed experiment log lives in `docs/FINAL-PACK-LIVE-TEST-20261222.md` and
   `docs/RTX-PARITY-CAMPAIGN-2026-12-21.md`; evidence in
   `docs/evidence/redstone-pbr-1.1-final-zip-20261222/`.
+
+## Addendum after rounds 75–78 — timing-sensitive preview defect (latest conclusion)
+
+- Disabling the path-preview additive emission term exactly
+  (`DX12_PT_PRIMARY_EMISSION_SCALE=0`) gave **3/3 coloured** fresh Foundry runs
+  (dark<8 .540/.542/.541%, warnings[]). A visually negligible non-zero scale
+  (`0.000001`, log-confirmed) brought the **black banners back** (dark<8 1.436%,
+  warnings[]). The difference is most likely compiler constant-folding removing/retaining
+  the emission load/add and changing workload/timing; a finite positive 1e-6 contribution
+  cannot turn coloured cloth pure zero, and NaN would persist at either scale.
+- Guided modulation ON (`DX12_PT_GUIDED_MODULATION=1`) was negative: be-pan banners still
+  dark (ambient lifted them above dark<8 so the metric read 0.0%, visual inspection needed)
+  and lamp flyover showed pink flame/smoke ghost artifacts.
+- The native dump/readback APIs are intentional stubs (`exports/w3.rs` lines96–107,122–129),
+  so carrier readback evidence needs a new native helper. A bounded synchronization/fence
+  experiment between raster colour completion and the preview carrier copy is the next
+  concrete test; no code/default was changed.
+- Live factory canonical verified after rounds 75–77: PID12952, owned48, launch53.2 fps,
+  masks1.0/1.0, FG1115/1954 uplift1.75, prepareOk1115/1115, guard released, HUD failures0.
