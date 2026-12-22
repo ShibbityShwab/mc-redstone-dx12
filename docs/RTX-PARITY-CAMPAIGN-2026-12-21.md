@@ -1360,3 +1360,42 @@ exit; the file has been re-aligned after this launch.
   guard released, HUD failures0; vanilla startup atlas sprites1332 flags0 size2048.
 - No code/docs outside this note changed; round54 tests130 OK/1 skipped and round47 gates
   remain valid. Goal active; not complete.
+
+## Round 56 addendum — user intent reset; first live test of FINAL branch pack zip
+
+- After the independent council review, resumed goal with user-focused direction: test the
+  actual final resource-pack archive from the user's separate worktree, reconcile with
+  current main, demonstrate visible PBR benefit without asking the user to referee internal
+  candidates. Details `docs/FINAL-PACK-LIVE-TEST-20261222.md`.
+- **Final archive tested live for the first time:** branch `feat/redstone-pbr-1.1` commit
+  `64adcaf` (ahead1/behind main47), `.agents/worktrees/dsh-95668fda-c3de/dist/RedstonePBR-1.1.0.zip`
+  8,202,794 B sha256 `a466b0ea…`, 14,433 entries, sidecars relocated under
+  `textures/labpbr/block` (2,644), all14 environment textures retained. Raw archive
+  installed on main9325617 canonical jar58698790/DLL02877688, fresh reset, focused serial
+  Atrium5+Foundry5 (`finalzip-20261223-*`): both jobs passed, **10/10 captures OK,
+  warnings[]**, startup `sprites=1332 labpbr_s=1322 labpbr_n=1322 decodeFail=0 flags=3
+  size=2048x2048 _s.emissiveTexels=67014 _s.alpha255=0`.
+- **Raw final zip is not acceptable as-is:** Atrium highlights clip badly — hero luma126.2
+  p99253.3 all≥245 **1.1313%**, glass-vault p99254.0/1.2947%, ember-apse p99254.1/2.2193%,
+  with blown chandelier/lamps and white flame-like streaks on walls/floor. Foundry be-pan
+  shows **black banners again** (warnings[], dark<8 1.443%, others≤.108%); hero luma142.0
+  p99220.5. Raw zip must not ship as-is.
+- **Integration check:** `git merge-tree --write-tree main feat/redstone-pbr-1.1` exit0
+  clean tree `b3a446d8…`. Branch renderer/Java differences vs current main are only four
+  feature files; branch adds `_s.B` porosity→roughness nudge (+0.08·porosity·(1−roughness)),
+  SSS>64 diffuse sun wrap (wrap0.10·sss), `_n.A` height decode and height-gated AO
+  (`ao+0.10·height·(1−ao)`) attenuating local block-light diffuse and primary diffuse
+  indirect only; no parallax; emission formula unchanged (`*4.0`), so branch shading alone
+  will not fix raw zip clipping. Evidence archived under
+  `docs/evidence/redstone-pbr-1.1-final-zip-20261222/` including branch-vs-main shader diff.
+- **Next:** merge/rebase branch onto a current-main integration worktree, build/tests,
+  calibrate final archive emission (e.g. helper1/32 on this final zip) and diagnose banner
+  blackness under final pack, run full29 + visual before/after. Lead-owned; no user
+  technical approval needed for internal test vector.
+- **Round-56 live hand-back:** final zip removed/options restored, world reset template
+  hash OK, resourcePacks[], clouds true/128, no cloudStatus residue, configs aligned.
+  Canonical jar58698790/DLL02877688 unchanged. Tracked live client **PID 17960** (owned48)
+  in-world live-forest all-on: launch row **50.9 fps**, masks **1.0000/1.0000**, capture
+  yes; latest FG line guard released, prepareOk1262/1262, prepareFail0, HUD failures0
+  (uplift1.45× at t≈46.7 s was below earlier runs'1.77–1.79×; noted, not a gate failure);
+  vanilla startup atlas sprites1332 flags0.
