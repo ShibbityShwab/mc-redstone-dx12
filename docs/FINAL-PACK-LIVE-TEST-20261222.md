@@ -169,3 +169,29 @@ restored from preserved known-good canonical artifacts after tests.
 - Evidence: `docs/evidence/redstone-pbr-1.1-final-zip-20261222/noshadows-foundry.jsonl`,
   `noshadows-foundry-bepan-colored.png`, summary key `round60_shadows_off_isolation`.
   Canonical runtime restored; merged branch still isolated; release blocker open.
+
+## Round 61 — shadow-mask code inspection (no code change yet)
+
+`renderer/crates/shaders/hlsl/rt_sun_cone_shadow.hlsl` shows how the RT shadow pass
+produces the visibility used when `rt_shadows=1`:
+
+- It loads a depth value per pixel (`DepthTex.Load`), treats depth≤1e-6 as sky, requires all
+  four neighbours to be geometry, reconstructs world positions `P`, builds a normal from
+  central depth differences (`cross(Pu-Pd, Pr-Pl)`), flips it toward the camera, and offsets
+  the ray origin by `normalOffset + 0.05*(1-nDotL)` along that normal (lines175–243).
+- It then traces `RT_SUN_CONE_SAMPLES` cone rays toward the sun with opaque first-hit rays
+  and writes `visibility` to the mask (lines281–343).
+- Because all path-trace proxies were disabled in round58, banners are not in the
+  proxy-instance TLAS; the remaining likely cause is the **mask value computed for banner
+  pixels from the depth/normal reconstruction (or the depth content at the time the mask is
+  dispatched)**. Thin vertical cloth next to a deep background can produce a bogus
+  reconstructed normal/origin, and depending on what depth/previous-frame state is present
+  at mask time the banner can end up with visibility0 (black) or correctly lit.
+- Candidate renderer fixes to test in the isolated merged worktree: (a) treat depth
+  discontinuities / tiny central-difference normal as unshadowed for thin silhouette pixels
+  instead of returning an arbitrary normal; (b) raise/clamp the normal-offset bias for
+  near-planar grazing pixels; (c) determine whether the shadow mask is dispatched before or
+  after banner/block-entity depth is committed and align it so banner pixels see their own
+  depth. This is a hypothesis; no change has been made or claimed as fixed.
+- Main unchanged; canonical runtime/live client remain on jar58698790/DLL02877688; merged
+  branch remains isolated until banners are stable.

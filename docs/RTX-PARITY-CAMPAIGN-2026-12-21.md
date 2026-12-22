@@ -1504,3 +1504,19 @@ exit; the file has been re-aligned after this launch.
   **0.9990/0.9900**, capture yes; steady FG t≈36.6 s: rendered1226/presented2180, uplift
   **1.78×**, prepareOk1226/1226, guard released, HUD failures0; vanilla startup atlas
   sprites1332 flags0. Main advanced docs/evidence only; merged branch still isolated.
+
+## Round 61 addendum — RT shadow-mask inspection points to depth/normal reconstruction on banner pixels
+
+- Code inspection (no code change, no GPU run): `rt_sun_cone_shadow.hlsl` reconstructs world
+  position P from depth, requires geometry neighbours, derives normal from central depth
+  differences `cross(Pu-Pd, Pr-Pl)`, flips toward camera, offsets ray origin by
+  `normalOffset+0.05*(1-nDotL)`, and traces opaque sun-cone rays; writes visibility mask.
+- With all path-trace proxies disabled, banner geometry is not a proxy TLAS instance; the
+  remaining suspect is the **shadow mask value on banner pixels** from depth/normal
+  reconstruction (thin vertical cloth in front of deep background can yield a bogus
+  normal/origin), or depth content/ordering at mask dispatch time flipping between runs.
+  Candidate experiments: treat depth-discontinuity/tiny-normal silhouette pixels as
+  unshadowed; raise/clamp grazing bias; verify mask dispatch ordering vs banner depth commit.
+  Hypothesis only, not claimed fixed.
+- Docs updated (`FINAL-PACK-LIVE-TEST-20261222.md`); main unchanged; canonical runtime/PID
+  23360 from round60 remain running, merged branch isolated, banner blocker open.
