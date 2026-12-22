@@ -1638,6 +1638,28 @@ exit; the file has been re-aligned after this launch.
   is not overwritten frame-to-frame. No code merged; main docs only; canonical runtime/live
   PID9972 from round67 remain, merged branch isolated at67c5e79, banner blocker open.
 
+## Round 69 addendum — clean rt_path_trace=0 hybrid colours banners (legacy profile diagnostic only)
+
+- Merged build+DLL51ffd7c4 jar2ed1313f + calibrated final zip, fresh Foundry5 `hybridclean`
+  with rt_shadows=1, rt_path_trace=0, rt_nrc=0, rt_denoise=0, rt_hand_denoise=0, amd_fg=0,
+  rtx_lights=0, rtx_sky=0, rtx_reflections=0, rt_lighting=0: 5/5 captures OK warnings[];
+  hero136.9, be-pan luma112.7 dark<8 11.21%. **Diagnostic only:** legacy hybrid profile
+  produces severe black RT-shadow blobs/black roof regions and captures vanilla hotbar
+  (FG off); not shippable quality.
+- Diagnostic value: with rt_shadows=1 driver/RT scene active but path-trace preview off, all
+  five banners visibly COLORED. So black banners specifically require path-trace preview
+  route, not generic rt_shadows/driver active; with round67 negative late refresh defect is
+  narrowed to path-trace preview/carrier handling. Evidence hybridclean JSONL + PNG, summary
+  key round69_clean_hybrid_path_off; FINAL-PACK updated.
+- **Round-69 live hand-back:** canonical jar58698790/DLL02877688 restored from preserved copy;
+  calibrated pack removed/options restored & config aligned pre-launch; world reset hash OK,
+  resourcePacks[], clouds true/128 no cloudStatus; launch log effective row rt_shadows=1
+  (other all-on flags aligned). Tracked live client **PID 13404** (owned48) live-forest all-on:
+  launch row **51.1 fps**, masks raw/resolved **1.0000/0.9940**, capture yes; steady FG
+  t≈33.0 s: rendered1152/presented2027, uplift **1.76×**, prepareOk1152/1152, guard released,
+  HUD failures0; vanilla startup atlas sprites1332 flags0. Main docs/evidence only; merged
+  branch isolated at67c5e79, banner blocker open.
+
 ## Round 66 addendum — Stage-C history ruled out; black is upstream in colorCopy carrier
 
 - Code read `Dx12PathTracePass.COMPOSITE_HISTORY_PS` lines505–517/1926–1962: history is

@@ -339,3 +339,21 @@ produces the visibility used when `rt_shadows=1`:
   target (or compare its banner region) immediately before the carrier copy on a black run,
   and/or run with the preview tonemap writing to a separate target so the live carrier is not
   overwritten frame-to-frame. No code change merged; only docs updated this round.
+
+## Round 69 — clean path-trace-OFF hybrid run: banners coloured, but profile is diagnostic only
+
+- Ran merged build + calibrated final zip on fresh Foundry5 with `rt_shadows=1` but
+  `rt_path_trace=0, rt_nrc=0, rt_denoise=0, rt_hand_denoise=0, amd_fg=0, rtx_lights=0,
+  rtx_sky=0, rtx_reflections=0, rt_lighting=0` (`hybridclean`, overrides read back correctly).
+  5/5 captures OK, warnings[]; hero luma136.9, be-pan luma112.7, dark<8 11.21%.
+- **Important visual caveat:** the legacy hybrid path under this stripped profile produces
+  severe black RT-shadow blobs/black roof regions across the floor/blocks and the vanilla
+  hotbar is captured (FG off); this is **diagnostic only, not a shippable quality profile**.
+- Diagnostic value: with `rt_shadows=1` (driver/RT scene active) but the **path-trace preview
+  path off**, all five banners are visibly **coloured**. Therefore black banners specifically
+  require the **path-trace preview route**, not merely `rt_shadows=1`/driver-active state.
+  Combined with the round67 negative late-refresh, the defect is narrowed to path-trace
+  preview/carrier handling (rather than generic raster or RT-scene activation).
+- Evidence archived under `docs/evidence/redstone-pbr-1.1-final-zip-20261222/`:
+  `hybridclean-foundry.jsonl`, `hybridclean-foundry-bepan-colored-shadowartifacts.png`,
+  summary key `round69_clean_hybrid_path_off`.
