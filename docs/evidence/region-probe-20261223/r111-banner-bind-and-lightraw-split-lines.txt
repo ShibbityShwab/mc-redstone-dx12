@@ -1,0 +1,1 @@
+[18:44:44] [Worker-Main-8/INFO]: [STDERR]: [dx12-java] banner diag split active pipeline=minecraft:pipeline/entity_banner_pattern expr=float4(bannerTex.r, lightMapColor.r, vertexColor.r, 1.0f) where bannerTex=Sampler0.Sample(_Sampler0_sampler, texCoord0)
