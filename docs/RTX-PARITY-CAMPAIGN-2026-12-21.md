@@ -1660,6 +1660,23 @@ exit; the file has been re-aligned after this launch.
   HUD failures0; vanilla startup atlas sprites1332 flags0. Main docs/evidence only; merged
   branch isolated at67c5e79, banner blocker open.
 
+## Round 70 addendum — path preview writes back into live colour; self-sustaining black hypothesis
+
+- Synthesized invariants: hybrid path_trace=0 rt_shadows=1 colored; plain raster rt_shadows=0
+  colored; path preview rt_path_trace=1 alternates. Guided-off preview returns carrier exactly
+  plus positive emission; history clamp cannot zero; late same-list color→colorCopy refresh
+  before preview still black 2/3. Remaining consistent explanation: preview tonemap Pass2
+  overwrites live world-colour target (`Dx12PathTracePass.run` writes `color`), and on a black
+  run writes black/missing banner carrier into that target; result persists into next raster
+  frame's colour target, so corruption may be self-sustaining across frames rather than the
+  original raster draw.
+- Testable prediction: separate preview tonemap output target (or read back carrier/emission/
+  history before Pass2) should leave live raster target colored across repeats; dumping
+  colorCopy immediately after line1038 on a black run should show whether already black.
+  Needs debug readback/separate-target instrumentation. No code changed/merged; hypothesis
+  unconfirmed. Main docs only; canonical runtime/live PID13404 from round69 remain; merged
+  branch isolated67c5e79; banner blocker open.
+
 ## Round 66 addendum — Stage-C history ruled out; black is upstream in colorCopy carrier
 
 - Code read `Dx12PathTracePass.COMPOSITE_HISTORY_PS` lines505–517/1926–1962: history is

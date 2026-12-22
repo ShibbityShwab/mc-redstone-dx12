@@ -357,3 +357,25 @@ produces the visibility used when `rt_shadows=1`:
 - Evidence archived under `docs/evidence/redstone-pbr-1.1-final-zip-20261222/`:
   `hybridclean-foundry.jsonl`, `hybridclean-foundry-bepan-colored-shadowartifacts.png`,
   summary key `round69_clean_hybrid_path_off`.
+
+## Round 70 — reconciling the invariants: preview writes back into the same colour target
+
+- Putting the proven pieces together: hybrid `rt_path_trace=0` (driver active, `rt_shadows=1`)
+  gives coloured banners; plain raster (`rt_shadows=0`) gives coloured banners; path-preview
+  `rt_path_trace=1` alternates coloured/black. The Java preview with guided modulation OFF
+  returns `lerp(sceneLinear, outColor, coverage)` where `outColor=sceneLinear` (carrier), plus
+  positive emission, and its history clamp cannot zero a pixel. A late same-list
+  `color→colorCopy` refresh before the preview still left banners black in 2/3 runs.
+- The remaining explanation consistent with all of those: the preview's **tonemap pass
+  overwrites the live world-colour target** (`Dx12PathTracePass.run` Pass2 writes `color`),
+  and on a black run it writes a black/missing banner carrier into that target; that frame's
+  result (or its persistence into the next frame's raster colour target) stays black at
+  banner pixels, even though a fresh hybrid/raster frame without preview would colour them.
+  In other words the corruption may be **self-sustaining across frames** once the preview
+  writes it, rather than present in the original raster draw of that frame.
+- Testable prediction: if preview tonemap writes to a separate colour target (or if the
+  carrier/emission/history outputs are read back before Pass2), the live raster target should
+  retain coloured banners across repeated runs; alternatively dumping `colorCopy` right after
+  line1038 on a black run should show whether it is already black before the preview. This
+  needs a debug readback/separate-target instrumentation — no code changed or merged this
+  round. Hypothesis is not yet confirmed.
