@@ -138,3 +138,16 @@ restored from preserved known-good canonical artifacts after tests.
 - Evidence copied under `docs/evidence/redstone-pbr-1.1-final-zip-20261222/`
   (`mergedcal2-*`, `proxyoff-*` JSONLs/PNGs; summary keys `round58_banner_diagnosis`).
   Canonical main/runtime untouched; merged integration branch still isolated.
+
+## Round 59 — `rt_path_trace=0` isolation attempt aborted (invalid all-on combination)
+
+- Deployed merged build + calibrated final pack for a Foundry5 diagnostic suite with
+  `rt_path_trace=0` (shadows/NRC/other all-on flags left at profile values) and
+  `rt_shadows=0`. The first variant captured only `foundry-hero` (no banners in view) and
+  then stalled; no further rows/artifacts were produced, the job remained `running`, and the
+  suite was cancelled. No banner-colour evidence was obtained from this attempt; the
+  `rt_path_trace=0` mixed all-on combination is not a valid diagnostic profile as launched.
+- Canonical runtime was restored immediately: jar58698790/DLL02877688, no pack, template
+  world reset, options/profile aligned. A cleaner next isolation would toggle one subsystem
+  with its dependent flags (e.g. path_trace=0 with NRC/denoise-requiring path flags off, or
+  `rt_shadows=0` alone in a separate run), not leave the all-on path flags half-enabled.

@@ -1460,3 +1460,22 @@ exit; the file has been re-aligned after this launch.
   capture yes; latest FG at t≈66.9 s: rendered1982/presented2844, uplift **1.43×**
   (below earlier 1.76–1.79× runs; noted, prepareOk1982/1982, guard released, HUD failures0);
   vanilla startup atlas sprites1332 flags0. No code change on main; docs/evidence only.
+
+## Round 59 addendum — path-trace-off isolation stalled; aborted and live restored
+
+- Deployed merged build51ffd7c4 jar2ed1313f + calibrated final zip for diagnostic suite
+  `diag-nopathtrace` (`rt_path_trace=0` with other all-on flags including NRC still on) and
+  `diag-noshadows` (`rt_shadows=0`). First variant captured only `foundry-hero` (no banners
+  visible), then stalled with job still running; no further artifacts. Cancelled job; no
+  banner-colour evidence obtained. The path-trace-off mixed all-on combination is not a
+  valid clean diagnostic as launched; next attempt should toggle a subsystem with its
+  dependent flags consistently (path_trace=0 with NRC/path-dependent flags off; shadows=0
+  alone in a separate job).
+- **Round-59 live hand-back:** canonical jar58698790/DLL02877688 restored to factory from
+  preserved known-good copy; calibrated final pack removed/options restored; world reset
+  template hash OK, resourcePacks[], clouds true/128, configs aligned (no rt_reflections
+  typo). Tracked live client **PID 24200** (owned48) in-world live-forest all-on: launch
+  row **46.7 fps**, masks raw/resolved **0.9990/0.9500**, capture yes; steady FG t≈36.5 s:
+  rendered1217/presented2154, uplift **1.77×**, prepareOk1217/1217, guard released, HUD
+  failures0; vanilla startup atlas sprites1332 flags0. Main unchanged except docs; gates
+  remain those from round47; merged integration branch still isolated, banner blocker open.
