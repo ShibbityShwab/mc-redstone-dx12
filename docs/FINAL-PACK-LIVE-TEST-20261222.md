@@ -319,3 +319,23 @@ produces the visibility used when `rt_shadows=1`:
   `67c5e79`, not merged). Evidence `refresh{1,2,3}-foundry.jsonl`,
   refresh1 colored/refresh2 black PNGs, summary key
   `round67_late_carrier_refresh_experiment`.
+
+## Round 68 — descriptor/state-leak inspection after the negative late-copy test
+
+- Java `Dx12ShaderPackRenderer.pushDescriptors` (lines1296–1380) has no descriptor cache: its
+  scratch arrays are filled per call and handed synchronously to `Dx12Native.dx12PushDescriptors`;
+  `invalidate()` only releases pipelines/views/intermediates. Native `state.rs` lines7665–7745
+  rebuilds the typed binding list for every call and forwards to `context.push_descriptors`.
+  So there is no obvious stale Java descriptor scratch that could explain banners only.
+- Native `gpu` copy (`cmd.rs` lines2338–2399) emits `transition_texture(source,CopySource)` and
+  `transition_texture(destination,CopyDest)` around `CopyTextureRegion`, then returns both to
+  Common; a missing barrier is therefore not obvious at this call site either. A state-tracker
+  mismatch or draw/pipeline-state leak left by the driver's full-screen passes remains possible
+  but is not proven.
+- What the round67 negative test does narrow: a late `color→colorCopy` copy before
+  `tryPathTrace` still leaves banners black 2/3 runs, so either (a) the live world-colour target
+  already has black/dark banner draws while the driver is active, or (b) both copy attempts hit
+  the same unresolved resource-state hazard. Next diagnostic: read back/dump the live colour
+  target (or compare its banner region) immediately before the carrier copy on a black run,
+  and/or run with the preview tonemap writing to a separate target so the live carrier is not
+  overwritten frame-to-frame. No code change merged; only docs updated this round.

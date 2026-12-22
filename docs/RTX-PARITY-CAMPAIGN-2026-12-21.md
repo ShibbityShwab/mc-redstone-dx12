@@ -1621,6 +1621,23 @@ exit; the file has been re-aligned after this launch.
   failures0; vanilla startup atlas sprites1332 flags0. Main docs/evidence only; banner
   blocker open.
 
+## Round 68 addendum — descriptor/copy state inspection; no merged code change
+
+- Java `Dx12ShaderPackRenderer.pushDescriptors` lines1296–1380: no Java descriptor cache;
+  scratch arrays filled per call handed synchronously to native `dx12PushDescriptors`;
+  `invalidate()` releases pipelines/views/intermediates only. Native `state.rs` 7665–7745
+  rebuilds typed bindings per call and forwards. No obvious stale Java scratch suspect.
+- Native `gpu` copy `cmd.rs` 2338–2399 transitions source CopySource/destination CopyDest,
+  records CopyTextureRegion, returns both Common; missing barrier not obvious at call site.
+  State-tracker mismatch or draw/pipeline state leak from driver full-screen passes remains
+  possible but unproven.
+- Round67 negative late-copy test narrows: either live world-colour target already has
+  black/dark banner draws while driver active, or both copy attempts hit same resource-state
+  hazard. Next diagnostic: read back/dump live colour target banner region just before
+  carrier copy on a black run, and/or write preview tonemap to separate target so live carrier
+  is not overwritten frame-to-frame. No code merged; main docs only; canonical runtime/live
+  PID9972 from round67 remain, merged branch isolated at67c5e79, banner blocker open.
+
 ## Round 66 addendum — Stage-C history ruled out; black is upstream in colorCopy carrier
 
 - Code read `Dx12PathTracePass.COMPOSITE_HISTORY_PS` lines505–517/1926–1962: history is
