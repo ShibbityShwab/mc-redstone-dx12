@@ -1,0 +1,1062 @@
+{
+  "batches": [
+    {
+      "first_pass_valid": 120,
+      "format_retries": 0,
+      "index": 0,
+      "rejected_items": 0,
+      "repair_requests": 0,
+      "repaired_entries": 0,
+      "requested": 120
+    },
+    {
+      "first_pass_valid": 120,
+      "format_retries": 0,
+      "index": 1,
+      "rejected_items": 0,
+      "repair_requests": 0,
+      "repaired_entries": 0,
+      "requested": 120
+    },
+    {
+      "first_pass_valid": 120,
+      "format_retries": 0,
+      "index": 2,
+      "rejected_items": 0,
+      "repair_requests": 0,
+      "repaired_entries": 0,
+      "requested": 120
+    },
+    {
+      "first_pass_valid": 120,
+      "format_retries": 0,
+      "index": 3,
+      "rejected_items": 0,
+      "repair_requests": 0,
+      "repaired_entries": 0,
+      "requested": 120
+    },
+    {
+      "first_pass_valid": 120,
+      "format_retries": 0,
+      "index": 4,
+      "rejected_items": 0,
+      "repair_requests": 0,
+      "repaired_entries": 0,
+      "requested": 120
+    },
+    {
+      "first_pass_valid": 120,
+      "format_retries": 0,
+      "index": 5,
+      "rejected_items": 0,
+      "repair_requests": 0,
+      "repaired_entries": 0,
+      "requested": 120
+    },
+    {
+      "first_pass_valid": 120,
+      "format_retries": 0,
+      "index": 6,
+      "rejected_items": 0,
+      "repair_requests": 0,
+      "repaired_entries": 0,
+      "requested": 120
+    },
+    {
+      "first_pass_valid": 120,
+      "format_retries": 0,
+      "index": 7,
+      "rejected_items": 0,
+      "repair_requests": 0,
+      "repaired_entries": 0,
+      "requested": 120
+    },
+    {
+      "first_pass_valid": 120,
+      "format_retries": 0,
+      "index": 8,
+      "rejected_items": 0,
+      "repair_requests": 0,
+      "repaired_entries": 0,
+      "requested": 120
+    },
+    {
+      "first_pass_valid": 120,
+      "format_retries": 0,
+      "index": 9,
+      "rejected_items": 0,
+      "repair_requests": 0,
+      "repaired_entries": 0,
+      "requested": 120
+    },
+    {
+      "first_pass_valid": 120,
+      "format_retries": 0,
+      "index": 10,
+      "rejected_items": 0,
+      "repair_requests": 0,
+      "repaired_entries": 0,
+      "requested": 120
+    },
+    {
+      "first_pass_valid": 2,
+      "format_retries": 0,
+      "index": 11,
+      "rejected_items": 0,
+      "repair_requests": 0,
+      "repaired_entries": 0,
+      "requested": 2
+    }
+  ],
+  "batching": {
+    "batch_size": 120,
+    "batches": 12,
+    "format_retries": 0,
+    "rejected_items": 0,
+    "repair_requests": 0,
+    "repaired_entries": 0,
+    "workers": 3
+  },
+  "cache_sha256": "d5372271281f130ceb75407a3f9478012486fa5edd8a04fe91824c6c9a495211",
+  "cache_sha256_ai_raw_recorded": "95427399613fdff422da7a586ce3e51655f7db78d898586bdd7c0e6ff9bb262b",
+  "generated_at": "2026-12-21T09:56:38Z",
+  "lead_review": {
+    "ai_profile_histogram": {
+      "concrete": 16,
+      "crying_obsidian": 1,
+      "crystal": 11,
+      "deepslate": 19,
+      "emitter_bright": 11,
+      "emitter_glow": 61,
+      "fabric": 133,
+      "foliage": 173,
+      "generic_decor": 157,
+      "glass": 35,
+      "grass": 9,
+      "ice": 20,
+      "lava": 3,
+      "masonry": 28,
+      "metal_copper": 52,
+      "metal_copper_lit": 8,
+      "metal_gold": 4,
+      "metal_iron": 30,
+      "metal_rough": 6,
+      "obsidian": 4,
+      "plant_flesh": 61,
+      "porous": 2,
+      "rail": 8,
+      "redstone": 16,
+      "sculk": 19,
+      "snow": 3,
+      "soil": 21,
+      "stone_granular": 43,
+      "stone_rough": 51,
+      "stone_smooth": 47,
+      "terracotta": 38,
+      "water": 3,
+      "wax_slime": 26,
+      "wood_bark": 37,
+      "wood_planks": 139,
+      "wood_smooth": 27
+    },
+    "cache_sha256_after": "d5372271281f130ceb75407a3f9478012486fa5edd8a04fe91824c6c9a495211",
+    "cache_sha256_before": "79323a93a5125f7b15c2cef36b89e398775128718f2ec772cdee7cfb9d595d52",
+    "description": "Lead visual/semantic review of Gemini proposals (inert/unlit surfaces, emissive variants, glow modes) plus second adversarial-review refinements: uniform warm emission for all lit candles, full-surface glow lichen, non-emissive dim vault ejecting tops, nine metal mislabels, rail_steel mixed rail mask, and enrichment family consistency fixes.",
+    "override_count": 81,
+    "overrides": [
+      {
+        "ai_profile": "redstone",
+        "name": "redstone_block",
+        "reason": "Inert block of compressed redstone is a rough mineral block; it does not emit light.",
+        "reviewed_profile": "stone_rough"
+      },
+      {
+        "ai_profile": "redstone",
+        "name": "redstone_dust_dot",
+        "reason": "Unlit redstone dust is a greyscale runtime tint mask, not a light source.",
+        "reviewed_profile": "generic_decor"
+      },
+      {
+        "ai_profile": "redstone",
+        "name": "redstone_dust_line0",
+        "reason": "Unlit redstone dust is a greyscale runtime tint mask, not a light source.",
+        "reviewed_profile": "generic_decor"
+      },
+      {
+        "ai_profile": "redstone",
+        "name": "redstone_dust_line1",
+        "reason": "Unlit redstone dust is a greyscale runtime tint mask, not a light source.",
+        "reviewed_profile": "generic_decor"
+      },
+      {
+        "ai_profile": "redstone",
+        "name": "redstone_dust_overlay",
+        "reason": "Fully transparent redstone dust overlay/master mask: zero opaque texels, so neutral cutout sidecars are required.",
+        "reviewed_profile": "generic_decor"
+      },
+      {
+        "ai_profile": "redstone",
+        "name": "redstone_lamp",
+        "reason": "Unlit redstone lamp is a non-emissive manufactured block; redstone_lamp_on remains emitter_glow.",
+        "reviewed_profile": "stone_smooth"
+      },
+      {
+        "ai_profile": "redstone",
+        "name": "redstone_torch_off",
+        "reason": "Unlit redstone torch has no glowing head; the lit redstone_torch remains the emissive redstone profile.",
+        "reviewed_profile": "generic_decor"
+      },
+      {
+        "ai_profile": "redstone",
+        "name": "comparator",
+        "reason": "Unpowered comparator base has no glowing on-state torch pixels; comparator_on remains redstone.",
+        "reviewed_profile": "stone_smooth"
+      },
+      {
+        "ai_profile": "redstone",
+        "name": "repeater",
+        "reason": "Unpowered repeater base has no glowing on-state torch pixels; repeater_on remains redstone.",
+        "reviewed_profile": "stone_smooth"
+      },
+      {
+        "ai_profile": "redstone",
+        "name": "observer_back",
+        "reason": "Unpowered observer back is dark stone; observer_back_on remains the redstone emitter.",
+        "reviewed_profile": "stone_rough"
+      },
+      {
+        "ai_profile": "redstone",
+        "name": "target_side",
+        "reason": "Inert target-block concentric cloth rings, not an emitter.",
+        "reviewed_profile": "fabric"
+      },
+      {
+        "ai_profile": "redstone",
+        "name": "target_top",
+        "reason": "Inert target-block concentric cloth rings, not an emitter.",
+        "reviewed_profile": "fabric"
+      },
+      {
+        "ai_profile": "sculk",
+        "name": "sculk_shrieker_top",
+        "reason": "Sculk shrieker top is dark stone with pale bone corners and contains no cyan glow pixels.",
+        "reviewed_profile": "stone_rough"
+      },
+      {
+        "ai_profile": "sculk",
+        "name": "sculk_catalyst_bottom",
+        "reason": "Sculk catalyst underside is dense non-emissive organic tissue; only the bloom faces emit.",
+        "reviewed_profile": "plant_flesh"
+      },
+      {
+        "ai_profile": "sculk",
+        "name": "sculk_sensor_bottom",
+        "reason": "Sculk sensor underside is dense non-emissive organic tissue.",
+        "reviewed_profile": "plant_flesh"
+      },
+      {
+        "ai_profile": "sculk",
+        "name": "sculk_shrieker_bottom",
+        "reason": "Sculk shrieker underside is dense non-emissive organic tissue.",
+        "reviewed_profile": "plant_flesh"
+      },
+      {
+        "ai_profile": "sculk",
+        "name": "sculk_sensor_tendril_inactive",
+        "reason": "Inactive sculk sensor tendril does not glow; sculk_sensor_tendril_active remains sculk.",
+        "reviewed_profile": "plant_flesh"
+      },
+      {
+        "ai_profile": "sculk",
+        "name": "sculk_shrieker_inner_top",
+        "reason": "Active inner shrieker cyan swirl must emit strongly; the sculk cyan mask yielded only A max 2.",
+        "reviewed_profile": "emitter_glow"
+      },
+      {
+        "ai_profile": "sculk",
+        "name": "sculk_shrieker_can_summon_inner_top",
+        "reason": "Summoning inner shrieker swirl is a strong localized cyan emitter; the bright mask captures its swirl.",
+        "reviewed_profile": "emitter_glow"
+      },
+      {
+        "ai_profile": "lava",
+        "name": "magma",
+        "reason": "Magma is dark basalt crust with bright orange hot seams; localized emission is more faithful than full lava emission.",
+        "reviewed_profile": "emitter_glow"
+      },
+      {
+        "ai_profile": "crystal",
+        "name": "beacon",
+        "reason": "Beacon core texture is a bright luminous cyan/white cube; it should be an intrinsic emitter.",
+        "reviewed_profile": "emitter_bright"
+      },
+      {
+        "ai_profile": "generic_decor",
+        "name": "conduit",
+        "reason": "Conduit frame contains a luminous green/cyan eye; localized emission matches the fixture.",
+        "reviewed_profile": "emitter_glow"
+      },
+      {
+        "ai_profile": "metal_copper",
+        "name": "copper_lantern",
+        "reason": "Lit copper lantern: copper/patina surface plus bright warm emissive core.",
+        "reviewed_profile": "metal_copper_lit"
+      },
+      {
+        "ai_profile": "metal_copper",
+        "name": "exposed_copper_lantern",
+        "reason": "Exposed lit copper lantern: partial copper metal/patina plus warm emissive core.",
+        "reviewed_profile": "metal_copper_lit"
+      },
+      {
+        "ai_profile": "metal_copper",
+        "name": "weathered_copper_lantern",
+        "reason": "Weathered lit copper lantern: patina-dominant copper surface plus warm emissive core.",
+        "reviewed_profile": "metal_copper_lit"
+      },
+      {
+        "ai_profile": "metal_copper",
+        "name": "oxidized_copper_lantern",
+        "reason": "Oxidized lit copper lantern: patina-dominant dielectric copper surface plus warm emissive core.",
+        "reviewed_profile": "metal_copper_lit"
+      },
+      {
+        "ai_profile": "crystal",
+        "name": "amethyst_cluster",
+        "reason": "Amethyst cluster is a luminous crystal growth (light level 5); glossy crystal facets with localized bright purple emission.",
+        "reviewed_profile": "crystal_lit"
+      },
+      {
+        "ai_profile": "crystal",
+        "name": "large_amethyst_bud",
+        "reason": "Large amethyst bud is luminous (light level 4); glossy crystal facets with localized bright purple emission.",
+        "reviewed_profile": "crystal_lit"
+      },
+      {
+        "ai_profile": "crystal",
+        "name": "medium_amethyst_bud",
+        "reason": "Medium amethyst bud is luminous (light level 2); glossy crystal facets with localized bright purple emission.",
+        "reviewed_profile": "crystal_lit"
+      },
+      {
+        "ai_profile": "crystal",
+        "name": "small_amethyst_bud",
+        "reason": "Small amethyst bud is luminous (light level 1); glossy crystal facets with localized bright purple emission.",
+        "reviewed_profile": "crystal_lit"
+      },
+      {
+        "ai_profile": "plant_flesh",
+        "name": "creaking_heart_awake",
+        "reason": "Awake creaking heart is incandescent orange versus the dark dormant face; bright-hot core should emit.",
+        "reviewed_profile": "emitter_glow"
+      },
+      {
+        "ai_profile": "plant_flesh",
+        "name": "creaking_heart_top_awake",
+        "reason": "Awake creaking heart top is incandescent orange versus the dark dormant face; bright-hot core should emit.",
+        "reviewed_profile": "emitter_glow"
+      },
+      {
+        "ai_profile": "emitter_glow",
+        "name": "black_candle_lit",
+        "reason": "Lit candle: the whole small wax body glows softly and uniformly; emitter_warm avoids bright-mask overcoverage of pale wax while unlit candles stay wax_slime.",
+        "reviewed_profile": "emitter_warm"
+      },
+      {
+        "ai_profile": "emitter_glow",
+        "name": "blue_candle_lit",
+        "reason": "Lit candle: the whole small wax body glows softly and uniformly; emitter_warm avoids bright-mask overcoverage of pale wax while unlit candles stay wax_slime.",
+        "reviewed_profile": "emitter_warm"
+      },
+      {
+        "ai_profile": "plant_flesh",
+        "name": "bone_block_side",
+        "reason": "Bone block side is white mineral (mean RGB 0.900/0.886/0.815), not dense plant tissue; polished stone suits bone.",
+        "reviewed_profile": "stone_smooth"
+      },
+      {
+        "ai_profile": "plant_flesh",
+        "name": "bone_block_top",
+        "reason": "Bone block top is white mineral, not dense plant tissue; polished stone suits bone.",
+        "reviewed_profile": "stone_smooth"
+      },
+      {
+        "ai_profile": "metal_iron",
+        "name": "brewing_stand",
+        "reason": "Brewing stand is a cobblestone base with blaze rod and bottles (130/256 opaque), not a solid iron housing.",
+        "reviewed_profile": "generic_decor"
+      },
+      {
+        "ai_profile": "metal_iron",
+        "name": "brewing_stand_base",
+        "reason": "Brewing stand base is rough cobblestone/stone, not iron metal.",
+        "reviewed_profile": "stone_rough"
+      },
+      {
+        "ai_profile": "emitter_glow",
+        "name": "brown_candle_lit",
+        "reason": "Lit candle: the whole small wax body glows softly and uniformly; emitter_warm avoids bright-mask overcoverage of pale wax while unlit candles stay wax_slime.",
+        "reviewed_profile": "emitter_warm"
+      },
+      {
+        "ai_profile": "plant_flesh",
+        "name": "cake_bottom",
+        "reason": "Cake bottom is cake/frosting with no plant tissue; generic non-emissive decor.",
+        "reviewed_profile": "generic_decor"
+      },
+      {
+        "ai_profile": "plant_flesh",
+        "name": "cake_inner",
+        "reason": "Cake inner face is cake/frosting with no plant tissue; consistent with the cake family.",
+        "reviewed_profile": "generic_decor"
+      },
+      {
+        "ai_profile": "plant_flesh",
+        "name": "cake_side",
+        "reason": "Cake side is cake/frosting with no plant tissue; generic non-emissive decor.",
+        "reviewed_profile": "generic_decor"
+      },
+      {
+        "ai_profile": "plant_flesh",
+        "name": "cake_top",
+        "reason": "Cake top is cake/frosting with no plant tissue; generic non-emissive decor.",
+        "reviewed_profile": "generic_decor"
+      },
+      {
+        "ai_profile": "emitter_glow",
+        "name": "candle_lit",
+        "reason": "Lit candle: the whole small wax body glows softly and uniformly; emitter_warm avoids bright-mask overcoverage of pale wax while unlit candles stay wax_slime.",
+        "reviewed_profile": "emitter_warm"
+      },
+      {
+        "ai_profile": "emitter_glow",
+        "name": "cyan_candle_lit",
+        "reason": "Lit candle: the whole small wax body glows softly and uniformly; emitter_warm avoids bright-mask overcoverage of pale wax while unlit candles stay wax_slime.",
+        "reviewed_profile": "emitter_warm"
+      },
+      {
+        "ai_profile": "wood_planks",
+        "name": "enchanting_table_bottom",
+        "reason": "Enchanting table bottom is dark purple/black obsidian-like albedo (mean RGB 0.059/0.042/0.096), not wood planks.",
+        "reviewed_profile": "obsidian"
+      },
+      {
+        "ai_profile": "foliage",
+        "name": "frogspawn",
+        "reason": "Frogspawn is a translucent egg mass, not foliage; generic non-emissive decor.",
+        "reviewed_profile": "generic_decor"
+      },
+      {
+        "ai_profile": "emitter_glow",
+        "name": "glow_lichen",
+        "reason": "Glow lichen is intrinsically luminous across its full lichen plane (light level 7); emitter_bright gives uniform full-surface emission instead of six isolated specks.",
+        "reviewed_profile": "emitter_bright"
+      },
+      {
+        "ai_profile": "emitter_glow",
+        "name": "gray_candle_lit",
+        "reason": "Lit candle: the whole small wax body glows softly and uniformly; emitter_warm avoids bright-mask overcoverage of pale wax while unlit candles stay wax_slime.",
+        "reviewed_profile": "emitter_warm"
+      },
+      {
+        "ai_profile": "emitter_glow",
+        "name": "green_candle_lit",
+        "reason": "Lit candle: the whole small wax body glows softly and uniformly; emitter_warm avoids bright-mask overcoverage of pale wax while unlit candles stay wax_slime.",
+        "reviewed_profile": "emitter_warm"
+      },
+      {
+        "ai_profile": "stone_smooth",
+        "name": "grindstone_pivot",
+        "reason": "Grindstone pivot shows brown wood grain (mean RGB 0.287/0.180/0.083, 60/256 opaque), not polished stone.",
+        "reviewed_profile": "wood_planks"
+      },
+      {
+        "ai_profile": "plant_flesh",
+        "name": "hay_block_side",
+        "reason": "Hay bale side is woven straw; fabric covers woven plant fibres, not dense plant flesh.",
+        "reviewed_profile": "fabric"
+      },
+      {
+        "ai_profile": "plant_flesh",
+        "name": "hay_block_top",
+        "reason": "Hay bale top is woven straw; fabric covers woven plant fibres, not dense plant flesh.",
+        "reviewed_profile": "fabric"
+      },
+      {
+        "ai_profile": "plant_flesh",
+        "name": "kelp",
+        "reason": "Kelp is a thin cutout aquatic plant strip (967/5120 opaque) matching foliage, not dense plant_flesh.",
+        "reviewed_profile": "foliage"
+      },
+      {
+        "ai_profile": "plant_flesh",
+        "name": "kelp_plant",
+        "reason": "Kelp plant is a thin cutout aquatic plant strip (1990/5120 opaque) matching foliage, not dense plant_flesh.",
+        "reviewed_profile": "foliage"
+      },
+      {
+        "ai_profile": "emitter_glow",
+        "name": "light_blue_candle_lit",
+        "reason": "Lit candle: the whole small wax body glows softly and uniformly; emitter_warm avoids bright-mask overcoverage of pale wax while unlit candles stay wax_slime.",
+        "reviewed_profile": "emitter_warm"
+      },
+      {
+        "ai_profile": "emitter_glow",
+        "name": "light_gray_candle_lit",
+        "reason": "Lit candle: the whole small wax body glows softly and uniformly; emitter_warm avoids bright-mask overcoverage of pale wax while unlit candles stay wax_slime.",
+        "reviewed_profile": "emitter_warm"
+      },
+      {
+        "ai_profile": "emitter_glow",
+        "name": "lime_candle_lit",
+        "reason": "Lit candle: the whole small wax body glows softly and uniformly; emitter_warm avoids bright-mask overcoverage of pale wax while unlit candles stay wax_slime.",
+        "reviewed_profile": "emitter_warm"
+      },
+      {
+        "ai_profile": "emitter_glow",
+        "name": "magenta_candle_lit",
+        "reason": "Lit candle: the whole small wax body glows softly and uniformly; emitter_warm avoids bright-mask overcoverage of pale wax while unlit candles stay wax_slime.",
+        "reviewed_profile": "emitter_warm"
+      },
+      {
+        "ai_profile": "emitter_glow",
+        "name": "orange_candle_lit",
+        "reason": "Lit candle: the whole small wax body glows softly and uniformly; emitter_warm avoids bright-mask overcoverage of pale wax while unlit candles stay wax_slime.",
+        "reviewed_profile": "emitter_warm"
+      },
+      {
+        "ai_profile": "emitter_glow",
+        "name": "pink_candle_lit",
+        "reason": "Lit candle: the whole small wax body glows softly and uniformly; emitter_warm avoids bright-mask overcoverage of pale wax while unlit candles stay wax_slime.",
+        "reviewed_profile": "emitter_warm"
+      },
+      {
+        "ai_profile": "metal_iron",
+        "name": "piston_bottom",
+        "reason": "Piston bottom is rough cobblestone, not iron metal.",
+        "reviewed_profile": "stone_rough"
+      },
+      {
+        "ai_profile": "metal_iron",
+        "name": "piston_inner",
+        "reason": "Piston inner plate is a mixed stone/wood ring composite, not solid iron metal.",
+        "reviewed_profile": "generic_decor"
+      },
+      {
+        "ai_profile": "metal_iron",
+        "name": "piston_side",
+        "reason": "Piston side is a mixed cobblestone/wood cap/iron band composite, not solid iron metal.",
+        "reviewed_profile": "generic_decor"
+      },
+      {
+        "ai_profile": "metal_iron",
+        "name": "piston_top",
+        "reason": "Piston top is oak planks with an iron band (mean RGB 0.601/0.500/0.334, saturation 0.47), not a solid iron metal face.",
+        "reviewed_profile": "wood_planks"
+      },
+      {
+        "ai_profile": "metal_iron",
+        "name": "piston_top_sticky",
+        "reason": "Sticky piston top is slime-covered wooden planks, not a solid iron metal face.",
+        "reviewed_profile": "wood_planks"
+      },
+      {
+        "ai_profile": "plant_flesh",
+        "name": "pumpkin_stem",
+        "reason": "Pumpkin stem is a thin cutout plant stem (35/256 opaque) matching its foliage siblings, not dense plant_flesh.",
+        "reviewed_profile": "foliage"
+      },
+      {
+        "ai_profile": "emitter_glow",
+        "name": "purple_candle_lit",
+        "reason": "Lit candle: the whole small wax body glows softly and uniformly; emitter_warm avoids bright-mask overcoverage of pale wax while unlit candles stay wax_slime.",
+        "reviewed_profile": "emitter_warm"
+      },
+      {
+        "ai_profile": "emitter_glow",
+        "name": "red_candle_lit",
+        "reason": "Lit candle: the whole small wax body glows softly and uniformly; emitter_warm avoids bright-mask overcoverage of pale wax while unlit candles stay wax_slime.",
+        "reviewed_profile": "emitter_warm"
+      },
+      {
+        "ai_profile": "plant_flesh",
+        "name": "sniffer_egg_very_cracked_south",
+        "reason": "Very cracked sniffer egg face is an egg shell matching its generic_decor siblings, not plant flesh.",
+        "reviewed_profile": "generic_decor"
+      },
+      {
+        "ai_profile": "plant_flesh",
+        "name": "sniffer_egg_very_cracked_top",
+        "reason": "Very cracked sniffer egg face is an egg shell matching its generic_decor siblings, not plant flesh.",
+        "reviewed_profile": "generic_decor"
+      },
+      {
+        "ai_profile": "plant_flesh",
+        "name": "sniffer_egg_very_cracked_west",
+        "reason": "Very cracked sniffer egg face is an egg shell matching its generic_decor siblings, not plant flesh.",
+        "reviewed_profile": "generic_decor"
+      },
+      {
+        "ai_profile": "metal_iron",
+        "name": "stonecutter_bottom",
+        "reason": "Stonecutter bottom is a smooth stone slab, not iron metal.",
+        "reviewed_profile": "stone_smooth"
+      },
+      {
+        "ai_profile": "metal_iron",
+        "name": "stonecutter_side",
+        "reason": "Stonecutter side is a stone/wood base with saw blade (144/256 opaque), not solid iron metal.",
+        "reviewed_profile": "stone_smooth"
+      },
+      {
+        "ai_profile": "plant_flesh",
+        "name": "turtle_egg",
+        "reason": "Turtle egg is an egg surface, not plant flesh; generic non-emissive decor.",
+        "reviewed_profile": "generic_decor"
+      },
+      {
+        "ai_profile": "plant_flesh",
+        "name": "turtle_egg_slightly_cracked",
+        "reason": "Slightly cracked turtle egg is an egg surface, not plant flesh; consistent with the egg family.",
+        "reviewed_profile": "generic_decor"
+      },
+      {
+        "ai_profile": "plant_flesh",
+        "name": "turtle_egg_very_cracked",
+        "reason": "Very cracked turtle egg is an egg surface, not plant flesh; consistent with the egg family.",
+        "reviewed_profile": "generic_decor"
+      },
+      {
+        "ai_profile": "emitter_glow",
+        "name": "vault_top_ejecting",
+        "reason": "Vault top ejecting face is a dim blue-grey ring with no bright core (max V 0.60, zero pixels above 0.75); non-emissive generic_decor removes spurious relative-brightness emission.",
+        "reviewed_profile": "generic_decor"
+      },
+      {
+        "ai_profile": "emitter_glow",
+        "name": "vault_top_ejecting_ominous",
+        "reason": "Ominous vault top ejecting face is dim (max V 0.44; 31 emitting pixels below V 0.40); non-emissive generic_decor removes relative-noise emission.",
+        "reviewed_profile": "generic_decor"
+      },
+      {
+        "ai_profile": "emitter_glow",
+        "name": "white_candle_lit",
+        "reason": "Lit candle: the whole small wax body glows softly and uniformly; emitter_warm avoids bright-mask overcoverage of pale wax while unlit candles stay wax_slime.",
+        "reviewed_profile": "emitter_warm"
+      },
+      {
+        "ai_profile": "emitter_glow",
+        "name": "yellow_candle_lit",
+        "reason": "Lit candle: the whole small wax body glows softly and uniformly; emitter_warm avoids bright-mask overcoverage of pale wax while unlit candles stay wax_slime.",
+        "reviewed_profile": "emitter_warm"
+      }
+    ],
+    "pre_review_snapshot_retained": false,
+    "provenance_note": "Two lead-review passes are recorded (32 initial overrides + 49 adversarial-review refinements). cache_sha256_before/after are recorded at each review edit: before is the prior reviewed cache (first pass after-hash) and after is the final committed cache. The immediate pre-first-review raw AI cache file was overwritten in place and is not retained; cache_sha256_ai_raw_recorded preserves the recorded raw digest. The after-hash and all override rows are independently checkable against the committed cache.",
+    "reviewed_at": "2026-12-21T17:02:08Z"
+  },
+  "model": "gemini-3.1-flash-lite",
+  "prompt_version": "material-taxonomy-v1",
+  "review": {
+    "low_confidence": [
+      {
+        "confidence": 0.5,
+        "name": "debug",
+        "profile": "generic_decor",
+        "reason": "Placeholder texture."
+      },
+      {
+        "confidence": 0.5,
+        "name": "debug2",
+        "profile": "generic_decor",
+        "reason": "Placeholder texture."
+      },
+      {
+        "confidence": 0.7,
+        "name": "destroy_oit_stage_0",
+        "profile": "generic_decor",
+        "reason": "Overlay texture."
+      },
+      {
+        "confidence": 0.7,
+        "name": "destroy_oit_stage_1",
+        "profile": "generic_decor",
+        "reason": "Overlay texture."
+      },
+      {
+        "confidence": 0.7,
+        "name": "destroy_oit_stage_2",
+        "profile": "generic_decor",
+        "reason": "Overlay texture."
+      },
+      {
+        "confidence": 0.7,
+        "name": "destroy_oit_stage_3",
+        "profile": "generic_decor",
+        "reason": "Overlay texture."
+      },
+      {
+        "confidence": 0.7,
+        "name": "destroy_oit_stage_4",
+        "profile": "generic_decor",
+        "reason": "Overlay texture."
+      },
+      {
+        "confidence": 0.7,
+        "name": "destroy_oit_stage_5",
+        "profile": "generic_decor",
+        "reason": "Overlay texture."
+      },
+      {
+        "confidence": 0.7,
+        "name": "destroy_oit_stage_6",
+        "profile": "generic_decor",
+        "reason": "Overlay texture."
+      },
+      {
+        "confidence": 0.7,
+        "name": "destroy_oit_stage_7",
+        "profile": "generic_decor",
+        "reason": "Overlay texture."
+      },
+      {
+        "confidence": 0.7,
+        "name": "destroy_oit_stage_8",
+        "profile": "generic_decor",
+        "reason": "Overlay texture."
+      },
+      {
+        "confidence": 0.7,
+        "name": "destroy_oit_stage_9",
+        "profile": "generic_decor",
+        "reason": "Overlay texture."
+      },
+      {
+        "confidence": 0.7,
+        "name": "destroy_stage_0",
+        "profile": "generic_decor",
+        "reason": "Overlay texture."
+      },
+      {
+        "confidence": 0.7,
+        "name": "destroy_stage_1",
+        "profile": "generic_decor",
+        "reason": "Overlay texture."
+      },
+      {
+        "confidence": 0.7,
+        "name": "destroy_stage_2",
+        "profile": "generic_decor",
+        "reason": "Overlay texture."
+      },
+      {
+        "confidence": 0.7,
+        "name": "destroy_stage_3",
+        "profile": "generic_decor",
+        "reason": "Overlay texture."
+      },
+      {
+        "confidence": 0.7,
+        "name": "destroy_stage_4",
+        "profile": "generic_decor",
+        "reason": "Overlay texture."
+      },
+      {
+        "confidence": 0.7,
+        "name": "destroy_stage_5",
+        "profile": "generic_decor",
+        "reason": "Overlay texture."
+      },
+      {
+        "confidence": 0.7,
+        "name": "destroy_stage_6",
+        "profile": "generic_decor",
+        "reason": "Overlay texture."
+      },
+      {
+        "confidence": 0.7,
+        "name": "destroy_stage_7",
+        "profile": "generic_decor",
+        "reason": "Overlay texture."
+      },
+      {
+        "confidence": 0.7,
+        "name": "destroy_stage_8",
+        "profile": "generic_decor",
+        "reason": "Overlay texture."
+      },
+      {
+        "confidence": 0.7,
+        "name": "destroy_stage_9",
+        "profile": "generic_decor",
+        "reason": "Overlay texture."
+      },
+      {
+        "confidence": 0.7,
+        "name": "dragon_egg",
+        "profile": "generic_decor",
+        "reason": "Unique decorative object."
+      },
+      {
+        "confidence": 0.7,
+        "name": "dried_ghast_hydration_0_bottom",
+        "profile": "generic_decor",
+        "reason": "Complex decorative surface."
+      },
+      {
+        "confidence": 0.7,
+        "name": "dried_ghast_hydration_0_east",
+        "profile": "generic_decor",
+        "reason": "Complex decorative surface."
+      },
+      {
+        "confidence": 0.7,
+        "name": "dried_ghast_hydration_0_north",
+        "profile": "generic_decor",
+        "reason": "Complex decorative surface."
+      },
+      {
+        "confidence": 0.7,
+        "name": "dried_ghast_hydration_0_south",
+        "profile": "generic_decor",
+        "reason": "Complex decorative surface."
+      },
+      {
+        "confidence": 0.7,
+        "name": "dried_ghast_hydration_0_tentacles",
+        "profile": "generic_decor",
+        "reason": "Complex decorative surface."
+      },
+      {
+        "confidence": 0.7,
+        "name": "dried_ghast_hydration_0_top",
+        "profile": "generic_decor",
+        "reason": "Complex decorative surface."
+      },
+      {
+        "confidence": 0.7,
+        "name": "dried_ghast_hydration_0_west",
+        "profile": "generic_decor",
+        "reason": "Complex decorative surface."
+      },
+      {
+        "confidence": 0.7,
+        "name": "dried_ghast_hydration_1_bottom",
+        "profile": "generic_decor",
+        "reason": "Complex decorative surface."
+      },
+      {
+        "confidence": 0.7,
+        "name": "dried_ghast_hydration_1_east",
+        "profile": "generic_decor",
+        "reason": "Complex decorative surface."
+      },
+      {
+        "confidence": 0.7,
+        "name": "dried_ghast_hydration_1_north",
+        "profile": "generic_decor",
+        "reason": "Complex decorative surface."
+      },
+      {
+        "confidence": 0.7,
+        "name": "dried_ghast_hydration_1_south",
+        "profile": "generic_decor",
+        "reason": "Complex decorative surface."
+      },
+      {
+        "confidence": 0.7,
+        "name": "dried_ghast_hydration_1_tentacles",
+        "profile": "generic_decor",
+        "reason": "Complex decorative surface."
+      },
+      {
+        "confidence": 0.7,
+        "name": "dried_ghast_hydration_1_top",
+        "profile": "generic_decor",
+        "reason": "Complex decorative surface."
+      },
+      {
+        "confidence": 0.7,
+        "name": "dried_ghast_hydration_1_west",
+        "profile": "generic_decor",
+        "reason": "Complex decorative surface."
+      },
+      {
+        "confidence": 0.7,
+        "name": "dried_ghast_hydration_2_bottom",
+        "profile": "generic_decor",
+        "reason": "Complex decorative surface."
+      },
+      {
+        "confidence": 0.7,
+        "name": "dried_ghast_hydration_2_east",
+        "profile": "generic_decor",
+        "reason": "Complex decorative surface."
+      },
+      {
+        "confidence": 0.7,
+        "name": "dried_ghast_hydration_2_north",
+        "profile": "generic_decor",
+        "reason": "Complex decorative surface."
+      },
+      {
+        "confidence": 0.7,
+        "name": "dried_ghast_hydration_2_south",
+        "profile": "generic_decor",
+        "reason": "Complex decorative surface."
+      },
+      {
+        "confidence": 0.7,
+        "name": "dried_ghast_hydration_2_tentacles",
+        "profile": "generic_decor",
+        "reason": "Complex decorative surface."
+      },
+      {
+        "confidence": 0.7,
+        "name": "dried_ghast_hydration_2_top",
+        "profile": "generic_decor",
+        "reason": "Complex decorative surface."
+      },
+      {
+        "confidence": 0.7,
+        "name": "dried_ghast_hydration_2_west",
+        "profile": "generic_decor",
+        "reason": "Complex decorative surface."
+      },
+      {
+        "confidence": 0.7,
+        "name": "dried_ghast_hydration_3_bottom",
+        "profile": "generic_decor",
+        "reason": "Complex decorative surface."
+      },
+      {
+        "confidence": 0.7,
+        "name": "dried_ghast_hydration_3_east",
+        "profile": "generic_decor",
+        "reason": "Complex decorative surface."
+      },
+      {
+        "confidence": 0.7,
+        "name": "dried_ghast_hydration_3_north",
+        "profile": "generic_decor",
+        "reason": "Complex decorative surface."
+      },
+      {
+        "confidence": 0.7,
+        "name": "dried_ghast_hydration_3_south",
+        "profile": "generic_decor",
+        "reason": "Complex decorative surface."
+      },
+      {
+        "confidence": 0.7,
+        "name": "dried_ghast_hydration_3_tentacles",
+        "profile": "generic_decor",
+        "reason": "Complex decorative surface."
+      },
+      {
+        "confidence": 0.7,
+        "name": "dried_ghast_hydration_3_top",
+        "profile": "generic_decor",
+        "reason": "Complex decorative surface."
+      },
+      {
+        "confidence": 0.7,
+        "name": "dried_ghast_hydration_3_west",
+        "profile": "generic_decor",
+        "reason": "Complex decorative surface."
+      },
+      {
+        "confidence": 0.5,
+        "name": "test_block_accept",
+        "profile": "generic_decor",
+        "reason": "Fallback for test block"
+      },
+      {
+        "confidence": 0.5,
+        "name": "test_block_fail",
+        "profile": "generic_decor",
+        "reason": "Fallback for test block"
+      },
+      {
+        "confidence": 0.5,
+        "name": "test_block_log",
+        "profile": "wood_bark",
+        "reason": "Fallback for test block"
+      },
+      {
+        "confidence": 0.5,
+        "name": "test_block_start",
+        "profile": "generic_decor",
+        "reason": "Fallback for test block"
+      },
+      {
+        "confidence": 0.5,
+        "name": "test_instance_block",
+        "profile": "generic_decor",
+        "reason": "Fallback for test block"
+      }
+    ],
+    "low_confidence_threshold": 0.75,
+    "profile_histogram": {
+      "concrete": 16,
+      "crying_obsidian": 1,
+      "crystal": 6,
+      "crystal_lit": 4,
+      "deepslate": 19,
+      "emitter_bright": 13,
+      "emitter_glow": 47,
+      "emitter_warm": 17,
+      "fabric": 137,
+      "foliage": 175,
+      "generic_decor": 177,
+      "glass": 35,
+      "grass": 9,
+      "ice": 20,
+      "lava": 2,
+      "masonry": 28,
+      "metal_copper": 48,
+      "metal_copper_lit": 12,
+      "metal_gold": 4,
+      "metal_iron": 21,
+      "metal_rough": 6,
+      "obsidian": 5,
+      "plant_flesh": 46,
+      "porous": 2,
+      "rail": 8,
+      "redstone": 4,
+      "sculk": 12,
+      "snow": 3,
+      "soil": 21,
+      "stone_granular": 43,
+      "stone_rough": 56,
+      "stone_smooth": 53,
+      "terracotta": 38,
+      "water": 3,
+      "wax_slime": 26,
+      "wood_bark": 37,
+      "wood_planks": 141,
+      "wood_smooth": 27
+    },
+    "suspicious": []
+  },
+  "schema": 1,
+  "source": {
+    "block_png_count": 1322,
+    "jar_sha256": "289f65f595dfa278e514d9fdba8425d3f47f98149f2d5a4005aec469c06470df",
+    "minecraft_version": "26.4",
+    "texture_names_sha256": "4e65712673c94749daad828bf414b4a893243c13cd070912c5d350b9b269abf8"
+  },
+  "usage": {
+    "completion_tokens": 49284,
+    "prompt_tokens": 47988,
+    "requests": 12,
+    "total_tokens": 97272
+  },
+  "validation": {
+    "mapped_textures": 1322,
+    "names_exact_match": true,
+    "profile_ids_valid": true,
+    "valid": true
+  }
+}

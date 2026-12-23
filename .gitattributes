@@ -1,0 +1,6 @@
+# Keep generated PBR metadata byte-stable across Windows/Linux checkouts: the external
+# manifest must stay identical to the manifest embedded in the archive.
+dist/*.manifest.json text eol=lf
+resourcepack/ai/*.json text eol=lf
+resourcepack/branding/*.json text eol=lf
+dist/*.zip binary

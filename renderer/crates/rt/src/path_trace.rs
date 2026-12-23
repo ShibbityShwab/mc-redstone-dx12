@@ -1116,7 +1116,7 @@ pub fn labpbr_emissive(alpha: u8) -> f32 {
 }
 
 /// CPU mirror of the shader's LabPBR `_s` blue decode: 0..=64 = porosity (0..1), 65..=255 =
-/// subsurface scattering (carried, not shaded in this slice). Returns `(porosity, sss)`.
+/// subsurface scattering (0..1). Returns `(porosity, sss)`.
 pub fn labpbr_blue(blue: u8) -> (f32, f32) {
     if blue <= 64 {
         (f32::from(blue) / 64.0, 0.0)
@@ -1179,6 +1179,36 @@ pub fn labpbr_default_face_tangent_basis(n: [f32; 3]) -> ([f32; 3], [f32; 3]) {
         b_perp[2] - t[2] * dt,
     ]);
     (t, b)
+}
+
+/// CPU mirror of the RedstonePBR 1.1.0 porosity roughness nudge in `ApplyLabPbrTextures`:
+/// `saturate(roughness + 0.08 * porosity * (1 - roughness))`. Both inputs are clamped to
+/// `[0, 1]`; `porosity == 0` is an exact no-op and porosity never decreases roughness.
+#[must_use]
+pub fn labpbr_porosity_roughness(roughness: f32, porosity: f32) -> f32 {
+    let r = roughness.clamp(0.0, 1.0);
+    let p = porosity.clamp(0.0, 1.0);
+    (r + 0.08 * p * (1.0 - r)).clamp(0.0, 1.0)
+}
+
+/// CPU mirror of the height-gated LabPBR material AO term:
+/// `saturate(ao + 0.10 * height * (1.0 - ao))`. `ao` and `height` are clamped to `[0, 1]`;
+/// `ao == 1` stays neutral for every height, and high points recover at most 10% of the
+/// existing cavity darkening (`height == 0` leaves `ao` unchanged).
+#[must_use]
+pub fn labpbr_height_weighted_ao(ao: f32, height: f32) -> f32 {
+    let a = ao.clamp(0.0, 1.0);
+    let h = height.clamp(0.0, 1.0);
+    (a + 0.10 * h * (1.0 - a)).clamp(0.0, 1.0)
+}
+
+/// CPU mirror of `SubsurfaceWrappedNdotL`: `wrap = 0.10 * saturate(sss)`,
+/// `saturate((ndotl + wrap) / (1 + wrap))`. `ndotl` is the raw `dot(N, L)` (it may be negative);
+/// `sss == 0` reduces exactly to `saturate(ndotl)` and `sss` is clamped to `[0, 1]`.
+#[must_use]
+pub fn labpbr_subsurface_wrapped_ndotl(ndotl: f32, sss: f32) -> f32 {
+    let wrap = 0.10 * sss.clamp(0.0, 1.0);
+    ((ndotl + wrap) / (1.0 + wrap)).clamp(0.0, 1.0)
 }
 
 /// Record the offscreen path-trace dispatch on the caller's open list.
@@ -2824,13 +2854,13 @@ mod tests {
         );
         for token in [
             "void AddDirectPrimary(",
-            "dDiffuse += (1.0 / RT_PATH_PI) * sunIrradiance * ndl;",
+            "dDiffuse += (1.0 / RT_PATH_PI) * sunIrradiance * ndlDiffuse;",
             "dSpecular += sunIrradiance * ndl * DirectSpecularWithoutF0(N, V, L, roughness);",
             "float DirectSpecularWithoutF0(",
             "if (bounce > 0) weight *= FresnelSchlick(f0.x, vdoth);",
             "if (bounce > 0) throughput *= albedo / max(1.0 - pSpec, 1e-4);",
             "else throughput *= 1.0 / max(1.0 - pSpec, 1e-4);",
-            "AddDirectPrimary(P, N, -primary, roughness, true, surfaceFootprint, rng,",
+            "AddDirectPrimary(P, N, -primary, roughness, primaryExtras.ao, primaryExtras.sss, true,",
             "primaryDiffuseAlbedo = albedo;",
             "primarySpecularF0 = f0.x;",
             // Coloured-metal F0 slice: the full resolved RGB F0 goes to the u9 specular guide;
@@ -3456,7 +3486,7 @@ mod tests {
             "ResolveHitSurface(Pr, rp.instance, reflectionAttributes, reflectionFootprint, Nr,",
             "ResolveHitSurface(Pt, tp.instance, transmissionAttributes,",
             "ResolveHitSurface(P, next.instance, bounceAttributes, surfaceFootprint, N, albedo,",
-            "ApplyLabPbrTextures(attributes, footprint, N, albedo, roughness, f0, emission);",
+            "ApplyLabPbrTextures(attributes, footprint, N, albedo, roughness, f0, emission, extras);",
             "HitAttributesSample SampleHitAttributes(uint instancePlusOne, uint primitiveIndex,",
             "if (instancePlusOne == 0u || instancePlusOne > instanceCount) return result;",
             "const uint face = primitiveIndex >> 1u;",
@@ -3525,7 +3555,7 @@ mod tests {
             "water.atlas_footprint = atlasFootprintHint;",
             "hit.atlas_footprint = originFootprint;",
             "surfaceFootprint += next.t * pixelAngle;",
-            "AddDirectPrimary(P, N, -primary, roughness, true, surfaceFootprint, rng,",
+            "AddDirectPrimary(P, N, -primary, roughness, primaryExtras.ao, primaryExtras.sss, true,",
         ] {
             assert!(
                 shader.contains(token),
@@ -5655,7 +5685,7 @@ mod tests {
         for token in [
             "LoadMaterial(P, instancePlusOne, albedo, roughness, f0, emission);",
             "ResolveAtlasAlbedo(attributes, footprint, albedo);",
-            "ApplyLabPbrTextures(attributes, footprint, N, albedo, roughness, f0, emission);",
+            "ApplyLabPbrTextures(attributes, footprint, N, albedo, roughness, f0, emission, extras);",
             "ResolveProxySurface(attributes, albedo, roughness, f0, emission);",
         ] {
             assert!(
@@ -6011,6 +6041,293 @@ mod tests {
             !shader.contains("Box-projected tangent frame from the geometric face normal"),
             "old abs(N) tangent box must be gone"
         );
+    }
+
+    #[test]
+    fn labpbr_shading_mirrors_are_bounded_and_default_equivalent() {
+        // Porosity roughness nudge: porosity=0 is an exact no-op, porosity only raises
+        // roughness, and the result stays inside [0, 1].
+        for r in [0.0f32, 0.04, 0.18, 0.5, 0.75, 0.99, 1.0] {
+            assert_eq!(labpbr_porosity_roughness(r, 0.0), r);
+            let nudged = labpbr_porosity_roughness(r, 1.0);
+            let expected = (r + 0.08 * (1.0 - r)).clamp(0.0, 1.0);
+            assert!((nudged - expected).abs() < 1e-6);
+            assert!(nudged >= r && nudged <= 1.0);
+        }
+        assert_eq!(labpbr_porosity_roughness(1.0, 1.0), 1.0);
+        assert!((labpbr_porosity_roughness(0.0, 1.0) - 0.08).abs() < 1e-6);
+        let mut last = 0.0f32;
+        for p in 0..=64 {
+            let value = labpbr_porosity_roughness(0.4, p as f32 / 64.0);
+            assert!(value >= last && (0.0..=1.0).contains(&value));
+            last = value;
+        }
+        assert_eq!(
+            labpbr_porosity_roughness(0.4, -1.0),
+            labpbr_porosity_roughness(0.4, 0.0)
+        );
+        assert_eq!(
+            labpbr_porosity_roughness(0.4, 2.0),
+            labpbr_porosity_roughness(0.4, 1.0)
+        );
+
+        // Height-gated cavity AO: `ao + 0.10 * height * (1 - ao)`. The neutral `ao=1` stays 1
+        // for every height, height recovers up to 10% of existing cavity darkening, height 0
+        // leaves `ao` unchanged, and the result is monotonic in height and bounded to [0, 1].
+        assert_eq!(labpbr_height_weighted_ao(1.0, 1.0), 1.0);
+        assert_eq!(labpbr_height_weighted_ao(1.0, 0.0), 1.0);
+        for i in 0..=255 {
+            assert_eq!(labpbr_height_weighted_ao(1.0, i as f32 / 255.0), 1.0);
+        }
+        assert!((labpbr_height_weighted_ao(0.0, 1.0) - 0.10).abs() < 1e-6);
+        assert_eq!(labpbr_height_weighted_ao(0.7, 0.0), 0.7);
+        assert!((labpbr_height_weighted_ao(0.7, 1.0) - 0.73).abs() < 1e-6);
+        let mut last = 0.0f32;
+        for i in 0..=255 {
+            let h = i as f32 / 255.0;
+            let value = labpbr_height_weighted_ao(0.7, h);
+            assert!(value >= last && (0.0..=1.0).contains(&value));
+            assert!((value - (0.7 + 0.10 * h * 0.3)).abs() < 1e-6);
+            last = value;
+        }
+        // The old `ao * lerp(0.90, 1.0, height)` formula darkened neutral AO; pin its removal.
+        assert!((labpbr_height_weighted_ao(1.0, 0.0) - 0.90).abs() > 1e-3);
+        assert_eq!(
+            labpbr_height_weighted_ao(0.6, -1.0),
+            labpbr_height_weighted_ao(0.6, 0.0)
+        );
+        assert_eq!(
+            labpbr_height_weighted_ao(0.6, 2.0),
+            labpbr_height_weighted_ao(0.6, 1.0)
+        );
+
+        // Wrapped sun diffuse dot: sss=0 equals the legacy saturate(dot(N,L)) for every dot;
+        // sss adds only a bounded, monotonic wrap in [0, 1].
+        for dot in [-1.0f32, -0.5, -0.1, 0.0, 0.25, 0.75, 1.0] {
+            assert_eq!(
+                labpbr_subsurface_wrapped_ndotl(dot, 0.0),
+                dot.clamp(0.0, 1.0)
+            );
+        }
+        assert!((labpbr_subsurface_wrapped_ndotl(0.0, 1.0) - 0.1 / 1.1).abs() < 1e-6);
+        assert_eq!(labpbr_subsurface_wrapped_ndotl(1.0, 1.0), 1.0);
+        assert_eq!(labpbr_subsurface_wrapped_ndotl(-1.0, 1.0), 0.0);
+        assert_eq!(
+            labpbr_subsurface_wrapped_ndotl(0.2, 2.0),
+            labpbr_subsurface_wrapped_ndotl(0.2, 1.0)
+        );
+        assert_eq!(
+            labpbr_subsurface_wrapped_ndotl(0.2, -1.0),
+            labpbr_subsurface_wrapped_ndotl(0.2, 0.0)
+        );
+        let mut last = 0.0f32;
+        for i in 0..=100 {
+            let sss = i as f32 / 100.0;
+            let value = labpbr_subsurface_wrapped_ndotl(-0.1, sss);
+            assert!(value >= last && (0.0..=1.0).contains(&value));
+            last = value;
+        }
+        assert!(
+            labpbr_subsurface_wrapped_ndotl(-0.05, 1.0)
+                > labpbr_subsurface_wrapped_ndotl(-0.05, 0.0)
+        );
+        assert_eq!(labpbr_subsurface_wrapped_ndotl(-0.1, 1.0), 0.0);
+    }
+
+    #[test]
+    fn labpbr_shading_extension_decodes_and_threads_extras_through_call_sites() {
+        let shader =
+            redstone_shaders::source(redstone_shaders::ShaderId::RtPathTrace).replace("\r\n", "\n");
+        for token in [
+            // Extras struct + neutral defaults: AO=1, SSS=0, porosity=0, height=1.
+            "struct LabPbrExtras",
+            "LabPbrExtras DefaultLabPbrExtras()",
+            "extras.ao = 1.0;",
+            "extras.sss = 0.0;",
+            "extras.porosity = 0.0;",
+            "extras.height = 1.0;",
+            // `_s.B` porosity/SSS decode and `_n.B`/`_n.A` AO/height decode.
+            "if (s.b <= (64.0 / 255.0))",
+            "result.porosity = saturate(s.b * (255.0 / 64.0));",
+            "result.sss = 0.0;",
+            "result.sss = saturate((s.b * 255.0 - 65.0) / 190.0);",
+            "result.ao = saturate(n.b);",
+            "result.height = saturate(n.a);",
+            // Porosity roughness nudge and height-gated cavity AO in ApplyLabPbrTextures.
+            "roughness = saturate(roughness + 0.08 * texel.porosity * (1.0 - roughness));",
+            "extras.ao = texel.validNormal",
+            "? saturate(texel.ao + 0.10 * texel.height * (1.0 - texel.ao))",
+            ": 1.0;",
+            "extras.sss = texel.sss;",
+            "extras.porosity = texel.porosity;",
+            "extras.height = texel.height;",
+            // SSS wrap is diffuse-only; specular keeps the plain cosine.
+            "float SubsurfaceWrappedNdotL(float ndotl, float sss)",
+            "const float wrap = 0.10 * saturate(sss);",
+            "return saturate((ndotl + wrap) / (1.0 + wrap));",
+            "const float ndlDiffuse = SubsurfaceWrappedNdotL(rawNdotL, sss);",
+            "dDiffuse += albedo * (1.0 / RT_PATH_PI) * sunIrradiance * ndlDiffuse;",
+            "const float spec = DirectSpecular(N, V, L, roughness, f0.x);",
+            "dSpecular += sunIrradiance * ndl * spec;",
+            "dDiffuse += (1.0 / RT_PATH_PI) * sunIrradiance * ndlDiffuse;",
+            "dSpecular += sunIrradiance * ndl * DirectSpecularWithoutF0(N, V, L, roughness);",
+            // AO gates only local block-light diffuse in both direct functions.
+            "dDiffuse += albedo * (1.0 / RT_PATH_PI) * local * saturate(ao);",
+            "dDiffuse += (1.0 / RT_PATH_PI) * local * saturate(ao);",
+            // ResolveHitSurface/ApplyLabPbrTextures extras pass-through + proxy defaults.
+            "void ResolveHitSurface(float3 P, uint instancePlusOne, HitAttributesSample attributes,",
+            "out float3 f0, out float3 emission, out LabPbrExtras extras)",
+            "extras = DefaultLabPbrExtras();",
+            "inout float3 emission, out LabPbrExtras extras)",
+            "ApplyLabPbrTextures(attributes, footprint, N, albedo, roughness, f0, emission, extras);",
+            // 1. Primary opaque hit.
+            "ResolveHitSurface(P, primaryInstance, primaryAttributes, surfaceFootprint, N, albedo,",
+            "roughness, f0, emission, primaryExtras);",
+            // 2. Primary direct NEE keeps its AO'd local diffuse; the primary indirect
+            // throughput starts neutral and only the diffuse bucket is scaled after the loop.
+            "AddDirectPrimary(P, N, -primary, roughness, primaryExtras.ao, primaryExtras.sss, true,",
+            "const float primaryAO = primaryExtras.ao;",
+            "float3 throughput = float3(1.0, 1.0, 1.0);",
+            "indirectDiffuse *= primaryAO;",
+            // 3. Water/glass reflection opaque hit.
+            "ResolveHitSurface(Pr, rp.instance, reflectionAttributes, reflectionFootprint, Nr,",
+            "albR, roughR, f0R, emR, extrasR);",
+            "AddDirect(Pr, Nr, -R, albR, roughR, f0R, extrasR.ao, extrasR.sss, true,",
+            // 4. Water/glass transmission opaque hit.
+            "ResolveHitSurface(Pt, tp.instance, transmissionAttributes,",
+            "transmissionFootprint, Nt, albT, roughT, f0T, emT,",
+            "extrasT);",
+            "AddDirect(Pt, Nt, -exitDirection, albT, roughT, f0T, extrasT.ao, extrasT.sss,",
+            // 5. Secondary opaque radiance (secondary dielectric / exit branches).
+            "ResolveHitSurface(H, hit.instance, attributes, footprint, N, albedo, roughness, f0,",
+            "emission, extras);",
+            "AddDirect(H, N, -direction, albedo, roughness, f0, extras.ao, extras.sss, true, footprint,",
+            // 6. Bounce-loop continuation opaque hit.
+            "ResolveHitSurface(P, next.instance, bounceAttributes, surfaceFootprint, N, albedo,",
+            "roughness, f0, bounceEmission, bounceExtras);",
+            "AddDirect(P, N, V, albedo, roughness, f0, bounceExtras.ao, bounceExtras.sss, true,",
+        ] {
+            assert!(
+                shader.contains(token),
+                "path shader missing RedstonePBR 1.1.0 shading-extension token: {token}"
+            );
+        }
+        // Definition + five resolve sites: every ResolveHitSurface caller receives extras.
+        assert_eq!(shader.matches("ResolveHitSurface(").count(), 6);
+        assert_eq!(shader.matches("ApplyLabPbrTextures(").count(), 2);
+        assert_eq!(shader.matches("AddDirectPrimary(").count(), 2);
+        assert_eq!(shader.matches("SubsurfaceWrappedNdotL(").count(), 3);
+        for removed in [
+            "texel.ao * lerp(0.90, 1.0, texel.height)",
+            "const float wrap = 0.20 * saturate(sss);",
+            "float3 throughput = float3(primaryExtras.ao, primaryExtras.ao, primaryExtras.ao);",
+        ] {
+            assert!(
+                !shader.contains(removed),
+                "path shader still contains superseded 1.1 AO/SSS shading token: {removed}"
+            );
+        }
+    }
+
+    #[test]
+    fn labpbr_primary_ao_scales_only_the_indirect_diffuse_bucket() {
+        let shader =
+            redstone_shaders::source(redstone_shaders::ShaderId::RtPathTrace).replace("\r\n", "\n");
+        let raygen_start = shader
+            .find("[shader(\"raygeneration\")]\nvoid PathTraceRayGen()")
+            .expect("PathTraceRayGen definition");
+        let closest_start = shader
+            .find("[shader(\"closesthit\")]")
+            .expect("closest-hit shader");
+        assert!(raygen_start < closest_start);
+        let raygen = &shader[raygen_start..closest_start];
+
+        // The primary AO reaches the rays only through AddDirectPrimary's local block-light
+        // term and the single post-loop indirect-diffuse scaling. It never enters throughput.
+        assert_eq!(raygen.matches("primaryExtras.ao").count(), 2);
+        assert_eq!(raygen.matches("primaryAO").count(), 2);
+        let throughput_init = "float3 throughput = float3(1.0, 1.0, 1.0);";
+        assert_eq!(raygen.matches("float3 throughput =").count(), 1);
+        assert!(raygen.contains(throughput_init));
+        assert!(!raygen.contains("throughput *= primaryAO"));
+        assert!(!raygen.contains("throughput = throughput * primaryAO"));
+        assert!(!raygen.contains("primaryAO * throughput"));
+
+        let scale_at = raygen
+            .find("indirectDiffuse *= primaryAO;")
+            .expect("primary AO scaling of indirectDiffuse");
+        let diffuse_init = raygen
+            .find("float3 indirectDiffuse = float3(0.0, 0.0, 0.0);")
+            .expect("indirectDiffuse declaration");
+        let firefly_clamp = raygen
+            .rfind("const float firefly = max(PathParams.z, 1.0);")
+            .expect("post-loop firefly clamp");
+        let outputs = raygen
+            .find("OutIndirectDiffuse[pix] = float4(indirectDiffuse, firstContinuationDistance);")
+            .expect("indirect diffuse output");
+        assert!(diffuse_init < scale_at && scale_at < firefly_clamp && firefly_clamp < outputs);
+
+        // Specular/reflection/transmission buckets keep full throughput; only the diffuse
+        // bucket receives the post-loop AO multiply.
+        let ao_lines: Vec<&str> = raygen
+            .lines()
+            .filter(|line| line.contains("*= primaryAO") || line.contains("primaryAO *"))
+            .map(str::trim)
+            .collect();
+        assert_eq!(ao_lines, vec!["indirectDiffuse *= primaryAO;"]);
+        for line in raygen.lines().filter(|line| line.contains("primaryAO")) {
+            assert!(
+                !line.contains("throughput"),
+                "primaryAO must not enter throughput: {line}"
+            );
+        }
+        assert!(raygen.contains(
+            "OutIndirectSpecular[pix] = float4(indirectSpecular, firstContinuationDistance);"
+        ));
+        assert!(raygen.contains("bool specularOnly = useWater;"));
+        assert!(raygen.contains("if (specularOnly || albedo.r + albedo.g + albedo.b <= 1e-5)"));
+        assert!(raygen.contains("if (bounce == 0) firstLobe = lobe;"));
+
+        // Local block light applies its own saturate(ao) in both direct functions; direct sun
+        // diffuse/specular lines do not mention AO.
+        let add_direct_start = shader
+            .find("void AddDirect(")
+            .expect("AddDirect definition");
+        let add_primary_start = shader
+            .find("void AddDirectPrimary(")
+            .expect("AddDirectPrimary definition");
+        let secondary_start = shader
+            .find("// P-022b: bounded secondary dielectric transport")
+            .expect("secondary transport section");
+        assert!(add_direct_start < add_primary_start && add_primary_start < secondary_start);
+        let add_direct = &shader[add_direct_start..add_primary_start];
+        let add_primary = &shader[add_primary_start..secondary_start];
+        for body in [add_direct, add_primary] {
+            assert!(body.contains("saturate(ao)"));
+            for line in body.lines() {
+                let sun_diffuse = line.contains("sunIrradiance * ndlDiffuse");
+                let sun_specular = line.contains("dSpecular += sunIrradiance");
+                let sun_albedo_diffuse =
+                    line.contains("dDiffuse += albedo") && line.contains("sunIrradiance");
+                if sun_diffuse || sun_specular || sun_albedo_diffuse {
+                    assert!(
+                        !line.contains("ao"),
+                        "direct sun term must not be AO-scaled: {line}"
+                    );
+                }
+            }
+        }
+        assert!(
+            add_direct
+                .contains("dDiffuse += albedo * (1.0 / RT_PATH_PI) * sunIrradiance * ndlDiffuse;")
+        );
+        assert!(
+            add_direct.contains("dDiffuse += albedo * (1.0 / RT_PATH_PI) * local * saturate(ao);")
+        );
+        assert!(
+            add_primary.contains("dDiffuse += (1.0 / RT_PATH_PI) * sunIrradiance * ndlDiffuse;")
+        );
+        assert!(add_primary.contains("dDiffuse += (1.0 / RT_PATH_PI) * local * saturate(ao);"));
     }
 
     #[test]
@@ -6453,7 +6770,7 @@ mod tests {
             // Primary direct work is skipped but the two RNG draws are preserved exactly.
             "void SkipDirectPrimaryRng(inout uint rng)",
             "SkipDirectPrimaryRng(rng);",
-            "AddDirectPrimary(P, N, -primary, roughness, true, surfaceFootprint, rng,",
+            "AddDirectPrimary(P, N, -primary, roughness, primaryExtras.ao, primaryExtras.sss, true,",
             // The lobe choice is preserved; specular-first (IndirectSpecular-only) paths stop.
             "const bool chooseSpecular = (Rand(rng) < pSpec);",
             "if (bounce == 0 && nrcOnly && chooseSpecular)",

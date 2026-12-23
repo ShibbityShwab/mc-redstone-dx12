@@ -98,25 +98,198 @@ public final class BlockMaterialLibrary {
     private static final Map<Block, Material> CACHE = new HashMap<>();
     private static ResourceManager scannedWith;
     private static int textureCount;
+    private static int baseTextureCount;
     private static int normalCount;
     private static int specularCount;
     private static final AtomicInteger FAILED_DECODES = new AtomicInteger();
     private static boolean scanFailed;
     private static boolean summaryLogged;
-    private static volatile boolean pushed;
 
-    /** Drop every cache (resource reload) - callable from a pack-reload hook later. */
+    /** Cooldown before a failed table build/upload may be retried by a caller request. */
+    static final long PUSH_RETRY_COOLDOWN_NANOS = 5_000_000_000L;
+
+    /**
+     * Single-flight, generation-guarded upload lifecycle for the block-average material table.
+     * Every attempt is tagged with the resource generation it was started for; an invalidate
+     * advances the generation, clears the pushed state and discards any stale completion.
+     * The worker id keeps a finishing old worker from clearing a newly started worker's state.
+     */
+    static final class PushLifecycle {
+        static final long NO_GENERATION = -1L;
+        static final long NO_WORKER = 0L;
+        private static final long NO_COOLDOWN = Long.MIN_VALUE;
+
+        enum AttemptResult {
+            STALE,
+            SUCCESS,
+            FAILED
+        }
+
+        private long generation;
+        private long pushedGeneration = NO_GENERATION;
+        private long attemptGeneration = NO_GENERATION;
+        private long retryNotBeforeNanos = NO_COOLDOWN;
+        private long activeWorkerId = NO_WORKER;
+        private long nextWorkerId;
+        private boolean pending;
+
+        synchronized long generation() {
+            return generation;
+        }
+
+        synchronized boolean isPushed() {
+            return pushedGeneration == generation;
+        }
+
+        synchronized boolean workerActive() {
+            return activeWorkerId != NO_WORKER;
+        }
+
+        synchronized long attemptGeneration() {
+            return attemptGeneration;
+        }
+
+        synchronized boolean pending() {
+            return pending;
+        }
+
+        synchronized long retryNotBeforeNanos() {
+            return retryNotBeforeNanos;
+        }
+
+        /** Invalidate the current generation: clear the success latch and discard retries. */
+        synchronized long invalidate() {
+            generation++;
+            pushedGeneration = NO_GENERATION;
+            retryNotBeforeNanos = NO_COOLDOWN;
+            if (activeWorkerId != NO_WORKER) {
+                pending = true;
+            }
+            return generation;
+        }
+
+        /**
+         * Request an upload unless already pushed, cooling down, or covered by an in-flight
+         * attempt. Returns the new worker id when the caller must start the worker thread,
+         * otherwise {@link #NO_WORKER}.
+         */
+        synchronized long requestWorker(long nowNanos) {
+            if (pushedGeneration == generation) {
+                pending = false;
+                return NO_WORKER;
+            }
+            if (nowNanos < retryNotBeforeNanos) {
+                return NO_WORKER;
+            }
+            if (activeWorkerId != NO_WORKER) {
+                if (attemptGeneration != generation) {
+                    pending = true;
+                }
+                return NO_WORKER;
+            }
+            activeWorkerId = ++nextWorkerId;
+            pending = true;
+            return activeWorkerId;
+        }
+
+        /**
+         * Start the next queued attempt for this worker, or retire the worker when idle,
+         * pushed, or still inside the retry cooldown. Returns {@link #NO_GENERATION} when done.
+         */
+        synchronized long beginAttempt(long workerId, long nowNanos) {
+            if (activeWorkerId != workerId || attemptGeneration != NO_GENERATION) {
+                return NO_GENERATION;
+            }
+            if (!pending || pushedGeneration == generation
+                    || nowNanos < retryNotBeforeNanos) {
+                pending = false;
+                activeWorkerId = NO_WORKER;
+                return NO_GENERATION;
+            }
+            pending = false;
+            attemptGeneration = generation;
+            return generation;
+        }
+
+        synchronized boolean isCurrentAttempt(long workerId, long token) {
+            return activeWorkerId == workerId && attemptGeneration == token
+                && generation == token;
+        }
+
+        /**
+         * Complete an attempt. Only the active worker's current-generation attempt may set
+         * the success latch or cooldown; a completion from an invalidated generation is stale.
+         */
+        synchronized AttemptResult completeAttempt(long workerId, long token, boolean success,
+                                                   long nowNanos) {
+            if (activeWorkerId != workerId || attemptGeneration != token) {
+                return AttemptResult.STALE;
+            }
+            attemptGeneration = NO_GENERATION;
+            if (token != generation) {
+                return AttemptResult.STALE;
+            }
+            if (success) {
+                pushedGeneration = token;
+                retryNotBeforeNanos = NO_COOLDOWN;
+                pending = false;
+                return AttemptResult.SUCCESS;
+            }
+            pushedGeneration = NO_GENERATION;
+            retryNotBeforeNanos = addCooldown(nowNanos, PUSH_RETRY_COOLDOWN_NANOS);
+            pending = false;
+            return AttemptResult.FAILED;
+        }
+
+        synchronized void workerExited(long workerId) {
+            if (activeWorkerId != workerId) {
+                return;
+            }
+            activeWorkerId = NO_WORKER;
+            attemptGeneration = NO_GENERATION;
+            pending = false;
+        }
+
+        synchronized void workerStartFailed(long workerId, long nowNanos) {
+            if (activeWorkerId != workerId) {
+                return;
+            }
+            activeWorkerId = NO_WORKER;
+            attemptGeneration = NO_GENERATION;
+            pending = false;
+            retryNotBeforeNanos = addCooldown(nowNanos, PUSH_RETRY_COOLDOWN_NANOS);
+        }
+    }
+
+    private static final PushLifecycle UPLOAD = new PushLifecycle();
+
+    private static long addCooldown(long nowNanos, long cooldownNanos) {
+        final long deadline = nowNanos + cooldownNanos;
+        return deadline < nowNanos ? Long.MAX_VALUE : deadline;
+    }
+
+    /**
+     * True when the driver has observed a new non-null ResourceManager identity. A null
+     * manager means "not ready yet" and must not erase the last observed manager.
+     */
+    static boolean resourceManagerChanged(Object previous, Object current) {
+        return current != null && current != previous;
+    }
+
+    /** Drop every cache and the upload success latch (resource reload). */
     public static void invalidate() {
         synchronized (TEXTURES) {
             TEXTURES.clear();
             CACHE.clear();
             scannedWith = null;
             textureCount = 0;
+            baseTextureCount = 0;
             normalCount = 0;
             specularCount = 0;
             FAILED_DECODES.set(0);
             scanFailed = false;
             summaryLogged = false;
+            UPLOAD.invalidate();
         }
     }
 
@@ -288,123 +461,204 @@ public final class BlockMaterialLibrary {
         return OpticalClass.fromFlags(flags);
     }
 
-    /** One-shot upload of the compact block material table to native (LabPBR 1b foundation). */
-    private static final int[] glassRows = new int[1];
-    private static final int[] foliageRows = new int[1];
+    private enum UploadOutcome {
+        SUCCESS,
+        STALE
+    }
 
-    public static void pushToNative() {
-        if (pushed) {
-            return;
+    /**
+     * Request the compact block material table upload (LabPBR 1b foundation).
+     *
+     * <p>At most one daemon thread named {@code dx12-block-materials} is active at a time.
+     * A success is one-shot until {@link #invalidate()}; a failure leaves the table unpushed
+     * and the next request is accepted only after {@link #PUSH_RETRY_COOLDOWN_NANOS}. The
+     * render thread only enters the short state check here, never a scan, while waiting.
+     *
+     * @return true when this call started the daemon worker thread
+     */
+    public static boolean requestPush() {
+        final long workerId;
+        synchronized (TEXTURES) {
+            workerId = UPLOAD.requestWorker(System.nanoTime());
         }
-        final long start = System.nanoTime();
+        if (workerId == PushLifecycle.NO_WORKER) {
+            return false;
+        }
         try {
-            final java.util.ArrayList<Integer> ids = new java.util.ArrayList<>();
-            final java.util.ArrayList<Float> colours = new java.util.ArrayList<>();
-            final java.util.ArrayList<Integer> flags = new java.util.ArrayList<>();
-            final int[] pbrRows = new int[3];
-            final int[] opticalRows = new int[OpticalClass.values().length];
-            for (Block block : BuiltInRegistries.BLOCK) {
-                try {
-                    Material m = material(block.defaultBlockState());
-                    if (m == null) {
-                        continue;
-                    }
-                    Identifier key = BuiltInRegistries.BLOCK.getKey(block);
-                    final String blockKey = key == null ? "" : key.toString();
-                    // Bit 2 = glass-like (reflective surface); consumed by the RT glass path.
-                    // Bit 3 = foliage/cutout leaves, only with DX12_RT_COMPOSITE=1; the
-                    // G-buffer's material class 1 (AMD denoising.md 5.4) so Ray Regeneration
-                    // can reject leaf/background mixing. Both bits are additive: an old
-                    // native DLL ignores unknown bits.
-                    // Bits 4..7 = explicit optical class (P-022a); the path tracer consumes it
-                    // for primary dielectric transport. The legacy glass/foliage bits remain
-                    // unchanged for old consumers and the G-buffer.
-                    final OpticalClass opticalClass = opticalClass(block.defaultBlockState());
-                    opticalRows[opticalClass.code()]++;
-                    final boolean glassLike = opticalClass == OpticalClass.GLASS
-                        || opticalClass == OpticalClass.STAINED_GLASS;
-                    final boolean foliageLike = RtOptions.RT_COMPOSITE
-                        && blockKey.contains("leaves");
-                    if (glassLike) {
-                        glassRows[0]++;
-                    }
-                    if (foliageLike) {
-                        foliageRows[0]++;
-                    }
-                    ids.add(key == null ? block.hashCode() : blockKey.hashCode());
-                    colours.add(m.r());
-                    colours.add(m.g());
-                    colours.add(m.b());
-                    // Bits 8..27 carry coarse per-block PBR values decoded from the real _s
-                    // sidecar when present: roughness 8b, metalness 4b, emissive 8b. Low bits
-                    // keep their existing sidecar/glass/foliage meaning for old consumers.
-                    final int roughnessCode = LabPbrSidecar.roughnessCode(m.roughness());
-                    final int metalCode = LabPbrSidecar.metalnessCode(m.metalness());
-                    final int emissiveCode = LabPbrSidecar.emissiveCode(m.emissive());
-                    if (roughnessCode != 178) pbrRows[0]++;
-                    if (metalCode != 0) pbrRows[1]++;
-                    if (emissiveCode != 0) pbrRows[2]++;
-                    final int lowBits = packLowFlags(m.normalMap(), m.specularMap(),
-                        glassLike, foliageLike, opticalClass);
-                    flags.add(LabPbrSidecar.packFlags(lowBits, m.roughness(), m.metalness(),
-                        m.emissive()));
-                } catch (Throwable ignored) {
-                    // one bad block must not abort the table
-                }
-            }
-            final int n = ids.size();
-            final int[] idArr = new int[n];
-            final float[] rgbArr = new float[n * 3];
-            final int[] flagArr = new int[n];
-            for (int i = 0; i < n; ++i) {
-                idArr[i] = ids.get(i);
-                rgbArr[i * 3] = colours.get(i * 3);
-                rgbArr[i * 3 + 1] = colours.get(i * 3 + 1);
-                rgbArr[i * 3 + 2] = colours.get(i * 3 + 2);
-                flagArr[i] = flags.get(i);
-            }
-            Dx12Native.dx12RtxMaterialsSet(n, idArr, rgbArr, flagArr);
-            pushed = true;
-            final long ms = (System.nanoTime() - start) / 1_000_000L;
-            int nativeCount = 0;
-            try {
-                nativeCount = Dx12Native.dx12RtxMaterialsCount();
-            } catch (Throwable ignored) {
-                nativeCount = -1;
-            }
-            String optInExtra = RtOptions.RT_COMPOSITE
-                ? " glassRows=" + glassRows[0] + " foliageRows=" + foliageRows[0]
-                : "";
-            String opticalSummary = "optical[water=" + opticalRows[OpticalClass.WATER.code()]
-                + " flowing=" + opticalRows[OpticalClass.FLOWING_WATER.code()]
-                + " glass=" + opticalRows[OpticalClass.GLASS.code()]
-                + " stained=" + opticalRows[OpticalClass.STAINED_GLASS.code()]
-                + " ice=" + opticalRows[OpticalClass.ICE.code()]
-                + " leavesCutout=" + opticalRows[OpticalClass.LEAVES_CUTOUT.code()]
-                + " opaque=" + opticalRows[OpticalClass.OPAQUE.code()]
-                + " unknown=" + opticalRows[OpticalClass.UNKNOWN.code()] + "]";
-            System.err.println("[rt-materials] table: java=" + n + " native=" + nativeCount
-                + " (" + ms + " ms) pbrSmooth=" + pbrRows[0] + " pbrMetal=" + pbrRows[1]
-                + " pbrEmissive=" + pbrRows[2] + optInExtra + " " + opticalSummary
-                + " | " + summary());
-            System.err.flush();
+            Thread t = new Thread(() -> runPushWorker(workerId), "dx12-block-materials");
+            t.setDaemon(true);
+            t.start();
+            return true;
         } catch (Throwable t) {
+            synchronized (TEXTURES) {
+                UPLOAD.workerStartFailed(workerId, System.nanoTime());
+            }
             System.err.println("[rt-materials] upload failed: " + t);
             System.err.flush();
+            return false;
         }
     }
 
-    /** True once the table has been uploaded (one-shot per session). */
-    public static boolean isPushed() {
-        return pushed;
+    /**
+     * Compatibility entry point for callers of the old thread body: schedules the same
+     * single-flight daemon upload as {@link #requestPush()}.
+     */
+    public static void pushToNative() {
+        requestPush();
     }
-    /** One-line diagnostic (also logged once by the collector). */
+
+    private static void runPushWorker(long workerId) {
+        try {
+            while (true) {
+                final long token = UPLOAD.beginAttempt(workerId, System.nanoTime());
+                if (token == PushLifecycle.NO_GENERATION) {
+                    return;
+                }
+                final UploadOutcome outcome;
+                try {
+                    outcome = uploadForToken(workerId, token);
+                } catch (Throwable t) {
+                    UPLOAD.completeAttempt(workerId, token, false, System.nanoTime());
+                    System.err.println("[rt-materials] upload failed: " + t);
+                    System.err.flush();
+                    continue;
+                }
+                if (outcome == UploadOutcome.STALE) {
+                    UPLOAD.completeAttempt(workerId, token, false, System.nanoTime());
+                }
+            }
+        } finally {
+            UPLOAD.workerExited(workerId);
+        }
+    }
+
+    /**
+     * Build the block-average table for one generation and commit it under the same lock
+     * that {@link #invalidate()} uses. A stale generation never calls the native setter.
+     */
+    private static UploadOutcome uploadForToken(long workerId, long token) {
+        final long start = System.nanoTime();
+        final int[] glassRows = new int[1];
+        final int[] foliageRows = new int[1];
+        final java.util.ArrayList<Integer> ids = new java.util.ArrayList<>();
+        final java.util.ArrayList<Float> colours = new java.util.ArrayList<>();
+        final java.util.ArrayList<Integer> flags = new java.util.ArrayList<>();
+        final int[] pbrRows = new int[3];
+        final int[] opticalRows = new int[OpticalClass.values().length];
+        for (Block block : BuiltInRegistries.BLOCK) {
+            try {
+                Material m = material(block.defaultBlockState());
+                if (m == null) {
+                    continue;
+                }
+                Identifier key = BuiltInRegistries.BLOCK.getKey(block);
+                final String blockKey = key == null ? "" : key.toString();
+                // Bit 2 = glass-like (reflective surface); consumed by the RT glass path.
+                // Bit 3 = foliage/cutout leaves, only with DX12_RT_COMPOSITE=1; the
+                // G-buffer's material class 1 (AMD denoising.md 5.4) so Ray Regeneration
+                // can reject leaf/background mixing. Both bits are additive: an old
+                // native DLL ignores unknown bits.
+                // Bits 4..7 = explicit optical class (P-022a); the path tracer consumes it
+                // for primary dielectric transport. The legacy glass/foliage bits remain
+                // unchanged for old consumers and the G-buffer.
+                final OpticalClass opticalClass = opticalClass(block.defaultBlockState());
+                opticalRows[opticalClass.code()]++;
+                final boolean glassLike = opticalClass == OpticalClass.GLASS
+                    || opticalClass == OpticalClass.STAINED_GLASS;
+                final boolean foliageLike = RtOptions.RT_COMPOSITE
+                    && blockKey.contains("leaves");
+                if (glassLike) {
+                    glassRows[0]++;
+                }
+                if (foliageLike) {
+                    foliageRows[0]++;
+                }
+                ids.add(key == null ? block.hashCode() : blockKey.hashCode());
+                colours.add(m.r());
+                colours.add(m.g());
+                colours.add(m.b());
+                // Bits 8..27 carry coarse per-block PBR values decoded from the real _s
+                // sidecar when present: roughness 8b, metalness 4b, emissive 8b. Low bits
+                // keep their existing sidecar/glass/foliage meaning for old consumers.
+                final int roughnessCode = LabPbrSidecar.roughnessCode(m.roughness());
+                final int metalCode = LabPbrSidecar.metalnessCode(m.metalness());
+                final int emissiveCode = LabPbrSidecar.emissiveCode(m.emissive());
+                if (roughnessCode != 178) pbrRows[0]++;
+                if (metalCode != 0) pbrRows[1]++;
+                if (emissiveCode != 0) pbrRows[2]++;
+                final int lowBits = packLowFlags(m.normalMap(), m.specularMap(),
+                    glassLike, foliageLike, opticalClass);
+                flags.add(LabPbrSidecar.packFlags(lowBits, m.roughness(), m.metalness(),
+                    m.emissive()));
+            } catch (Throwable ignored) {
+                // one bad block must not abort the table
+            }
+        }
+        final int n = ids.size();
+        final int[] idArr = new int[n];
+        final float[] rgbArr = new float[n * 3];
+        final int[] flagArr = new int[n];
+        for (int i = 0; i < n; ++i) {
+            idArr[i] = ids.get(i);
+            rgbArr[i * 3] = colours.get(i * 3);
+            rgbArr[i * 3 + 1] = colours.get(i * 3 + 1);
+            rgbArr[i * 3 + 2] = colours.get(i * 3 + 2);
+            flagArr[i] = flags.get(i);
+        }
+        final long ms;
+        synchronized (TEXTURES) {
+            if (!UPLOAD.isCurrentAttempt(workerId, token)) {
+                return UploadOutcome.STALE;
+            }
+            Dx12Native.dx12RtxMaterialsSet(n, idArr, rgbArr, flagArr);
+            final PushLifecycle.AttemptResult result = UPLOAD.completeAttempt(
+                workerId, token, true, System.nanoTime());
+            if (result != PushLifecycle.AttemptResult.SUCCESS) {
+                return UploadOutcome.STALE;
+            }
+            ms = (System.nanoTime() - start) / 1_000_000L;
+        }
+        int nativeCount = 0;
+        try {
+            nativeCount = Dx12Native.dx12RtxMaterialsCount();
+        } catch (Throwable ignored) {
+            nativeCount = -1;
+        }
+        String optInExtra = RtOptions.RT_COMPOSITE
+            ? " glassRows=" + glassRows[0] + " foliageRows=" + foliageRows[0]
+            : "";
+        String opticalSummary = "optical[water=" + opticalRows[OpticalClass.WATER.code()]
+            + " flowing=" + opticalRows[OpticalClass.FLOWING_WATER.code()]
+            + " glass=" + opticalRows[OpticalClass.GLASS.code()]
+            + " stained=" + opticalRows[OpticalClass.STAINED_GLASS.code()]
+            + " ice=" + opticalRows[OpticalClass.ICE.code()]
+            + " leavesCutout=" + opticalRows[OpticalClass.LEAVES_CUTOUT.code()]
+            + " opaque=" + opticalRows[OpticalClass.OPAQUE.code()]
+            + " unknown=" + opticalRows[OpticalClass.UNKNOWN.code()] + "]";
+        System.err.println("[rt-materials] table: java=" + n + " native=" + nativeCount
+            + " (" + ms + " ms) pbrSmooth=" + pbrRows[0] + " pbrMetal=" + pbrRows[1]
+            + " pbrEmissive=" + pbrRows[2] + optInExtra + " " + opticalSummary
+            + " | " + summary());
+        System.err.flush();
+        return UploadOutcome.SUCCESS;
+    }
+
+    /** True once the current resource generation's table has been uploaded. */
+    public static boolean isPushed() {
+        return UPLOAD.isPushed();
+    }
+
+    /**
+     * One-line diagnostic (also logged once by the collector). {@code textures} is the number of
+     * unique scanned entries: base block PNGs plus available legacy or relocated sidecars (a
+     * relocated sidecar overrides its legacy twin), and {@code base_blocks} counts only base PNGs.
+     */
     public static String summary() {
         synchronized (TEXTURES) {
             return String.format(Locale.ROOT,
-                "textures=%d labpbr_n=%d labpbr_s=%d decoded_fail=%d%s",
+                "textures=%d labpbr_n=%d labpbr_s=%d decoded_fail=%d base_blocks=%d%s",
                 textureCount, normalCount, specularCount, FAILED_DECODES.get(),
-                scanFailed ? " (scan failed)" : "");
+                baseTextureCount, scanFailed ? " (scan failed)" : "");
         }
     }
 
@@ -426,6 +680,7 @@ public final class BlockMaterialLibrary {
             CACHE.clear();
             scannedWith = rm;
             textureCount = 0;
+            baseTextureCount = 0;
             normalCount = 0;
             specularCount = 0;
             FAILED_DECODES.set(0);
@@ -436,42 +691,75 @@ public final class BlockMaterialLibrary {
         // identifier is what the game would render, so this is pack-aware.
         Map<Identifier, Resource> found = rm.listResources("textures/block",
             id -> id.getPath().endsWith(".png"));
-        int n = 0;
-        int nrm = 0;
-        int spec = 0;
+        // Relocated sidecars (textures/labpbr/block) are preferred over the legacy
+        // co-located block tree, matching LabPbrAtlasLoader.sidecarResource. They
+        // must be scanned separately because the block directory no longer contains
+        // them; otherwise the block-average table silently loses PBR data.
+        Map<Identifier, Resource> relocated = rm.listResources("textures/labpbr/block",
+            id -> id.getPath().endsWith("_s.png") || id.getPath().endsWith("_n.png"));
         synchronized (TEXTURES) {
-            for (Map.Entry<Identifier, Resource> e : found.entrySet()) {
-                Identifier id = e.getKey();
-                if (!"minecraft".equals(id.getNamespace())) {
-                    continue;
-                }
-                String path = id.getPath();
-                final String prefix = "textures/block/";
-                if (!path.startsWith(prefix)) {
-                    continue;
-                }
-                String base = path.substring(prefix.length());
-                if (!base.endsWith(".png")) {
-                    continue;
-                }
-                base = base.substring(0, base.length() - 4);
-                TEXTURES.put(base, e.getValue());
-                ++n;
-                if (base.endsWith("_n")) {
+            mergeScannedTextures(TEXTURES, found, relocated);
+            int bases = 0;
+            int nrm = 0;
+            int spec = 0;
+            for (String name : TEXTURES.keySet()) {
+                if (name.endsWith("_n")) {
                     ++nrm;
-                } else if (base.endsWith("_s")) {
+                } else if (name.endsWith("_s")) {
                     ++spec;
+                } else {
+                    ++bases;
                 }
             }
-            textureCount = n;
+            textureCount = TEXTURES.size();
+            baseTextureCount = bases;
             normalCount = nrm;
             specularCount = spec;
-            scanFailed = n == 0;
+            scanFailed = bases == 0;
         }
+        int n = textureCount;
         if (n == 0) {
             System.err.println("[dx12-materials] block texture scan returned no textures "
                 + "(resource manager not ready?)");
             System.err.flush();
+        }
+    }
+
+    /**
+     * Merge block-directory resources and relocated LabPBR sidecars into a scan map.
+     * Package-private pure helper for unit tests. Only minecraft-namespace PNGs under
+     * {@code textures/block/} or sidecars under {@code textures/labpbr/block/} are accepted;
+     * a relocated sidecar overrides the same legacy-relative key.
+     */
+    static <T> void mergeScannedTextures(Map<String, T> target,
+                                         Map<Identifier, T> blockResources,
+                                         Map<Identifier, T> relocatedSidecars) {
+        final String blockPrefix = "textures/block/";
+        final String relocatedPrefix = "textures/labpbr/block/";
+        for (Map.Entry<Identifier, T> e : blockResources.entrySet()) {
+            Identifier id = e.getKey();
+            if (!"minecraft".equals(id.getNamespace())) {
+                continue;
+            }
+            String path = id.getPath();
+            if (!path.startsWith(blockPrefix) || !path.endsWith(".png")) {
+                continue;
+            }
+            String base = path.substring(blockPrefix.length());
+            target.put(base.substring(0, base.length() - 4), e.getValue());
+        }
+        for (Map.Entry<Identifier, T> e : relocatedSidecars.entrySet()) {
+            Identifier id = e.getKey();
+            if (!"minecraft".equals(id.getNamespace())) {
+                continue;
+            }
+            String path = id.getPath();
+            if (!path.startsWith(relocatedPrefix)
+                || !(path.endsWith("_s.png") || path.endsWith("_n.png"))) {
+                continue;
+            }
+            String base = path.substring(relocatedPrefix.length());
+            target.put(base.substring(0, base.length() - 4), e.getValue());
         }
     }
 

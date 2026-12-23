@@ -138,14 +138,26 @@ pub const PATH_TRACE_EMISSIVE_SRV: u32 = 14;
 /// Path-tracing prototype: descriptors per set (15 SRVs `t0..t14` + 11 UAVs `u0..u10`).
 pub const PATH_TRACE_DESCRIPTORS: u32 = PATH_TRACE_UAV_BASE + PATH_TRACE_UAV_COUNT;
 
-/// Side width/height of the LabPBR sidecar atlases (the stitched block atlas is 2048x2048).
+/// Default 2048x2048 LabPBR sidecar atlas dimensions used by fixture tests (the runtime upload
+/// sizes itself from the transmitted atlas width/height, e.g. 4096x4096 for the production pack).
 pub const PATH_TRACE_LABPBR_ATLAS_WIDTH: u32 = 2048;
 pub const PATH_TRACE_LABPBR_ATLAS_HEIGHT: u32 = 2048;
-/// RGBA8 byte size of one 2048x2048 sidecar atlas.
+/// RGBA8 byte size of one default-fixture 2048x2048 sidecar atlas.
 pub const PATH_TRACE_LABPBR_ATLAS_BYTES: u64 =
     PATH_TRACE_LABPBR_ATLAS_WIDTH as u64 * PATH_TRACE_LABPBR_ATLAS_HEIGHT as u64 * 4;
-/// RGBA8 byte size of the 2048x2048 emissive atlas derived from `_s` alpha.
+/// RGBA8 byte size of a default-fixture 2048x2048 emissive atlas derived from `_s` alpha.
 pub const PATH_TRACE_LABPBR_EMISSIVE_ATLAS_BYTES: u64 = PATH_TRACE_LABPBR_ATLAS_BYTES;
+
+/// RGBA8 byte count for an atlas of `width` x `height` texels. Uses widened `u64` arithmetic and
+/// returns `None` for an empty or overflowing size instead of truncating.
+pub fn labpbr_rgba8_atlas_bytes(width: u32, height: u32) -> Option<u64> {
+    if width == 0 || height == 0 {
+        return None;
+    }
+    u64::from(width)
+        .checked_mul(u64::from(height))
+        .and_then(|texels| texels.checked_mul(4))
+}
 /// Bytes per path-trace hit-attribute record (mirrors `HIT_ATTRIBUTE_RECORD_BYTES`).
 pub const PATH_TRACE_ATTRIBUTE_RECORD_STRIDE: u32 =
     crate::hit_attributes::HIT_ATTRIBUTE_RECORD_BYTES as u32;
@@ -2119,13 +2131,13 @@ impl PathTracePipeline {
             self.labpbr_generation = generation;
             return Ok(());
         };
-        let expected = (width as usize)
-            .checked_mul(height as usize)
-            .and_then(|texels| texels.checked_mul(4))
-            .filter(|_| width > 0 && height > 0)
-            .ok_or_else(|| DxrError::MaskDispatch {
+        let atlas_bytes =
+            labpbr_rgba8_atlas_bytes(width, height).ok_or_else(|| DxrError::MaskDispatch {
                 reason: format!("LabPBR sidecar atlas size {width}x{height} is empty/overflowing"),
             })?;
+        let expected = usize::try_from(atlas_bytes).map_err(|_| DxrError::MaskDispatch {
+            reason: format!("LabPBR sidecar atlas size {width}x{height} is empty/overflowing"),
+        })?;
         if pixels.len() != expected {
             return Err(DxrError::MaskDispatch {
                 reason: format!(
@@ -2162,8 +2174,7 @@ impl PathTracePipeline {
             self.labpbr_emissive_upload = Some(emissive_upload);
             evidence(format!(
                 "[rt-path-trace] LabPBR emissive atlas uploaded: {width}x{height} RGBA8_UNORM \
-                 t14 (R=G=B=_s alpha, A=255; separate texture sampled via .r, {} bytes)",
-                PATH_TRACE_LABPBR_EMISSIVE_ATLAS_BYTES
+                 t14 (R=G=B=_s alpha, A=255; separate texture sampled via .r, {atlas_bytes} bytes)",
             ));
         }
         self.labpbr_generation = generation;
